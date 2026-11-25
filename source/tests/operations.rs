@@ -267,7 +267,7 @@ fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
     assert!(log[1].contains("tok-"), "refresh sees the live token: {}", log[1]);
     assert!(log[2].starts_with("delete cred-"));
     assert!(state.current(&"cred".into()).is_none());
-    assert_eq!(state.current(&"vm".into()).unwrap().inputs["token"], Json::Null);
+    assert!(state.current(&"vm".into()).unwrap().inputs["token"]["$expired"].is_string());
 }
 
 #[test]
@@ -564,28 +564,23 @@ fn plan_asks_the_type_whether_an_update_is_really_a_replacement() {
         lines,
         vec![r#"replace vm#2 {"image":"a","net":"net-1","size":2}; changed: size: 1 -> 2"#, "delete vm#2"]
     );
-    assert_eq!(cloud.take_log(), vec!["check-update vm"]);
+    assert!(cloud.take_log().is_empty());
+    assert!(cloud.take_plans().iter().any(|l| l.starts_with("plan-update vm")));
     let g3 =
         Graph::new()
             .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1)), ("cidr", Expr::lit("x"))])))
             .root_node(vm_on("net", 1, "a").policy("net", ChangePolicy::Inert));
     let lines = plan_lines(&g3, &state, &reg);
     assert!(lines.iter().any(|l| l.starts_with("replace net")), "{lines:?}");
-    assert!(!cloud.take_log().iter().any(|l| l.starts_with("check-update")));
+    assert!(!cloud.take_plans().iter().any(|l| l.starts_with("plan-update vm")));
 }
 
 #[test]
-fn plan_predicts_outputs_from_declared_volatility() {
+fn plan_takes_outputs_from_the_type_in_dry_mode() {
     let cloud = Cloud::new();
     let reg =
         Registry::new()
-            .with(
-                "bucket",
-                Mock::boxed(
-                    &cloud,
-                    Schema::new(ChangePolicy::Update).output("name").volatile_output("id").volatile_output("arn"),
-                ),
-            )
+            .with("bucket", Mock::boxed(&cloud, Schema::new(ChangePolicy::Update)))
             .with(
                 "thing",
                 Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
@@ -605,6 +600,7 @@ fn plan_predicts_outputs_from_declared_volatility() {
     let g = Graph::new().node(bucket("photos")).root_node(reader("id"));
     let lines = plan_lines(&g, &state, &reg);
     assert_eq!(lines[1], r#"create r {"ref":{"$unknown":true},"size":1}"#);
+    assert!(cloud.take_log().is_empty(), "dry runs perform nothing");
     let mut state = State::new();
     let g = Graph::new().node(bucket("photos")).root_node(reader("id"));
     run(&g, &mut state, &reg).unwrap();
@@ -620,20 +616,8 @@ fn plan_predicts_outputs_from_declared_volatility() {
             )
             .root_node(reader("id"));
     let lines = plan_lines(&g2, &state, &reg);
+    assert_eq!(lines.len(), 1, "the type says id survives the update: {lines:?}");
     assert!(lines[0].starts_with("update b#1"), "{lines:?}");
-    assert!(lines[1].starts_with("replace r#2"), "id may change: {lines:?}");
-    let g2 = Graph {
-        nodes: g2.nodes.into_iter().map(|n| if n.id.0 == "r" {
-            reader("name")
-        } else {
-            n
-        }).collect(),
-        ..g2
-    };
-    let mut state2 = State::new();
-    run(&Graph::new().node(bucket("photos")).root_node(reader("name")), &mut state2, &reg).unwrap();
-    let lines = plan_lines(&g2, &state2, &reg);
-    assert_eq!(lines.len(), 1, "name is stable across the update: {lines:?}");
 }
 
 fn plan_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {

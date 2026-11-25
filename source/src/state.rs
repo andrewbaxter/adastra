@@ -40,6 +40,8 @@ pub struct Instance {
     pub outputs: Json,
     pub provider_state: Json,
     pub refs: Vec<HeldRef>,
+    #[serde(default)]
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,10 +102,16 @@ pub struct Redaction {
     pub salt: String,
 }
 
+pub const STATE_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
     pub next_instance: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<String>,
     #[serde(default)]
     pub nodes: BTreeMap<NodeId, NodeState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +120,17 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
-        return State::default();
+        return State {
+            version: STATE_VERSION,
+            ..State::default()
+        };
+    }
+
+    pub fn salt(&mut self) -> &str {
+        if self.salt.is_none() {
+            self.salt = Some(crate::sanitize::fresh_salt());
+        }
+        return self.salt.as_deref().unwrap();
     }
 
     pub fn alloc(&mut self) -> InstanceId {
@@ -184,7 +202,8 @@ impl State {
     pub fn export_nodes(&mut self, nodes: &[NodeId]) -> Result<State, ApplyError> {
         let mut out = State {
             next_instance: self.next_instance,
-            ..State::default()
+            salt: self.salt.clone(),
+            ..State::new()
         };
         for id in nodes {
             let Some(ns) = self.nodes.remove(id) else {
@@ -249,8 +268,12 @@ impl State {
         return serde_json::to_value(self).expect("state serializes");
     }
 
-    pub fn from_json(v: Json) -> Result<State, serde_json::Error> {
-        return serde_json::from_value(v);
+    pub fn from_json(v: Json) -> Result<State, ApplyError> {
+        let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
+        if state.version > STATE_VERSION {
+            return Err(ApplyError::Version(state.version, STATE_VERSION));
+        }
+        return Ok(state);
     }
 }
 

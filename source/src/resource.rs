@@ -27,7 +27,6 @@ pub struct InputAttrs {
 pub struct OutputAttrs {
     pub expiring: bool,
     pub sensitive: bool,
-    pub volatile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,24 +70,10 @@ impl Schema {
         return self;
     }
 
-    pub fn output(mut self, pattern: &str) -> Schema {
-        self.outputs.push((path(pattern), OutputAttrs::default()));
-        return self;
-    }
-
-    pub fn volatile_output(mut self, pattern: &str) -> Schema {
-        self.outputs.push((path(pattern), OutputAttrs {
-            volatile: true,
-            ..Default::default()
-        }));
-        return self;
-    }
-
     pub fn expiring_output(mut self, pattern: &str) -> Schema {
         self.outputs.push((path(pattern), OutputAttrs {
             expiring: true,
-            sensitive: true,
-            volatile: true,
+            sensitive: false,
         }));
         return self;
     }
@@ -99,20 +84,6 @@ impl Schema {
             ..Default::default()
         }));
         return self;
-    }
-
-    pub fn predictable_outputs(&self) -> Vec<(&Path, bool)> {
-        let mut out: Vec<(&Path, bool)> = Vec::new();
-        for (p, a) in &self.outputs {
-            if a.expiring {
-                continue;
-            }
-            match out.iter_mut().find(|(q, _)| *q == p) {
-                Some(e) => e.1 |= a.volatile,
-                None => out.push((p, a.volatile)),
-            }
-        }
-        return out;
     }
 
     pub fn has_expiring_outputs(&self) -> bool {
@@ -166,6 +137,16 @@ impl Schema {
         }) || self.inputs.iter().any(|(p, a)| a.sensitive && pattern_covers(p, path));
     }
 
+    pub fn delete_param_sensitive(
+        &self,
+        path: &[String],
+        overrides: &std::collections::BTreeMap<String, FieldOverride>,
+    ) -> bool {
+        return overrides.iter().any(|(p, o)| {
+            return o.sensitive == Some(true) && pattern_covers(&crate::value::path(p), path);
+        });
+    }
+
     pub fn strip_expiring(&self, mut outputs: Json) -> Json {
         for (p, a) in &self.outputs {
             if a.expiring {
@@ -201,19 +182,11 @@ pub struct InstanceView {
 pub struct OpContext {
     pub node: NodeId,
     pub descriptor: String,
+    pub dry: bool,
 }
 
 pub trait ResourceType: Send + Sync {
     fn schema(&self) -> Schema;
-
-    fn check_update(
-        &self,
-        _ctx: &OpContext,
-        _instance: &InstanceView,
-        _inputs: &Json,
-    ) -> Result<ChangePolicy, OpError> {
-        return Ok(ChangePolicy::Update);
-    }
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError>;
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError>;
     fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError>;

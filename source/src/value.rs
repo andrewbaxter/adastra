@@ -148,6 +148,8 @@ impl Expr {
 
 pub const UNKNOWN_KEY: &str = "$unknown";
 pub const REDACTED_KEY: &str = "$redacted";
+pub const EXPIRED_KEY: &str = "$expired";
+pub const GENERATION_PATH: &str = "$generation";
 
 pub fn unknown() -> Json {
     serde_json::json!({
@@ -160,11 +162,33 @@ pub fn is_unknown(v: &Json) -> bool {
 }
 
 pub fn redacted_hash(v: &Json) -> Option<&str> {
+    return marker_str(v, REDACTED_KEY);
+}
+
+pub fn expired_hash(v: &Json) -> Option<&str> {
+    return marker_str(v, EXPIRED_KEY);
+}
+
+fn marker_str<'a>(v: &'a Json, key: &str) -> Option<&'a str> {
     let m = v.as_object()?;
     if m.len() != 1 {
         return None;
     }
-    return m.get(REDACTED_KEY)?.as_str();
+    return m.get(key)?.as_str();
+}
+
+pub fn expired(hash: String) -> Json {
+    serde_json::json!({
+        EXPIRED_KEY: hash
+    })
+}
+
+pub fn is_marker(v: &Json) -> bool {
+    return is_unknown(v) || redacted_hash(v).is_some() || expired_hash(v).is_some();
+}
+
+pub fn is_generation_path(p: &[String]) -> bool {
+    return p.len() == 1 && p[0] == GENERATION_PATH;
 }
 
 pub fn marker_on_path<'a>(v: &'a Json, path: &[String]) -> Option<&'a Json> {
@@ -317,6 +341,10 @@ pub fn contains_unknown(v: &Json) -> bool {
 
 pub fn json_leaves(v: &Json) -> Vec<(Path, Json)> {
     fn walk(v: &Json, prefix: &mut Path, out: &mut Vec<(Path, Json)>) {
+        if is_marker(v) {
+            out.push((prefix.clone(), v.clone()));
+            return;
+        }
         match v {
             Json::Object(m) if !m.is_empty() => {
                 for (k, child) in m {

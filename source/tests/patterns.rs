@@ -216,9 +216,7 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
     })));
     let text = serde_json::to_string(&state.to_json()).unwrap();
     assert!(!text.contains("tok-"), "{text}");
-    assert_eq!(state.current(&"vm".into()).unwrap().inputs, json!({
-        "token": null
-    }));
+    assert!(state.current(&"vm".into()).unwrap().inputs["token"]["$expired"].is_string());
     let created_vm = events.iter().find_map(|e| match e {
         Event::Created { node, inputs, .. } if node.0 == "vm" => Some(inputs.clone()),
         _ => None,
@@ -377,6 +375,7 @@ fn reference_cycles_are_rejected_before_anything_runs() {
     let err = run(&graph, &mut State::new(), &reg).unwrap_err();
     assert!(matches!(err, ApplyError::ReferenceCycle(_)), "{err}");
     assert!(cloud.take_log().is_empty());
+    assert!(cloud.take_plans().is_empty());
 }
 
 #[test]

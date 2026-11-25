@@ -97,6 +97,8 @@ pub struct NodeDef {
     pub delete_params: Expr,
     #[serde(default)]
     pub overrides: BTreeMap<String, FieldOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delete_overrides: BTreeMap<String, FieldOverride>,
     #[serde(default)]
     pub edges: Vec<Edge>,
 }
@@ -110,6 +112,7 @@ impl NodeDef {
             inputs: inputs,
             delete_params: Expr::default(),
             overrides: BTreeMap::new(),
+            delete_overrides: BTreeMap::new(),
             edges: Vec::new(),
         };
     }
@@ -132,6 +135,18 @@ impl NodeDef {
     pub fn sensitive(mut self, path: &str) -> NodeDef {
         self.overrides.entry(path.to_string()).or_default().sensitive = Some(true);
         return self;
+    }
+
+    pub fn sensitive_delete_param(mut self, path: &str) -> NodeDef {
+        self.delete_overrides.entry(path.to_string()).or_default().sensitive = Some(true);
+        return self;
+    }
+
+    pub fn is_delete_before_create(&self) -> bool {
+        return self.edges.iter().any(|e| {
+            return e.after == EventRef::Node(self.id.clone()) &&
+                e.before == EventRef::PreviousDelete(self.id.clone());
+        });
     }
 
     pub fn after(mut self, before: EventRef) -> NodeDef {

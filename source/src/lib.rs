@@ -8,16 +8,19 @@ pub mod observe;
 pub mod resource;
 pub mod sanitize;
 pub mod state;
+pub mod stateless;
 pub mod typed;
 pub mod value;
 
 pub use apply::{
     Action,
     Change,
+    Closure,
     Options,
     PlanReport,
     RefreshReport,
     Report,
+    Scope,
     Seg,
     apply,
     apply_with,
@@ -74,8 +77,10 @@ pub use state::{
     InstanceId,
     NodeState,
     Redaction,
+    STATE_VERSION,
     State,
 };
+pub use stateless::Stateless;
 pub use typed::{
     Empty,
     Resource,
@@ -86,6 +91,7 @@ pub use typed::{
 };
 pub use value::{
     Expr,
+    GENERATION_PATH,
     Json,
     Path,
     Reference,

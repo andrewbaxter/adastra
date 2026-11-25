@@ -59,4 +59,10 @@ pub enum ApplyError {
     Stalled(Vec<String>),
     #[error("node {0} was created {1} times in one apply; giving up")]
     Looping(String, u32),
+    #[error("{0} is protected; its instance would be deleted")]
+    Protected(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("state version {0} is newer than this library supports ({1})")]
+    Version(u32, u32),
 }

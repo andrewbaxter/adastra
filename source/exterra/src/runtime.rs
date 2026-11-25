@@ -8,7 +8,6 @@ use std::sync::{
     Mutex,
 };
 use adastra::{
-    ChangePolicy,
     Created,
     InstanceView,
     Json,
@@ -154,18 +153,27 @@ pub struct ExterraType {
     desc: ResourceDescription,
     schema: Schema,
     settable: Vec<String>,
+    computed: Vec<String>,
 }
 
 impl ExterraType {
     pub fn new(host: Arc<Host>, binary: &Path, desc: ResourceDescription) -> ExterraType {
         let schema = desc.schema();
-        let settable = fields(&desc.params).iter().map(|f| f.name.to_string()).collect();
+        let params = fields(&desc.params);
+        let settable = params.iter().map(|f| f.name.to_string()).collect();
+        let computed =
+            fields(&desc.state)
+                .iter()
+                .filter(|f| params.iter().find(|p| p.name == f.name).is_none_or(|p| p.computed))
+                .map(|f| f.name.to_string())
+                .collect();
         return ExterraType {
             host: host,
             binary: binary.to_path_buf(),
             desc: desc,
             schema: schema,
             settable: settable,
+            computed: computed,
         };
     }
 
@@ -226,6 +234,22 @@ impl ExterraType {
         return Ok(Self::created(rs));
     }
 
+    fn predict(&self, prior: Option<&Json>, params: &Map<String, Value>) -> Json {
+        let mut out = Map::new();
+        for f in fields(&self.desc.state) {
+            let v = match params.get(f.name) {
+                Some(v) => v.clone(),
+                None => match (prior.and_then(|p| p.get(f.name)), self.computed.iter().any(|c| c == f.name)) {
+                    (Some(p), true) => p.clone(),
+                    (_, true) => adastra::unknown(),
+                    _ => Value::Null,
+                },
+            };
+            out.insert(f.name.to_string(), v);
+        }
+        return Value::Object(out);
+    }
+
     fn inputs_from_state(&self, provider: Value, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
         let mut out = Map::new();
         out.insert(PROVIDER_KEY.to_string(), provider);
@@ -253,17 +277,23 @@ impl ResourceType for ExterraType {
         return self.schema.clone();
     }
 
-    fn create(&self, _ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
             return self.read_data(&provider, params);
+        }
+        if ctx.dry {
+            return Ok(Created {
+                outputs: self.predict(None, &params),
+                provider_state: Value::Null,
+            });
         }
         let p = self.provider(&provider)?;
         let rs = self.block_on(p.create(&self.desc.resource_type, Params(params)))?;
         return Ok(Self::created(rs));
     }
 
-    fn update(&self, _ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+    fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
             return self.read_data(&provider, params);
@@ -277,6 +307,19 @@ impl ResourceType for ExterraType {
         }
         let p = self.provider(&provider)?;
         let rs = Self::resource_state(instance)?;
+        if ctx.dry {
+            let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())))?;
+            if !plan.requires_replace.is_empty() {
+                let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
+                return Err(
+                    OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
+                );
+            }
+            return Ok(Created {
+                outputs: self.predict(Some(&instance.outputs), &params),
+                provider_state: instance.provider_state.clone(),
+            });
+        }
         return match self.host.rt.block_on(p.modify(&self.desc.resource_type, rs, Params(params))) {
             Ok(rs) => Ok(Self::created(rs)),
             Err(e) => match e.downcast_ref::<exterra::RequiresReplace>() {
@@ -287,30 +330,6 @@ impl ResourceType for ExterraType {
                 None => Err(fail(e)),
             },
         };
-    }
-
-    fn check_update(
-        &self,
-        _ctx: &OpContext,
-        instance: &InstanceView,
-        inputs: &Json,
-    ) -> Result<ChangePolicy, OpError> {
-        let (provider, params) = Self::split(inputs)?;
-        if self.is_data_source() {
-            return Ok(ChangePolicy::Replace);
-        }
-        let (_, old_params) = Self::split(&instance.inputs)?;
-        if params == old_params {
-            return Ok(ChangePolicy::Update);
-        }
-        let p = self.provider(&provider)?;
-        let rs = Self::resource_state(instance)?;
-        let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs, Params(params)))?;
-        return Ok(if plan.requires_replace.is_empty() {
-            ChangePolicy::Update
-        } else {
-            ChangePolicy::Replace
-        });
     }
 
     fn delete(&self, _ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
@@ -349,6 +368,14 @@ impl ResourceType for ExterraType {
             outputs: c.outputs,
             provider_state: c.provider_state,
         }));
+    }
+
+    fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+        if !self.is_data_source() {
+            return Ok(instance.outputs.clone());
+        }
+        let (provider, params) = Self::split(&instance.inputs)?;
+        return Ok(self.read_data(&provider, params)?.outputs);
     }
 
     fn import(&self, _ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {

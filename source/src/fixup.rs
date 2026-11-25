@@ -16,6 +16,8 @@ use crate::state::{
 };
 use crate::value::{
     Json,
+    expired,
+    json_get,
     json_set,
 };
 
@@ -51,6 +53,7 @@ pub fn import_with(
     let ctx = OpContext {
         node: node.clone(),
         descriptor: def.descriptor.clone(),
+        dry: false,
     };
     options.log.event(&Event::Started {
         node: node.clone(),
@@ -78,10 +81,13 @@ pub fn import_with(
     };
     let schema = ty.schema();
     let mut inputs = observed.inputs;
+    let salt = state.salt().to_string();
     for (p, r) in def.inputs.refs() {
         let target = &valid.nodes[&r.node];
         if registry.get(&target.type_id)?.schema().output_expiring(&r.path) {
-            json_set(&mut inputs, &p, Json::Null);
+            let marker =
+                expired(crate::sanitize::salted_hash(&salt, json_get(&inputs, &p).unwrap_or(&Json::Null)));
+            json_set(&mut inputs, &p, marker);
         }
     }
     let mut refs: Vec<HeldRef> = Vec::new();
@@ -118,6 +124,7 @@ pub fn import_with(
         outputs: schema.strip_expiring(observed.outputs),
         provider_state: observed.provider_state,
         refs: refs,
+        generation: 1,
     };
     let ns = state.nodes.entry(node.clone()).or_insert_with(|| NodeState::new(def.clone()));
     ns.def = def.clone();

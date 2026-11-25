@@ -58,11 +58,17 @@ impl Resource for Buckets {
     type DeleteParams = BucketDelete;
 
     fn schema(&self) -> Schema {
-        return Schema::new(ChangePolicy::Replace)
-            .input("tags", ChangePolicy::Update)
-            .output("name")
-            .volatile_output("arn")
-            .expiring_output("token");
+        return Schema::new(ChangePolicy::Replace).input("tags", ChangePolicy::Update).expiring_output("token");
+    }
+
+    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Json, OpError> {
+        return Ok(json!({
+            "name": * inputs.name,
+            "arn": unknown(),
+            "tags": inputs.tags.iter().map(|(k, v)| (k.clone(), json!(**v))).collect::< serde_json:: Map < _,
+            _ >> (),
+            "token": unknown(),
+        }));
     }
 
     fn create(&self, ctx: &OpContext, inputs: &BucketInputs) -> Result<TypedCreated<Self>, OpError> {
@@ -213,7 +219,7 @@ fn graph(tags: &[(&str, &str)]) -> Graph {
             bucket: Input::strong("logs", "arn"),
             token: Input::strong("logs", "token"),
             body: "hello".to_string().into(),
-        }).unwrap().delete_params(Expr::default()));
+        }).unwrap().delete_params(Expr::default()).policy("token", ChangePolicy::Inert));
 }
 struct Config;
 
@@ -228,8 +234,16 @@ impl Resource for Config {
         return Ok(TypedCreated::new(inputs.clone()));
     }
 
+    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Json, OpError> {
+        return Ok(inputs.clone());
+    }
+
     fn update(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
         return Ok(TypedCreated::new(inputs.clone()));
+    }
+
+    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Json, OpError> {
+        return Ok(inputs.clone());
     }
 
     fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
@@ -346,7 +360,10 @@ fn create_update_replace_and_delete_through_typed_calls() {
         "generation": 1
     }));
     assert_eq!(state.current(&"readme".into()).unwrap().provider_state, json!({ }));
-    assert_eq!(state.current(&"readme".into()).unwrap().inputs["token"], Json::Null, "expiring input not stored");
+    assert!(
+        state.current(&"readme".into()).unwrap().inputs["token"]["$expired"].is_string(),
+        "expiring input stored as a hash"
+    );
     let mut state = reload(&state);
     let report = apply(&graph(&[("env", "prod")]), &mut state, &reg).unwrap();
     assert_eq!(report, Report {

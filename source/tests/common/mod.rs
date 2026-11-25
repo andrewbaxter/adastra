@@ -15,6 +15,7 @@ use serde_json::json;
 #[derive(Default)]
 pub struct Cloud {
     pub log: Mutex<Vec<String>>,
+    pub plans: Mutex<Vec<String>>,
     pub counter: AtomicU64,
     pub fetches: AtomicU64,
     pub fail: Mutex<Vec<String>>,
@@ -34,6 +35,10 @@ impl Cloud {
 
     pub fn take_log(&self) -> Vec<String> {
         return std::mem::take(&mut *self.log.lock().unwrap());
+    }
+
+    pub fn take_plans(&self) -> Vec<String> {
+        return std::mem::take(&mut *self.plans.lock().unwrap());
     }
 
     pub fn fail_once(&self, action_node: &str) {
@@ -94,20 +99,23 @@ impl ResourceType for Mock {
         return self.schema.clone();
     }
 
-    fn check_update(
-        &self,
-        ctx: &OpContext,
-        _instance: &InstanceView,
-        _inputs: &Json,
-    ) -> Result<ChangePolicy, OpError> {
-        self.cloud.log(format!("check-update {}", ctx.node));
-        if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.0) {
-            return Ok(ChangePolicy::Replace);
-        }
-        return Ok(ChangePolicy::Update);
-    }
-
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        if ctx.dry {
+            self.cloud.plans.lock().unwrap().push(format!("plan-create {} {}", ctx.node, inputs));
+            let mut outputs = inputs.clone();
+            if !outputs.is_object() {
+                outputs = json!({ });
+            }
+            outputs.as_object_mut().unwrap().remove("token");
+            outputs["id"] = unknown();
+            if self.schema.has_expiring_outputs() {
+                outputs["token"] = unknown();
+            }
+            return Ok(Created {
+                outputs: outputs,
+                provider_state: Json::Null,
+            });
+        }
         self.cloud.check_fail("create", &ctx.node)?;
         self.cloud.work(&ctx.node);
         let n = self.cloud.counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -130,6 +138,22 @@ impl ResourceType for Mock {
     }
 
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        if ctx.dry {
+            self.cloud.plans.lock().unwrap().push(format!("plan-update {} {}", ctx.node, inputs));
+            if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.0) {
+                return Err(OpError::RequiresReplace("provider says so".into()));
+            }
+            let mut outputs = inputs.clone();
+            outputs.as_object_mut().map(|m| m.remove("token"));
+            outputs["id"] = instance.outputs["id"].clone();
+            if self.schema.has_expiring_outputs() {
+                outputs["token"] = unknown();
+            }
+            return Ok(Created {
+                outputs: outputs,
+                provider_state: instance.provider_state.clone(),
+            });
+        }
         self.cloud.check_fail("update", &ctx.node)?;
         {
             let mut f = self.cloud.force_replace.lock().unwrap();
@@ -218,7 +242,13 @@ impl ResourceType for Mock {
 pub fn registry(cloud: &Arc<Cloud>) -> Registry {
     return Registry::new()
         .with("thing", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)))
-        .with("cred", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace).expiring_output("token")));
+        .with(
+            "cred",
+            Mock::boxed(
+                cloud,
+                Schema::new(ChangePolicy::Replace).expiring_output("token").sensitive_output("token"),
+            ),
+        );
 }
 
 pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {

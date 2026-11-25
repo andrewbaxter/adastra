@@ -43,11 +43,9 @@ impl ResourceDescription {
         for p in sensitive_paths(&self.state, &mut Vec::new()) {
             schema = schema.sensitive_output(&p.join("/"));
         }
-        let params = fields(&self.params);
-        for f in fields(&self.state) {
-            match params.iter().find(|p| p.name == f.name) {
-                Some(p) if !p.computed => schema = schema.output(f.name),
-                _ => schema = schema.volatile_output(f.name),
+        if self.is_data_source() {
+            for f in fields(&self.state) {
+                schema = schema.expiring_output(f.name);
             }
         }
         return schema;

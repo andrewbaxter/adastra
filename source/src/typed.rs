@@ -17,7 +17,6 @@ use crate::input::{
     to_expr,
 };
 use crate::node::{
-    ChangePolicy,
     NodeDef,
     NodeId,
 };
@@ -43,16 +42,22 @@ pub trait Resource: Send + Sync + Sized + 'static {
     fn schema(&self) -> Schema {
         return Schema::default();
     }
+    fn create(&self, ctx: &OpContext, inputs: &Self::Inputs) -> Result<TypedCreated<Self>, OpError>;
 
-    fn check_update(
+    fn create_dry(&self, _ctx: &OpContext, _inputs: &Self::Inputs) -> Result<Json, OpError> {
+        return Ok(crate::value::unknown());
+    }
+
+    fn update_dry(
         &self,
         _ctx: &OpContext,
-        _instance: &TypedInstance<Self>,
-        _inputs: &Self::Inputs,
-    ) -> Result<ChangePolicy, OpError> {
-        return Ok(ChangePolicy::Update);
+        instance: &TypedInstance<Self>,
+        inputs: &Self::Inputs,
+    ) -> Result<Json, OpError> {
+        let prior = serde_json::to_value(&instance.outputs).map_err(|e| OpError::Failed(e.to_string()))?;
+        let new = serde_json::to_value(inputs).map_err(|e| OpError::Failed(e.to_string()))?;
+        return Ok(crate::apply::mirror_outputs(&prior, &new));
     }
-    fn create(&self, ctx: &OpContext, inputs: &Self::Inputs) -> Result<TypedCreated<Self>, OpError>;
     fn update(
         &self,
         ctx: &OpContext,
@@ -245,18 +250,27 @@ impl<R: Resource> ResourceType for Typed<R> {
         return self.inner.schema();
     }
 
-    fn check_update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<ChangePolicy, OpError> {
-        return self.inner.check_update(ctx, &Self::instance(instance)?, &Self::decode("inputs", inputs)?);
-    }
-
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-        return Self::created(self.inner.create(ctx, &Self::decode("inputs", inputs)?)?);
+        let inputs = Self::decode("inputs", inputs)?;
+        if ctx.dry {
+            return Ok(Created {
+                outputs: self.inner.create_dry(ctx, &inputs)?,
+                provider_state: Json::Null,
+            });
+        }
+        return Self::created(self.inner.create(ctx, &inputs)?);
     }
 
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-        return Self::created(
-            self.inner.update(ctx, &Self::instance(instance)?, &Self::decode("inputs", inputs)?)?,
-        );
+        let typed = Self::instance(instance)?;
+        let inputs = Self::decode("inputs", inputs)?;
+        if ctx.dry {
+            return Ok(Created {
+                outputs: self.inner.update_dry(ctx, &typed, &inputs)?,
+                provider_state: instance.provider_state.clone(),
+            });
+        }
+        return Self::created(self.inner.update(ctx, &typed, &inputs)?);
     }
 
     fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
