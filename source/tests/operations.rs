@@ -1,0 +1,624 @@
+mod common;
+
+use adastra::*;
+use common::*;
+use serde_json::json;
+
+fn thing(id: &str, size: i64) -> NodeDef {
+    return NodeDef::new(id, "thing", Expr::map([("size", Expr::lit(size))]));
+}
+
+fn vm_on(net: &str, size: i64, image: &str) -> NodeDef {
+    return NodeDef::new(
+        "vm",
+        "thing",
+        Expr::map([("size", Expr::lit(size)), ("image", Expr::lit(image)), ("net", Expr::strong(net, "id"))]),
+    );
+}
+
+#[test]
+fn plan_of_fresh_graph_lists_creates_in_order_and_touches_no_provider() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let graph = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    let state = State::new();
+    let lines = plan_lines(&graph, &state, &reg);
+    assert_eq!(
+        lines,
+        vec![r#"create net {"size":1}"#, r#"create vm {"image":"a","net":{"$unknown":true},"size":1}"#,]
+    );
+    assert!(cloud.take_log().is_empty());
+    assert!(state.nodes.is_empty());
+}
+
+#[test]
+fn plan_matches_apply_for_update_replace_and_delete() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g1 = Graph::new().node(thing("net", 1)).node(thing("old", 1)).root_node(vm_on("net", 1, "a"));
+    let g1 = Graph {
+        root: vec!["vm".into(), "old".into()],
+        ..g1
+    };
+    run(&g1, &mut state, &reg).unwrap();
+    cloud.take_log();
+    assert!(plan(&g1, &state, &reg).unwrap().is_empty());
+    let g2 =
+        Graph::new()
+            .node(
+                NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1)), ("cidr", Expr::lit("10/8"))])),
+            )
+            .root_node(vm_on("net", 2, "a"));
+    let lines = plan_lines(&g2, &state, &reg);
+    let mut sorted = lines.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        vec![
+            "delete net#1",
+            "delete old#2",
+            "delete vm#3",
+            "forget old",
+            r#"replace net#1 {"cidr":"10/8","size":1}; changed: cidr"#,
+            r#"replace vm#3 {"image":"a","net":{"$unknown":true},"size":2}; changed: net, size"#,
+        ]
+    );
+    let pos = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap();
+    assert!(pos("replace net") < pos("replace vm"));
+    assert!(pos("replace vm") < pos("delete vm"));
+    assert!(pos("delete vm") < pos("delete net"), "net is held by the old vm");
+    assert_eq!(pos("forget old"), lines.len() - 1);
+    let before = state.clone();
+    let report = run(&g2, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 2,
+        deleted: 3,
+        forgotten: 1,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log().len(), 5);
+    assert_eq!(plan(&g2, &before, &reg).unwrap().actions.len(), 6);
+}
+
+#[test]
+fn plan_with_delete_before_create_cycle_reports_cycle() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g1 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g1, &mut state, &reg).unwrap();
+    let g2 =
+        Graph::new()
+            .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(9))])).delete_before_create())
+            .root_node(vm_on("net", 1, "a").create_before_delete());
+    let g2 = Graph {
+        nodes: g2.nodes.into_iter().map(|mut n| {
+            if n.id.0 == "net" {
+                n.inputs = Expr::map([("size", Expr::lit(1)), ("x", Expr::lit(1))]);
+            }
+            return n;
+        }).collect(),
+        ..g2
+    };
+    assert!(matches!(plan(&g2, &state, &reg), Err(ApplyError::Cycle(_))));
+}
+
+#[test]
+fn update_refused_by_provider_escalates_to_replacement() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g1 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g1, &mut state, &reg).unwrap();
+    cloud.take_log();
+    cloud.force_replace.lock().unwrap().push("vm".into());
+    let g2 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 2, "a"));
+    let (res, events) = run_collect(&g2, &mut state, &reg);
+    let report = res.unwrap();
+    assert_eq!(report, Report {
+        created: 1,
+        deleted: 1,
+        ..Default::default()
+    });
+    let log = cloud.take_log();
+    assert_eq!(log[0], "refuse-update vm");
+    assert!(log.contains(&r#"create vm {"image":"a","net":"net-1","size":2}"#.to_string()));
+    assert!(log.contains(&"delete vm-2".to_string()));
+    assert!(events.iter().any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider"))));
+    let ns = state.node(&"vm".into()).unwrap();
+    assert!(ns.previous.is_empty());
+    assert_eq!(ns.current.as_ref().unwrap().outputs["id"], json!("vm-3"));
+    assert_eq!(ns.current.as_ref().unwrap().inputs["size"], json!(2));
+}
+
+#[test]
+fn escalated_replacement_respects_create_before_delete_and_cascades_to_readers() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let app =
+        NodeDef::new("app", "thing", Expr::map([("size", Expr::lit(1)), ("vm", Expr::strong("vm", "id"))]));
+    let g1 =
+        Graph::new()
+            .node(thing("net", 1))
+            .node(vm_on("net", 1, "a").create_before_delete())
+            .root_node(app.clone());
+    run(&g1, &mut state, &reg).unwrap();
+    cloud.take_log();
+    cloud.force_replace.lock().unwrap().push("vm".into());
+    let g2 = Graph::new().node(thing("net", 1)).node(vm_on("net", 2, "a").create_before_delete()).root_node(app);
+    let report = run(&g2, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 2,
+        deleted: 2,
+        ..Default::default()
+    });
+    let log = cloud.take_log();
+    let pos = |s: &str| {
+        return log.iter().position(|l| l.starts_with(s)).unwrap_or_else(|| panic!("{s} in {log:?}"));
+    };
+    assert!(pos("refuse-update vm") < pos("create vm"));
+    assert!(pos("create vm") < pos("delete vm-2"));
+    assert!(pos("delete app-3") < pos("delete vm-2"));
+}
+
+#[test]
+fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut state, &reg).unwrap();
+    cloud.take_log();
+    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    assert_eq!(report, RefreshReport {
+        refreshed: 2,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log().len(), 2);
+    assert!(plan(&g, &state, &reg).unwrap().is_empty());
+    cloud.drift.lock().unwrap().push(("vm-2".into(), json!({
+        "size": 5
+    })));
+    let (res, events) = {
+        let mut c = Collect::default();
+        let r = refresh(&mut state, &reg, &mut c);
+        (r, c.0)
+    };
+    assert_eq!(res.unwrap(), RefreshReport {
+        refreshed: 2,
+        drifted: 1,
+        ..Default::default()
+    });
+    assert!(events.contains(&Event::Refreshed {
+        node: "vm".into(),
+        descriptor: String::new(),
+        instance: InstanceId(2),
+        drifted: true
+    }));
+    assert_eq!(state.current(&"vm".into()).unwrap().inputs["size"], json!(5));
+    assert_eq!(state.current(&"vm".into()).unwrap().outputs["size"], json!(5));
+    cloud.take_log();
+    assert_eq!(
+        plan_lines(&g, &state, &reg),
+        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size"#]
+    );
+    cloud.take_log();
+    let report = run(&g, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        updated: 1,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log(), vec![r#"update vm {"image":"a","net":"net-1","size":1}"#]);
+}
+
+#[test]
+fn refresh_drops_vanished_instances_and_apply_recreates_them() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut state, &reg).unwrap();
+    cloud.take_log();
+    cloud.gone.lock().unwrap().push("vm-2".into());
+    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    assert_eq!(report, RefreshReport {
+        refreshed: 1,
+        vanished: 1,
+        forgotten: 1,
+        ..Default::default()
+    });
+    assert!(state.node(&"vm".into()).is_none());
+    cloud.take_log();
+    let report = run(&g, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 1,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log(), vec![r#"create vm {"image":"a","net":"net-1","size":1}"#]);
+}
+
+#[test]
+fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let cred = NodeDef::new("cred", "cred", Expr::map([("user", Expr::lit("bob"))]));
+    let vm =
+        NodeDef::new(
+            "vm",
+            "thing",
+            Expr::map([("size", Expr::lit(1)), ("token", Expr::weak("cred", "token"))]),
+        );
+    let g = Graph::new().node(cred).root_node(vm);
+    run(&g, &mut state, &reg).unwrap();
+    assert!(state.current(&"cred".into()).is_none());
+    cloud.take_log();
+    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    assert_eq!(report, RefreshReport {
+        refreshed: 1,
+        ..Default::default()
+    });
+    let log = cloud.take_log();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(log[0].starts_with("create cred"));
+    assert!(log[1].starts_with("refresh vm"));
+    assert!(log[1].contains("tok-"), "refresh sees the live token: {}", log[1]);
+    assert!(log[2].starts_with("delete cred-"));
+    assert!(state.current(&"cred".into()).is_none());
+    assert_eq!(state.current(&"vm".into()).unwrap().inputs["token"], Json::Null);
+}
+
+#[test]
+fn sanitized_state_hides_secrets_but_still_plans() {
+    let cloud = Cloud::new();
+    let reg =
+        Registry
+        ::new().with(
+            "db",
+            Mock::boxed(
+                &cloud,
+                Schema::new(ChangePolicy::Replace).sensitive_input("password").sensitive_output("password"),
+            ),
+        );
+    let mut state = State::new();
+    let db = |pw: &str| {
+        return NodeDef::new("db", "db", Expr::map([("name", Expr::lit("main")), ("password", Expr::lit(pw))]));
+    };
+    run(&Graph::new().root_node(db("hunter2")), &mut state, &reg).unwrap();
+    let public = sanitize(&state, &reg).unwrap();
+    assert!(public.is_sanitized());
+    let text = serde_json::to_string(&public.to_json()).unwrap();
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("main"));
+    let inst = public.current(&"db".into()).unwrap();
+    assert!(inst.inputs["password"]["$redacted"].is_string());
+    assert!(inst.outputs["password"]["$redacted"].is_string());
+    assert!(inst.provider_state["$redacted"].is_string());
+    assert!(
+        matches!(run(&Graph::new().root_node(db("hunter2")), &mut public.clone(), &reg), Err(ApplyError::Sanitized))
+    );
+    assert!(matches!(refresh(&mut public.clone(), &reg, &mut ()), Err(ApplyError::Sanitized)));
+    assert!(plan(&Graph::new().root_node(db("hunter2")), &public, &reg).unwrap().is_empty());
+    let lines = plan_lines(&Graph::new().root_node(db("hunter3")), &public, &reg);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], r#"replace db#1 {"name":"main","password":"<redacted>"}; changed: password"#);
+    assert!(cloud.take_log().len() == 1, "only the initial create");
+    let again = reload(&public);
+    assert_eq!(again, public);
+    assert_eq!(sanitize(&public, &reg).unwrap(), public);
+}
+
+#[test]
+fn sanitize_redacts_values_read_from_sensitive_outputs() {
+    let cloud = Cloud::new();
+    let reg =
+        Registry::new()
+            .with("secret", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("value")))
+            .with("thing", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("key")));
+    let mut state = State::new();
+    let g =
+        Graph::new()
+            .node(NodeDef::new("s", "secret", Expr::map([("value", Expr::lit("s3cret"))])).sensitive("value"))
+            .root_node(NodeDef::new("app", "thing", Expr::map([("key", Expr::strong("s", "value"))])));
+    run(&g, &mut state, &reg).unwrap();
+    let public = sanitize(&state, &reg).unwrap();
+    let text = serde_json::to_string(&public.to_json()).unwrap();
+    assert!(!text.contains("s3cret"), "{text}");
+    assert!(public.current(&"app".into()).unwrap().inputs["key"]["$redacted"].is_string());
+    assert!(plan(&g, &public, &reg).unwrap().is_empty());
+}
+
+#[test]
+fn rename_keeps_the_resource_and_rewrites_references() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g1 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g1, &mut state, &reg).unwrap();
+    cloud.take_log();
+    state.rename(&"net".into(), &"network".into()).unwrap();
+    assert!(state.node(&"net".into()).is_none());
+    let vm = state.current(&"vm".into()).unwrap();
+    assert_eq!(vm.refs[0].node, NodeId::from("network"));
+    assert_eq!(vm.def.inputs.ref_nodes().into_iter().collect::<Vec<_>>(), vec![NodeId::from("network")]);
+    let g2 = Graph::new().node(thing("network", 1)).root_node(vm_on("network", 1, "a"));
+    assert!(plan(&g2, &state, &reg).unwrap().is_empty());
+    assert_eq!(run(&g2, &mut state, &reg).unwrap(), Report::default());
+    assert!(cloud.take_log().is_empty());
+    assert!(matches!(state.rename(&"vm".into(), &"network".into()), Err(ApplyError::Invalid(_))));
+}
+
+#[test]
+fn forget_leaves_the_resource_alone_and_apply_recreates() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut state, &reg).unwrap();
+    cloud.take_log();
+    let forgotten = state.forget_instances(&"vm".into()).unwrap();
+    assert_eq!(forgotten.len(), 1);
+    let report = run(&g, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 1,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log(), vec![r#"create vm {"image":"a","net":"net-1","size":1}"#]);
+    state.forget_instances(&"vm".into()).unwrap();
+    let g2 = Graph::new().root_node(thing("net", 1));
+    let report = run(&g2, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        forgotten: 1,
+        ..Default::default()
+    });
+    assert!(cloud.take_log().is_empty());
+}
+
+#[test]
+fn import_adopts_a_resource_and_apply_reconciles_it() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&Graph::new().root_node(thing("net", 1)), &mut state, &reg).unwrap();
+    cloud.take_log();
+    cloud.drift.lock().unwrap().push(("vm-77".into(), json!({
+        "size": 3,
+        "image": "a",
+        "net": "net-1"
+    })));
+    let mut events = Collect::default();
+    let iid = import(&g, &mut state, &reg, &"vm".into(), &json!("vm-77"), &mut events).unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"import vm "vm-77""#]);
+    let vm = state.current(&"vm".into()).unwrap();
+    assert_eq!(vm.id, iid);
+    assert_eq!(vm.outputs["id"], json!("vm-77"));
+    assert_eq!(vm.refs, vec![HeldRef {
+        node: "net".into(),
+        instance: Some(InstanceId(1)),
+        strong: true
+    }]);
+    assert!(matches!(events.0[0], Event::Imported { .. }));
+    assert_eq!(
+        plan_lines(&g, &state, &reg),
+        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size"#]
+    );
+    cloud.take_log();
+    let report = run(&g, &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        updated: 1,
+        ..Default::default()
+    });
+    assert_eq!(cloud.take_log(), vec![r#"update vm {"image":"a","net":"net-1","size":1}"#]);
+    assert!(matches!(import(&g, &mut state, &reg, &"vm".into(), &json!("x"), &mut ()), Err(ApplyError::Invalid(_))));
+}
+
+#[test]
+fn export_and_merge_move_nodes_between_states() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut a = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut a, &reg).unwrap();
+    cloud.take_log();
+    let moved = a.export_nodes(&["vm".into()]).unwrap();
+    assert!(a.node(&"vm".into()).is_none());
+    assert!(moved.current(&"vm".into()).is_some());
+    assert!(moved.node(&"net".into()).is_some_and(|n| !n.has_instances()));
+    let mut b = State::new();
+    run(&Graph::new().root_node(thing("other", 1)), &mut b, &reg).unwrap();
+    run(&Graph::new().root_node(thing("other", 2)), &mut b, &reg).unwrap();
+    cloud.take_log();
+    b.merge(moved).unwrap();
+    let vm = b.current(&"vm".into()).unwrap();
+    assert_ne!(vm.id, InstanceId(2), "renumbered past b's own ids");
+    assert_eq!(vm.refs[0].node, NodeId::from("net"));
+    let lines = plan_lines(&g, &b, &reg);
+    assert!(lines[0].starts_with("create net"), "{lines:?}");
+    assert_eq!(run(&Graph::new().root_node(thing("net", 1)), &mut a, &reg).unwrap(), Report::default());
+}
+
+#[test]
+fn independent_operations_run_in_parallel_up_to_the_limit() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    *cloud.latency.lock().unwrap() = std::time::Duration::from_millis(40);
+    let mut g = Graph::new();
+    for i in 0 .. 6 {
+        g = g.root_node(thing(&format!("t{i}"), 1));
+    }
+    let mut state = State::new();
+    let started = std::time::Instant::now();
+    let report = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap();
+    let took = started.elapsed();
+    assert_eq!(report, Report {
+        created: 6,
+        ..Default::default()
+    });
+    assert_eq!(cloud.max_in_flight.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert!(took < std::time::Duration::from_millis(6 * 40), "{took:?}");
+    assert_eq!(state.nodes.len(), 6);
+    let mut ids: Vec<u64> = state.instances().map(|(_, i)| i.id.0).collect();
+    ids.sort();
+    assert_eq!(ids, (1 ..= 6).collect::<Vec<_>>());
+    cloud.max_in_flight.store(0, std::sync::atomic::Ordering::SeqCst);
+    apply_with(&Graph::new(), &mut state, &reg, &mut (), &Options::default().parallelism(8)).unwrap();
+    assert_eq!(cloud.max_in_flight.load(std::sync::atomic::Ordering::SeqCst), 6);
+    cloud.max_in_flight.store(0, std::sync::atomic::Ordering::SeqCst);
+    let chain = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    apply_with(&chain, &mut state, &reg, &mut (), &Options::default().parallelism(8)).unwrap();
+    assert_eq!(cloud.max_in_flight.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_failure_in_a_parallel_batch_commits_the_rest_and_reports_the_error() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let g = Graph::new().root_node(thing("a", 1)).root_node(thing("b", 1)).root_node(thing("c", 1));
+    cloud.fail_once("create b");
+    let mut state = State::new();
+    let err = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap_err();
+    assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
+    assert!(state.current(&"a".into()).is_some());
+    assert!(state.current(&"b".into()).is_none());
+    assert!(state.current(&"c".into()).is_some());
+    cloud.take_log();
+    let report = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap();
+    assert_eq!(report, Report {
+        created: 1,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut state, &reg).unwrap();
+    cloud.take_log();
+    let opts = Options::default().replace("net");
+    let lines: Vec<String> =
+        plan_with(&g, &state, &reg, &opts).unwrap().actions.iter().map(|a| a.to_string()).collect();
+    assert_eq!(lines[0], r#"replace net#1 {"size":1}; changed:  (forced)"#);
+    assert!(lines[1].starts_with("replace vm#2"), "vm holds net's id with replace policy: {lines:?}");
+    assert_eq!(lines.len(), 4);
+    let (res, events) = {
+        let mut c = Collect::default();
+        let r = apply_with(&g, &mut state, &reg, &mut c, &opts);
+        (r, c.0)
+    };
+    assert_eq!(res.unwrap(), Report {
+        created: 2,
+        deleted: 2,
+        ..Default::default()
+    });
+    assert!(events.iter().any(|e| matches!(e, Event::Planned {
+        node,
+        plan,
+        ..
+    } if node.0 == "net" && plan == "replace (forced)")));
+    assert_eq!(state.current(&"net".into()).unwrap().outputs["id"], json!("net-3"));
+    assert_eq!(state.current(&"vm".into()).unwrap().inputs["net"], json!("net-3"));
+    assert!(matches!(plan_with(&g, &state, &reg, &Options::default().replace("nope")), Err(ApplyError::Invalid(_))));
+    state.forget_instances(&"vm".into()).unwrap();
+    let lines: Vec<String> =
+        plan_with(&g, &state, &reg, &Options::default().replace("vm"))
+            .unwrap()
+            .actions
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+    assert!(lines[0].starts_with("create vm"), "{lines:?}");
+}
+
+#[test]
+fn plan_asks_the_type_whether_an_update_is_really_a_replacement() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g1 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g1, &mut state, &reg).unwrap();
+    cloud.take_log();
+    cloud.force_replace.lock().unwrap().push("vm".into());
+    let g2 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 2, "a"));
+    let lines = plan_lines(&g2, &state, &reg);
+    assert_eq!(lines, vec![r#"replace vm#2 {"image":"a","net":"net-1","size":2}; changed: size"#, "delete vm#2"]);
+    assert_eq!(cloud.take_log(), vec!["check-update vm"]);
+    let g3 =
+        Graph::new()
+            .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1)), ("cidr", Expr::lit("x"))])))
+            .root_node(vm_on("net", 1, "a").policy("net", ChangePolicy::Inert));
+    let lines = plan_lines(&g3, &state, &reg);
+    assert!(lines.iter().any(|l| l.starts_with("replace net")), "{lines:?}");
+    assert!(!cloud.take_log().iter().any(|l| l.starts_with("check-update")));
+}
+
+#[test]
+fn plan_predicts_outputs_from_declared_volatility() {
+    let cloud = Cloud::new();
+    let reg =
+        Registry::new()
+            .with(
+                "bucket",
+                Mock::boxed(
+                    &cloud,
+                    Schema::new(ChangePolicy::Update).output("name").volatile_output("id").volatile_output("arn"),
+                ),
+            )
+            .with(
+                "thing",
+                Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
+            );
+    let bucket = |name: &str| NodeDef::new("b", "bucket", Expr::map([("name", Expr::lit(name))]));
+    let reader = |field: &str| {
+        return NodeDef::new(
+            "r",
+            "thing",
+            Expr::map([("size", Expr::lit(1)), ("ref", Expr::strong("b", field))]),
+        );
+    };
+    let state = State::new();
+    let g = Graph::new().node(bucket("photos")).root_node(reader("name"));
+    let lines = plan_lines(&g, &state, &reg);
+    assert_eq!(lines[1], r#"create r {"ref":"photos","size":1}"#);
+    let g = Graph::new().node(bucket("photos")).root_node(reader("id"));
+    let lines = plan_lines(&g, &state, &reg);
+    assert_eq!(lines[1], r#"create r {"ref":{"$unknown":true},"size":1}"#);
+    let mut state = State::new();
+    let g = Graph::new().node(bucket("photos")).root_node(reader("id"));
+    run(&g, &mut state, &reg).unwrap();
+    assert!(plan(&g, &state, &reg).unwrap().is_empty());
+    let g2 =
+        Graph::new()
+            .node(
+                NodeDef::new(
+                    "b",
+                    "bucket",
+                    Expr::map([("name", Expr::lit("photos")), ("versioning", Expr::lit(true))]),
+                ),
+            )
+            .root_node(reader("id"));
+    let lines = plan_lines(&g2, &state, &reg);
+    assert!(lines[0].starts_with("update b#1"), "{lines:?}");
+    assert!(lines[1].starts_with("replace r#2"), "id may change: {lines:?}");
+    let g2 = Graph {
+        nodes: g2.nodes.into_iter().map(|n| if n.id.0 == "r" {
+            reader("name")
+        } else {
+            n
+        }).collect(),
+        ..g2
+    };
+    let mut state2 = State::new();
+    run(&Graph::new().node(bucket("photos")).root_node(reader("name")), &mut state2, &reg).unwrap();
+    let lines = plan_lines(&g2, &state2, &reg);
+    assert_eq!(lines.len(), 1, "name is stable across the update: {lines:?}");
+}
+
+fn plan_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {
+    return plan(graph, state, reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+}

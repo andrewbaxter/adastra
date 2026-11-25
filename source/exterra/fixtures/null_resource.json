@@ -1,0 +1,6 @@
+{
+  "resource_type": "null_resource",
+  "provider": {"record": {"fields": {}}},
+  "params": {"record": {"description": "The `null_resource` resource implements the standard resource lifecycle but takes no further action.\n\nThe `triggers` argument allows specifying an arbitrary set of values that, when changed, will cause the resource to be replaced.", "fields": {"triggers": {"description": "A map of arbitrary strings that, when changed, will force the null resource to be replaced, re-running any associated provisioners.", "maskoid": {"option": {"element": {"string_map": {"element": {"string": {}}}}}}}}}},
+  "state": {"record": {"fields": {"id": {"description": "This is set to a random value at create time.", "maskoid": {"option": {"element": {"string": {}}}}}, "triggers": {"description": "A map of arbitrary strings that, when changed, will force the null resource to be replaced, re-running any associated provisioners.", "maskoid": {"option": {"element": {"string_map": {"element": {"string": {}}}}}}}}}}
+}

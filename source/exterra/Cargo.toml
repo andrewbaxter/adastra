@@ -1,0 +1,30 @@
+[package]
+name = "adastra-exterra"
+version = "0.1.0"
+edition = "2024"
+description = "Adastra resource types backed by Terraform/OpenTofu providers via exterra, plus codegen for typed node builders"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[features]
+default = ["codegen", "runtime"]
+# Schema mapping and Rust code generation only. Light enough for a build.rs.
+codegen = []
+# Running providers. Pulls in exterra, tokio and a TLS stack.
+runtime = ["dep:exterra", "dep:tokio", "dep:anyhow", "dep:base64"]
+
+[dependencies]
+adastra = { path = "..", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+exterra = { version = "0.1.2", optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"], optional = true }
+anyhow = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+
+[[bin]]
+name = "adastra-exterra-describe"
+path = "src/bin/describe.rs"
+required-features = ["runtime"]

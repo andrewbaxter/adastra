@@ -1,0 +1,22 @@
+[package]
+name = "adastra"
+version = "0.1.0"
+edition = "2024"
+description = "Graph-based infrastructure applier: one apply function over a node/field graph"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+
+[workspace]
+members = ["exterra", "exterra/testgen"]
+
+# rust-ai-lint is the linter; clippy's style rules contradict it.
+[workspace.lints.clippy]
+all = "allow"

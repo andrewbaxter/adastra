@@ -1,0 +1,283 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use crate::error::ApplyError;
+use crate::node::{
+    EventRef,
+    NodeDef,
+    NodeId,
+};
+use crate::value::{
+    Expr,
+    Json,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InstanceId(pub u64);
+
+impl fmt::Display for InstanceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldRef {
+    pub node: NodeId,
+    pub instance: Option<InstanceId>,
+    pub strong: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Instance {
+    pub id: InstanceId,
+    pub def: NodeDef,
+    pub inputs: Json,
+    pub outputs: Json,
+    pub provider_state: Json,
+    pub refs: Vec<HeldRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeState {
+    pub def: NodeDef,
+    #[serde(default)]
+    pub last_inputs: Option<Json>,
+    #[serde(default)]
+    pub current: Option<Instance>,
+    #[serde(default)]
+    pub previous: Vec<Instance>,
+}
+
+impl NodeState {
+    pub fn new(def: NodeDef) -> NodeState {
+        return NodeState {
+            def: def,
+            last_inputs: None,
+            current: None,
+            previous: Vec::new(),
+        };
+    }
+
+    pub fn instances(&self) -> impl Iterator<Item = &Instance> {
+        return self.current.iter().chain(self.previous.iter());
+    }
+
+    pub fn has_instances(&self) -> bool {
+        return self.current.is_some() || !self.previous.is_empty();
+    }
+
+    pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
+        return self.instances().find(|i| i.id == id);
+    }
+
+    pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+        return self.current.iter_mut().chain(self.previous.iter_mut()).find(|i| i.id == id);
+    }
+
+    pub fn take_instance(&mut self, id: InstanceId) -> Option<Instance> {
+        if self.current.as_ref().is_some_and(|c| c.id == id) {
+            return self.current.take();
+        }
+        let pos = self.previous.iter().position(|i| i.id == id)?;
+        return Some(self.previous.remove(pos));
+    }
+
+    pub fn depose(&mut self) -> Option<InstanceId> {
+        let cur = self.current.take()?;
+        let id = cur.id;
+        self.previous.push(cur);
+        return Some(id);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redaction {
+    pub salt: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub next_instance: u64,
+    #[serde(default)]
+    pub nodes: BTreeMap<NodeId, NodeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redaction: Option<Redaction>,
+}
+
+impl State {
+    pub fn new() -> State {
+        return State::default();
+    }
+
+    pub fn alloc(&mut self) -> InstanceId {
+        self.next_instance += 1;
+        return InstanceId(self.next_instance);
+    }
+
+    pub fn node(&self, id: &NodeId) -> Option<&NodeState> {
+        return self.nodes.get(id);
+    }
+
+    pub fn current(&self, id: &NodeId) -> Option<&Instance> {
+        return self.nodes.get(id).and_then(|n| n.current.as_ref());
+    }
+
+    pub fn instances(&self) -> impl Iterator<Item = (&NodeId, &Instance)> {
+        return self.nodes.iter().flat_map(|(id, n)| n.instances().map(move |i| (id, i)));
+    }
+
+    pub fn holders(&self, node: &NodeId, instance: InstanceId) -> Vec<(NodeId, InstanceId)> {
+        return self.instances().filter(|(_, i)| {
+            return i.refs.iter().any(|r| r.strong && &r.node == node && r.instance == Some(instance));
+        }).map(|(n, i)| (n.clone(), i.id)).collect();
+    }
+
+    pub fn is_sanitized(&self) -> bool {
+        return self.redaction.is_some();
+    }
+
+    pub fn rename(&mut self, old: &NodeId, new: &NodeId) -> Result<(), ApplyError> {
+        if old == new {
+            return Ok(());
+        }
+        if self.nodes.contains_key(new) {
+            return Err(ApplyError::Invalid(format!("cannot rename {old} to {new}: {new} exists in state")));
+        }
+        let Some(mut ns) = self.nodes.remove(old) else {
+            return Err(ApplyError::Invalid(format!("cannot rename {old}: not in state")));
+        };
+        ns.def.id = new.clone();
+        for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+            inst.def.id = new.clone();
+        }
+        self.nodes.insert(new.clone(), ns);
+        for ns in self.nodes.values_mut() {
+            rename_in_def(&mut ns.def, old, new);
+            for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+                rename_in_def(&mut inst.def, old, new);
+                for r in &mut inst.refs {
+                    if &r.node == old {
+                        r.node = new.clone();
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    pub fn forget_instances(&mut self, node: &NodeId) -> Result<Vec<Instance>, ApplyError> {
+        let Some(ns) = self.nodes.get_mut(node) else {
+            return Err(ApplyError::Invalid(format!("cannot forget {node}: not in state")));
+        };
+        let mut out: Vec<Instance> = ns.current.take().into_iter().collect();
+        out.append(&mut ns.previous);
+        ns.last_inputs = None;
+        return Ok(out);
+    }
+
+    pub fn export_nodes(&mut self, nodes: &[NodeId]) -> Result<State, ApplyError> {
+        let mut out = State {
+            next_instance: self.next_instance,
+            ..State::default()
+        };
+        for id in nodes {
+            let Some(ns) = self.nodes.remove(id) else {
+                return Err(ApplyError::Invalid(format!("cannot export {id}: not in state")));
+            };
+            out.nodes.insert(id.clone(), ns);
+        }
+        let mut stack: Vec<NodeId> = out.nodes.keys().cloned().collect();
+        while let Some(id) = stack.pop() {
+            let Some(ns) = out.nodes.get(&id) else {
+                continue;
+            };
+            let mut targets = Vec::new();
+            for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
+                targets.extend(d.inputs.ref_nodes());
+                targets.extend(d.delete_params.ref_nodes());
+                targets.extend(d.edges.iter().map(|e| e.before.node().clone()));
+            }
+            for t in targets {
+                if out.nodes.contains_key(&t) {
+                    continue;
+                }
+                if let Some(src) = self.nodes.get(&t) {
+                    out.nodes.insert(t.clone(), NodeState::new(src.def.clone()));
+                    stack.push(t);
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    pub fn merge(&mut self, other: State) -> Result<(), ApplyError> {
+        if other.redaction.is_some() || self.redaction.is_some() {
+            return Err(ApplyError::Sanitized);
+        }
+        let offset = self.next_instance;
+        let mut incoming = BTreeMap::new();
+        for (id, mut ns) in other.nodes {
+            if let Some(existing) = self.nodes.get(&id) {
+                if ns.has_instances() {
+                    return Err(ApplyError::Invalid(format!("cannot merge {id}: both states have instances")));
+                }
+                let _ = existing;
+                continue;
+            }
+            for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+                inst.id = InstanceId(inst.id.0 + offset);
+                for r in &mut inst.refs {
+                    if let Some(i) = r.instance {
+                        r.instance = Some(InstanceId(i.0 + offset));
+                    }
+                }
+            }
+            incoming.insert(id, ns);
+        }
+        self.next_instance += other.next_instance;
+        self.nodes.extend(incoming);
+        return Ok(());
+    }
+
+    pub fn to_json(&self) -> Json {
+        return serde_json::to_value(self).expect("state serializes");
+    }
+
+    pub fn from_json(v: Json) -> Result<State, serde_json::Error> {
+        return serde_json::from_value(v);
+    }
+}
+
+fn rename_in_expr(e: &mut Expr, old: &NodeId, new: &NodeId) {
+    match e {
+        Expr::Lit(_) => { },
+        Expr::Ref(r) => {
+            if &r.node == old {
+                r.node = new.clone();
+            }
+        },
+        Expr::List(items) => items.iter_mut().for_each(|i| rename_in_expr(i, old, new)),
+        Expr::Map(m) => m.values_mut().for_each(|i| rename_in_expr(i, old, new)),
+    }
+}
+
+fn rename_in_def(d: &mut NodeDef, old: &NodeId, new: &NodeId) {
+    rename_in_expr(&mut d.inputs, old, new);
+    rename_in_expr(&mut d.delete_params, old, new);
+    for e in &mut d.edges {
+        for ev in [&mut e.after, &mut e.before] {
+            let n = match ev {
+                EventRef::Node(n) | EventRef::Delete(n) | EventRef::PreviousDelete(n) => n,
+            };
+            if &*n == old {
+                *n = new.clone();
+            }
+        }
+    }
+}

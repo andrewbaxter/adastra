@@ -1,0 +1,181 @@
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use crate::error::ApplyError;
+use crate::node::{
+    ChangePolicy,
+    Edge,
+    NodeDef,
+    NodeId,
+};
+use crate::resource::Registry;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Graph {
+    #[serde(default)]
+    pub root: Vec<NodeId>,
+    #[serde(default)]
+    pub nodes: Vec<NodeDef>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+}
+
+impl Graph {
+    pub fn new() -> Graph {
+        return Graph::default();
+    }
+
+    pub fn node(mut self, def: NodeDef) -> Graph {
+        self.nodes.push(def);
+        return self;
+    }
+
+    pub fn root_node(mut self, def: NodeDef) -> Graph {
+        self.root.push(def.id.clone());
+        self.nodes.push(def);
+        return self;
+    }
+
+    pub fn edge(mut self, after: crate::node::EventRef, before: crate::node::EventRef) -> Graph {
+        self.edges.push(Edge::new(after, before));
+        return self;
+    }
+
+    pub fn validate(&self, registry: &Registry) -> Result<ValidGraph, ApplyError> {
+        let mut nodes: BTreeMap<NodeId, NodeDef> = BTreeMap::new();
+        for def in &self.nodes {
+            if nodes.insert(def.id.clone(), def.clone()).is_some() {
+                return Err(ApplyError::Invalid(format!("duplicate node id {}", def.id)));
+            }
+        }
+        for id in &self.root {
+            if !nodes.contains_key(id) {
+                return Err(ApplyError::Invalid(format!("root references unknown node {id}")));
+            }
+        }
+        for edge in &self.edges {
+            let owner = edge.after.node().clone();
+            match nodes.get_mut(&owner) {
+                Some(def) => def.edges.push(edge.clone()),
+                None => {
+                    return Err(
+                        ApplyError::Invalid(
+                            format!("edge {} after {} names unknown node {owner}", edge.after, edge.before),
+                        ),
+                    );
+                },
+            }
+        }
+        for def in nodes.values() {
+            if !registry.contains(&def.type_id) {
+                return Err(ApplyError::UnknownType(def.type_id.clone()));
+            }
+            for (path, o) in &def.overrides {
+                if o.policy == Some(ChangePolicy::Update) {
+                    return Err(
+                        ApplyError::Invalid(
+                            format!("{}: override of {path} to update is not allowed; only replace or inert", def.id),
+                        ),
+                    );
+                }
+            }
+            for expr in [&def.inputs, &def.delete_params] {
+                for (_, r) in expr.refs() {
+                    if !nodes.contains_key(&r.node) {
+                        return Err(ApplyError::Invalid(format!("{} references unknown node {}", def.id, r.node)));
+                    }
+                }
+            }
+            for edge in &def.edges {
+                if edge.after.node() != &def.id {
+                    return Err(
+                        ApplyError::Invalid(
+                            format!("{}: edge {} after {} belongs to another node", def.id, edge.after, edge.before),
+                        ),
+                    );
+                }
+                if !nodes.contains_key(edge.before.node()) {
+                    return Err(
+                        ApplyError::Invalid(
+                            format!("{}: edge references unknown node {}", def.id, edge.before.node()),
+                        ),
+                    );
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Mark {
+            Open,
+            Done,
+        }
+
+        fn visit(
+            id: &NodeId,
+            nodes: &BTreeMap<NodeId, NodeDef>,
+            marks: &mut BTreeMap<NodeId, Mark>,
+            stack: &mut Vec<NodeId>,
+        ) -> Result<(), ApplyError> {
+            match marks.get(id) {
+                Some(Mark::Done) => return Ok(()),
+                Some(Mark::Open) => {
+                    let start = stack.iter().position(|x| x == id).unwrap_or(0);
+                    let mut cycle: Vec<String> = stack[start..].iter().map(|n| n.to_string()).collect();
+                    cycle.push(id.to_string());
+                    return Err(ApplyError::ReferenceCycle(cycle));
+                },
+                None => { },
+            }
+            marks.insert(id.clone(), Mark::Open);
+            stack.push(id.clone());
+            if let Some(def) = nodes.get(id) {
+                let mut targets = def.inputs.ref_nodes();
+                targets.extend(def.delete_params.ref_nodes());
+                for t in targets {
+                    visit(&t, nodes, marks, stack)?;
+                }
+            }
+            stack.pop();
+            marks.insert(id.clone(), Mark::Done);
+            return Ok(());
+        }
+
+        let mut marks = BTreeMap::new();
+        for id in nodes.keys() {
+            visit(id, &nodes, &mut marks, &mut Vec::new())?;
+        }
+        let mut wanted = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.root.to_vec();
+        while let Some(id) = stack.pop() {
+            if !wanted.insert(id.clone()) {
+                continue;
+            }
+            if let Some(def) = nodes.get(&id) {
+                for expr in [&def.inputs, &def.delete_params] {
+                    for t in expr.strong_ref_nodes() {
+                        if !wanted.contains(&t) {
+                            stack.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(ValidGraph {
+            root: self.root.clone(),
+            nodes: nodes,
+            wanted: wanted,
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidGraph {
+    pub root: Vec<NodeId>,
+    pub nodes: BTreeMap<NodeId, NodeDef>,
+    pub wanted: BTreeSet<NodeId>,
+}

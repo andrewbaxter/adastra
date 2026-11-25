@@ -1,0 +1,31 @@
+{
+  "resource_type": "fake_db_instance",
+  "provider": {"record": {"fields": {
+    "region": {"description": "Region.", "maskoid": {"string": {}}},
+    "token": {"description": "API token.", "maskoid": {"option": {"element": {"string": {}}, "metadata": {"sensitive": true}}}}
+  }}},
+  "params": {"record": {"description": "A database.", "fields": {
+    "name": {"description": "Name.", "maskoid": {"string": {}}},
+    "type": {"description": "Engine type; a Rust keyword as a field name.", "maskoid": {"option": {"element": {"string": {}}}}},
+    "password": {"maskoid": {"option": {"element": {"string": {}}, "metadata": {"sensitive": true, "write_only": true}}}},
+    "size_gb": {"maskoid": {"option": {"element": {"int": {}}, "metadata": {"computed": true}}}},
+    "users": {"description": "Nested block, list of records.", "maskoid": {"option": {"element": {"list": {"element": {"record": {"fields": {
+        "login": {"maskoid": {"string": {}}},
+        "secret": {"maskoid": {"option": {"element": {"string": {}}, "metadata": {"sensitive": true}}}}
+    }}}}}}}},
+    "labels": {"maskoid": {"option": {"element": {"string_map": {"element": {"string": {}}}}}}}
+  }}},
+  "state": {"record": {"fields": {
+    "id": {"maskoid": {"option": {"element": {"string": {}}}}},
+    "name": {"maskoid": {"string": {}}},
+    "type": {"maskoid": {"option": {"element": {"string": {}}}}},
+    "size_gb": {"maskoid": {"option": {"element": {"int": {}}}}},
+    "endpoint": {"description": "Connection endpoint.", "maskoid": {"option": {"element": {"string": {}}}}},
+    "admin_password": {"maskoid": {"option": {"element": {"string": {}}, "metadata": {"sensitive": true}}}},
+    "users": {"maskoid": {"option": {"element": {"list": {"element": {"record": {"fields": {
+        "login": {"maskoid": {"string": {}}},
+        "secret": {"maskoid": {"option": {"element": {"string": {}}, "metadata": {"sensitive": true}}}}
+    }}}}}}}},
+    "labels": {"maskoid": {"option": {"element": {"string_map": {"element": {"string": {}}}}}}}
+  }}}
+}
