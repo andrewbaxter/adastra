@@ -1,3 +1,8 @@
+use std::fmt;
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use crate::node::NodeId;
 use crate::state::InstanceId;
 use crate::value::Json;
@@ -8,6 +13,19 @@ pub enum Event {
         node: NodeId,
         descriptor: String,
         plan: String,
+    },
+    Started {
+        node: NodeId,
+        descriptor: String,
+        action: &'static str,
+        instance: Option<InstanceId>,
+    },
+    Failed {
+        node: NodeId,
+        descriptor: String,
+        action: &'static str,
+        instance: Option<InstanceId>,
+        error: String,
     },
     Demanded {
         node: NodeId,
@@ -66,6 +84,8 @@ impl Event {
     pub fn node(&self) -> &NodeId {
         return match self {
             Event::Planned { node, .. } |
+            Event::Started { node, .. } |
+            Event::Failed { node, .. } |
             Event::Demanded { node, .. } |
             Event::Deposed { node, .. } |
             Event::Restored { node, .. } |
@@ -90,8 +110,18 @@ impl std::fmt::Display for Event {
             };
         }
 
+        fn at(instance: &Option<InstanceId>) -> String {
+            return instance.map(|i| i.to_string()).unwrap_or_default();
+        }
+
         return match self {
             Event::Planned { node, descriptor, plan } => write!(f, "plan {}: {plan}", who(node, descriptor)),
+            Event::Started { node, descriptor, action, instance } => {
+                write!(f, "{action} {}{} started", who(node, descriptor), at(instance))
+            },
+            Event::Failed { node, descriptor, action, instance, error } => {
+                write!(f, "{action} {}{} failed: {error}", who(node, descriptor), at(instance))
+            },
             Event::Demanded { node, descriptor } => write!(f, "demand {}", who(node, descriptor)),
             Event::Deposed { node, descriptor, instance } => {
                 write!(f, "depose {}{instance}", who(node, descriptor))
@@ -127,26 +157,59 @@ impl std::fmt::Display for Event {
     }
 }
 
-pub trait Observer {
-    fn event(&mut self, event: Event);
-}
+#[derive(Clone)]
+pub struct Log(Arc<dyn Fn(&Event, usize) + Send + Sync>);
 
-impl Observer for () {
-    fn event(&mut self, _: Event) { }
-}
+impl Log {
+    pub fn new(f: impl Fn(&Event, usize) + Send + Sync + 'static) -> Log {
+        return Log(Arc::new(f));
+    }
 
-#[derive(Default, Debug)]
-pub struct Collect(pub Vec<Event>);
+    pub fn stderr() -> Log {
+        return Log::new(|event, in_progress| {
+            if in_progress == 0 {
+                eprintln!("{event}");
+            } else {
+                eprintln!("[{in_progress} in progress] {event}");
+            }
+        });
+    }
 
-impl Observer for Collect {
-    fn event(&mut self, event: Event) {
-        self.0.push(event);
+    pub fn silent() -> Log {
+        return Log::new(|_, _| { });
+    }
+
+    pub fn event(&self, event: &Event, in_progress: usize) {
+        (self.0)(event, in_progress);
     }
 }
-pub struct Stderr;
 
-impl Observer for Stderr {
-    fn event(&mut self, event: Event) {
-        eprintln!("{event}");
+impl Default for Log {
+    fn default() -> Log {
+        return Log::stderr();
+    }
+}
+
+impl fmt::Debug for Log {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f.write_str("Log");
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Collect(Arc<Mutex<Vec<(Event, usize)>>>);
+
+impl Collect {
+    pub fn log(&self) -> Log {
+        let sink = self.0.clone();
+        return Log::new(move |event, in_progress| sink.lock().unwrap().push((event.clone(), in_progress)));
+    }
+
+    pub fn entries(&self) -> Vec<(Event, usize)> {
+        return self.0.lock().unwrap().clone();
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        return self.entries().into_iter().map(|(e, _)| e).collect();
     }
 }

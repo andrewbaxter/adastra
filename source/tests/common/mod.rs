@@ -1,4 +1,5 @@
 use std::sync::atomic::{
+    AtomicBool,
     AtomicU64,
     AtomicUsize,
     Ordering,
@@ -23,6 +24,7 @@ pub struct Cloud {
     pub latency: Mutex<Duration>,
     pub in_flight: AtomicUsize,
     pub max_in_flight: AtomicUsize,
+    pub hold: Mutex<Option<(String, Arc<AtomicBool>)>>,
 }
 
 impl Cloud {
@@ -48,7 +50,17 @@ impl Cloud {
         return Ok(());
     }
 
-    fn work(&self) {
+    fn work(&self, node: &NodeId) {
+        let gate = self.hold.lock().unwrap().clone();
+        if let Some((held, release)) = gate && held == node.0 {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !release.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > until {
+                    panic!("{node} was never released");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         let n = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(n, Ordering::SeqCst);
         let d = *self.latency.lock().unwrap();
@@ -97,7 +109,7 @@ impl ResourceType for Mock {
 
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         self.cloud.check_fail("create", &ctx.node)?;
-        self.cloud.work();
+        self.cloud.work(&ctx.node);
         let n = self.cloud.counter.fetch_add(1, Ordering::SeqCst) + 1;
         self.cloud.log(format!("create {} {}", ctx.node, inputs));
         let mut outputs = inputs.clone();
@@ -127,7 +139,7 @@ impl ResourceType for Mock {
                 return Err(OpError::RequiresReplace("provider says so".into()));
             }
         }
-        self.cloud.work();
+        self.cloud.work(&ctx.node);
         self.cloud.log(format!("update {} {}", ctx.node, inputs));
         let mut outputs = inputs.clone();
         outputs.as_object_mut().map(|m| m.remove("token"));
@@ -140,7 +152,7 @@ impl ResourceType for Mock {
 
     fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
         self.cloud.check_fail("delete", &ctx.node)?;
-        self.cloud.work();
+        self.cloud.work(&ctx.node);
         let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
         let shown = if params.as_object().is_some_and(|m| m.is_empty()) {
             String::new()
@@ -210,13 +222,13 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
 }
 
 pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return apply(graph, state, reg, &mut ());
+    return apply(graph, state, reg);
 }
 
 pub fn run_collect(graph: &Graph, state: &mut State, reg: &Registry) -> (Result<Report, ApplyError>, Vec<Event>) {
-    let mut c = Collect::default();
-    let r = apply(graph, state, reg, &mut c);
-    return (r, c.0);
+    let c = Collect::default();
+    let r = apply_with(graph, state, reg, &Options::default().log(c.log()));
+    return (r, c.events());
 }
 
 pub fn reload(state: &State) -> State {

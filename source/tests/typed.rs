@@ -328,7 +328,7 @@ fn typed_node_inputs_resolve_references() {
 fn create_update_replace_and_delete_through_typed_calls() {
     let (reg, buckets, objects) = registry();
     let mut state = State::new();
-    let report = apply(&graph(&[]), &mut state, &reg, &mut ()).unwrap();
+    let report = apply(&graph(&[]), &mut state, &reg).unwrap();
     assert_eq!(report, Report {
         created: 3,
         ..Default::default()
@@ -348,7 +348,7 @@ fn create_update_replace_and_delete_through_typed_calls() {
     assert_eq!(state.current(&"readme".into()).unwrap().provider_state, json!({ }));
     assert_eq!(state.current(&"readme".into()).unwrap().inputs["token"], Json::Null, "expiring input not stored");
     let mut state = reload(&state);
-    let report = apply(&graph(&[("env", "prod")]), &mut state, &reg, &mut ()).unwrap();
+    let report = apply(&graph(&[("env", "prod")]), &mut state, &reg).unwrap();
     assert_eq!(report, Report {
         updated: 1,
         ..Default::default()
@@ -369,12 +369,12 @@ fn create_update_replace_and_delete_through_typed_calls() {
         }).collect(),
         ..graph(&[])
     };
-    apply(&g, &mut state, &reg, &mut ()).unwrap();
+    apply(&g, &mut state, &reg).unwrap();
     assert_eq!(*buckets.fetches.lock().unwrap(), 1);
     let olog = objects.log.lock().unwrap().clone();
     assert!(olog.contains(&"create readme in arn:eu:logs:1 with tok-fresh".to_string()), "{olog:?}");
     let empty = Graph::new();
-    let report = apply(&empty, &mut state, &reg, &mut ()).unwrap();
+    let report = apply(&empty, &mut state, &reg).unwrap();
     assert_eq!(report.deleted, 3);
     let log = buckets.log.lock().unwrap().clone();
     assert_eq!(log.last().unwrap(), "delete logs arn:eu:logs:1 force=false");
@@ -390,8 +390,8 @@ fn provider_veto_escalates_to_replacement() {
             "region": "eu"
         })).unwrap()).root_node(Buckets::node("logs", &bucket("logs", tags)).unwrap());
     };
-    apply(&mk(&[]), &mut state, &reg, &mut ()).unwrap();
-    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg, &mut ()).unwrap();
+    apply(&mk(&[]), &mut state, &reg).unwrap();
+    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).unwrap();
     assert_eq!((report.created, report.deleted), (1, 1), "{report:?}");
     let log = buckets.log.lock().unwrap().clone();
     assert_eq!(
@@ -416,14 +416,14 @@ fn delete_parameters_are_typed() {
                     .delete_params(Expr::map([("force", Expr::lit(force))])),
             );
     };
-    apply(&mk(true), &mut state, &reg, &mut ()).unwrap();
+    apply(&mk(true), &mut state, &reg).unwrap();
     buckets.live.lock().unwrap().clear();
-    apply(&Graph::new(), &mut state, &reg, &mut ()).unwrap();
+    apply(&Graph::new(), &mut state, &reg).unwrap();
     assert_eq!(buckets.log.lock().unwrap().last().unwrap(), "delete logs arn:eu:logs:1 force=true");
     let mut state = State::new();
-    apply(&mk(false), &mut state, &reg, &mut ()).unwrap();
+    apply(&mk(false), &mut state, &reg).unwrap();
     buckets.live.lock().unwrap().clear();
-    let err = apply(&Graph::new(), &mut state, &reg, &mut ()).unwrap_err();
+    let err = apply(&Graph::new(), &mut state, &reg).unwrap_err();
     assert!(matches!(err, ApplyError::Op {
         action: "delete",
         source: OpError::Failed(_),
@@ -437,7 +437,7 @@ fn inputs_that_do_not_fit_the_type_fail_the_operation() {
     let (reg, _, _) = registry();
     let mut state = State::new();
     let g = Graph::new().root_node(NodeDef::new("logs", "example:bucket", Expr::map([("name", Expr::lit(7))])));
-    let err = apply(&g, &mut state, &reg, &mut ()).unwrap_err();
+    let err = apply(&g, &mut state, &reg).unwrap_err();
     match err {
         ApplyError::Op { action: "create", source: OpError::Failed(msg), .. } => {
             assert!(msg.starts_with("example:bucket: inputs do not match the type"), "{msg}");
@@ -454,9 +454,9 @@ fn refresh_and_import_go_through_typed_observed() {
     let g = Graph::new().node(Config::node("cfg", &json!({
         "region": "eu"
     })).unwrap()).root_node(Buckets::node("logs", &bucket("logs", &[("env", "dev")])).unwrap());
-    apply(&g, &mut state, &reg, &mut ()).unwrap();
+    apply(&g, &mut state, &reg).unwrap();
     buckets.live.lock().unwrap().get_mut("arn:eu:logs:1").unwrap().1.insert("env".into(), "prod".into());
-    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    let report = refresh(&mut state, &reg).unwrap();
     assert_eq!(report.refreshed, 2);
     assert_eq!(report.drifted, 1);
     assert_eq!(state.current(&"logs".into()).unwrap().inputs["tags"], json!({
@@ -466,11 +466,11 @@ fn refresh_and_import_go_through_typed_observed() {
     assert_eq!(actions.actions.len(), 1, "{actions:?}");
     assert!(actions.actions[0].to_string().contains("update"), "{actions:?}");
     buckets.live.lock().unwrap().clear();
-    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    let report = refresh(&mut state, &reg).unwrap();
     assert_eq!(report.vanished, 1);
     assert!(state.current(&"logs".into()).is_none());
     buckets.live.lock().unwrap().insert("arn:eu:logs:9".into(), ("eu".into(), BTreeMap::new()));
-    import(&g, &mut state, &reg, &"logs".into(), &json!("arn:eu:logs:9"), &mut ()).unwrap();
+    import(&g, &mut state, &reg, &"logs".into(), &json!("arn:eu:logs:9")).unwrap();
     let inst = state.current(&"logs".into()).unwrap();
     assert_eq!(inst.outputs["arn"], json!("arn:eu:logs:9"));
     assert_eq!(inst.inputs["region"], json!("eu"));
@@ -479,7 +479,7 @@ fn refresh_and_import_go_through_typed_observed() {
     }));
     assert_eq!(inst.refs.len(), 1, "import records the cfg reference");
     let g2 = Graph::new().root_node(Config::node("c2", &json!({ })).unwrap());
-    let unsupported = import(&g2, &mut state, &reg, &"c2".into(), &json!("x"), &mut ());
+    let unsupported = import(&g2, &mut state, &reg, &"c2".into(), &json!("x"));
     assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
 }
 

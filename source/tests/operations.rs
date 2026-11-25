@@ -171,7 +171,7 @@ fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
     let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
     run(&g, &mut state, &reg).unwrap();
     cloud.take_log();
-    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    let report = refresh(&mut state, &reg).unwrap();
     assert_eq!(report, RefreshReport {
         refreshed: 2,
         ..Default::default()
@@ -182,9 +182,9 @@ fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
         "size": 5
     })));
     let (res, events) = {
-        let mut c = Collect::default();
-        let r = refresh(&mut state, &reg, &mut c);
-        (r, c.0)
+        let c = Collect::default();
+        let r = refresh_with(&mut state, &reg, &Options::default().log(c.log()));
+        (r, c.events())
     };
     assert_eq!(res.unwrap(), RefreshReport {
         refreshed: 2,
@@ -222,7 +222,7 @@ fn refresh_drops_vanished_instances_and_apply_recreates_them() {
     run(&g, &mut state, &reg).unwrap();
     cloud.take_log();
     cloud.gone.lock().unwrap().push("vm-2".into());
-    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    let report = refresh(&mut state, &reg).unwrap();
     assert_eq!(report, RefreshReport {
         refreshed: 1,
         vanished: 1,
@@ -255,7 +255,7 @@ fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
     run(&g, &mut state, &reg).unwrap();
     assert!(state.current(&"cred".into()).is_none());
     cloud.take_log();
-    let report = refresh(&mut state, &reg, &mut ()).unwrap();
+    let report = refresh(&mut state, &reg).unwrap();
     assert_eq!(report, RefreshReport {
         refreshed: 1,
         ..Default::default()
@@ -299,7 +299,7 @@ fn sanitized_state_hides_secrets_but_still_plans() {
     assert!(
         matches!(run(&Graph::new().root_node(db("hunter2")), &mut public.clone(), &reg), Err(ApplyError::Sanitized))
     );
-    assert!(matches!(refresh(&mut public.clone(), &reg, &mut ()), Err(ApplyError::Sanitized)));
+    assert!(matches!(refresh(&mut public.clone(), &reg), Err(ApplyError::Sanitized)));
     assert!(plan(&Graph::new().root_node(db("hunter2")), &public, &reg).unwrap().is_empty());
     let lines = plan_lines(&Graph::new().root_node(db("hunter3")), &public, &reg);
     assert_eq!(lines.len(), 2);
@@ -392,8 +392,16 @@ fn import_adopts_a_resource_and_apply_reconciles_it() {
         "image": "a",
         "net": "net-1"
     })));
-    let mut events = Collect::default();
-    let iid = import(&g, &mut state, &reg, &"vm".into(), &json!("vm-77"), &mut events).unwrap();
+    let events = Collect::default();
+    let iid =
+        import_with(
+            &g,
+            &mut state,
+            &reg,
+            &"vm".into(),
+            &json!("vm-77"),
+            &Options::default().log(events.log()),
+        ).unwrap();
     assert_eq!(cloud.take_log(), vec![r#"import vm "vm-77""#]);
     let vm = state.current(&"vm".into()).unwrap();
     assert_eq!(vm.id, iid);
@@ -403,7 +411,10 @@ fn import_adopts_a_resource_and_apply_reconciles_it() {
         instance: Some(InstanceId(1)),
         strong: true
     }]);
-    assert!(matches!(events.0[0], Event::Imported { .. }));
+    let entries = events.entries();
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(entries[0], (Event::Started { action: "import", .. }, 1)));
+    assert!(matches!(entries[1], (Event::Imported { .. }, 0)));
     assert_eq!(
         plan_lines(&g, &state, &reg),
         vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size: 3 -> 1"#]
@@ -415,7 +426,7 @@ fn import_adopts_a_resource_and_apply_reconciles_it() {
         ..Default::default()
     });
     assert_eq!(cloud.take_log(), vec![r#"update vm {"image":"a","net":"net-1","size":1}"#]);
-    assert!(matches!(import(&g, &mut state, &reg, &"vm".into(), &json!("x"), &mut ()), Err(ApplyError::Invalid(_))));
+    assert!(matches!(import(&g, &mut state, &reg, &"vm".into(), &json!("x")), Err(ApplyError::Invalid(_))));
 }
 
 #[test]
@@ -454,7 +465,7 @@ fn independent_operations_run_in_parallel_up_to_the_limit() {
     }
     let mut state = State::new();
     let started = std::time::Instant::now();
-    let report = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap();
+    let report = apply_with(&g, &mut state, &reg, &Options::default().parallelism(3)).unwrap();
     let took = started.elapsed();
     assert_eq!(report, Report {
         created: 6,
@@ -467,11 +478,11 @@ fn independent_operations_run_in_parallel_up_to_the_limit() {
     ids.sort();
     assert_eq!(ids, (1 ..= 6).collect::<Vec<_>>());
     cloud.max_in_flight.store(0, std::sync::atomic::Ordering::SeqCst);
-    apply_with(&Graph::new(), &mut state, &reg, &mut (), &Options::default().parallelism(8)).unwrap();
+    apply_with(&Graph::new(), &mut state, &reg, &Options::default().parallelism(8)).unwrap();
     assert_eq!(cloud.max_in_flight.load(std::sync::atomic::Ordering::SeqCst), 6);
     cloud.max_in_flight.store(0, std::sync::atomic::Ordering::SeqCst);
     let chain = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
-    apply_with(&chain, &mut state, &reg, &mut (), &Options::default().parallelism(8)).unwrap();
+    apply_with(&chain, &mut state, &reg, &Options::default().parallelism(8)).unwrap();
     assert_eq!(cloud.max_in_flight.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
@@ -482,13 +493,13 @@ fn a_failure_in_a_parallel_batch_commits_the_rest_and_reports_the_error() {
     let g = Graph::new().root_node(thing("a", 1)).root_node(thing("b", 1)).root_node(thing("c", 1));
     cloud.fail_once("create b");
     let mut state = State::new();
-    let err = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap_err();
+    let err = apply_with(&g, &mut state, &reg, &Options::default().parallelism(3)).unwrap_err();
     assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
     assert!(state.current(&"a".into()).is_some());
     assert!(state.current(&"b".into()).is_none());
     assert!(state.current(&"c".into()).is_some());
     cloud.take_log();
-    let report = apply_with(&g, &mut state, &reg, &mut (), &Options::default().parallelism(3)).unwrap();
+    let report = apply_with(&g, &mut state, &reg, &Options::default().parallelism(3)).unwrap();
     assert_eq!(report, Report {
         created: 1,
         ..Default::default()
@@ -510,9 +521,9 @@ fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
     assert!(lines[1].starts_with("replace vm#2"), "vm holds net's id with replace policy: {lines:?}");
     assert_eq!(lines.len(), 4);
     let (res, events) = {
-        let mut c = Collect::default();
-        let r = apply_with(&g, &mut state, &reg, &mut c, &opts);
-        (r, c.0)
+        let c = Collect::default();
+        let r = apply_with(&g, &mut state, &reg, &opts.clone().log(c.log()));
+        (r, c.events())
     };
     assert_eq!(res.unwrap(), Report {
         created: 2,
@@ -685,4 +696,41 @@ fn plan_changes_carry_typed_nested_paths_with_before_and_after() {
         after: Some(json!("c")),
         sensitive: false,
     }]);
+}
+
+#[test]
+fn the_log_sees_each_completion_as_it_happens_with_in_progress_counts() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let g = Graph::new().root_node(thing("a", 1)).root_node(thing("b", 1)).root_node(thing("c", 1));
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *cloud.hold.lock().unwrap() = Some(("b".into(), release.clone()));
+    cloud.fail_once("create c");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
+    let log = {
+        let seen = seen.clone();
+        Log::new(move |e, n| {
+            let kind = match e {
+                Event::Started { .. } => "start",
+                Event::Created { .. } => "done",
+                Event::Failed { .. } => "fail",
+                _ => return,
+            };
+            let mut seen = seen.lock().unwrap();
+            seen.push((format!("{kind} {}", e.node()), n));
+            let names: Vec<&str> = seen.iter().map(|(s, _)| s.as_str()).collect();
+            if names.contains(&"done a") && names.contains(&"fail c") {
+                release.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+    };
+    let err = apply_with(&g, &mut State::new(), &reg, &Options::default().parallelism(3).log(log)).unwrap_err();
+    assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen[..3], [("start a".to_string(), 1), ("start b".to_string(), 2), ("start c".to_string(), 3)]);
+    let mut middle: Vec<&str> = seen[3 .. 5].iter().map(|(s, _)| s.as_str()).collect();
+    middle.sort();
+    assert_eq!(middle, ["done a", "fail c"]);
+    assert_eq!(seen[3 .. 5].iter().map(|(_, n)| *n).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(seen[5..], [("done b".to_string(), 0)]);
 }

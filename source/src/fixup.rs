@@ -1,10 +1,8 @@
 use crate::error::ApplyError;
 use crate::graph::Graph;
 use crate::node::NodeId;
-use crate::observe::{
-    Event,
-    Observer,
-};
+use crate::apply::Options;
+use crate::observe::Event;
 use crate::resource::{
     OpContext,
     Registry,
@@ -27,7 +25,17 @@ pub fn import(
     registry: &Registry,
     node: &NodeId,
     id: &Json,
-    observer: &mut dyn Observer,
+) -> Result<InstanceId, ApplyError> {
+    return import_with(graph, state, registry, node, id, &Options::default());
+}
+
+pub fn import_with(
+    graph: &Graph,
+    state: &mut State,
+    registry: &Registry,
+    node: &NodeId,
+    id: &Json,
+    options: &Options,
 ) -> Result<InstanceId, ApplyError> {
     if state.is_sanitized() {
         return Err(ApplyError::Sanitized);
@@ -44,12 +52,30 @@ pub fn import(
         node: node.clone(),
         descriptor: def.descriptor.clone(),
     };
-    let observed = ty.import(&ctx, id).map_err(|e| ApplyError::Op {
-        node: node.to_string(),
+    options.log.event(&Event::Started {
+        node: node.clone(),
         descriptor: def.descriptor.clone(),
         action: "import",
-        source: e,
-    })?;
+        instance: None,
+    }, 1);
+    let observed = match ty.import(&ctx, id) {
+        Ok(o) => o,
+        Err(e) => {
+            options.log.event(&Event::Failed {
+                node: node.clone(),
+                descriptor: def.descriptor.clone(),
+                action: "import",
+                instance: None,
+                error: e.to_string(),
+            }, 0);
+            return Err(ApplyError::Op {
+                node: node.to_string(),
+                descriptor: def.descriptor.clone(),
+                action: "import",
+                source: e,
+            });
+        },
+    };
     let schema = ty.schema();
     let mut inputs = observed.inputs;
     for (p, r) in def.inputs.refs() {
@@ -97,10 +123,10 @@ pub fn import(
     ns.def = def.clone();
     ns.last_inputs = Some(inputs);
     ns.current = Some(inst);
-    observer.event(Event::Imported {
+    options.log.event(&Event::Imported {
         node: node.clone(),
         descriptor: def.descriptor.clone(),
         instance: iid,
-    });
+    }, 0);
     return Ok(iid);
 }

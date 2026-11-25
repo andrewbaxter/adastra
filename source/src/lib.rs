@@ -30,7 +30,10 @@ pub use error::{
     ApplyError,
     OpError,
 };
-pub use fixup::import;
+pub use fixup::{
+    import,
+    import_with,
+};
 pub use graph::{
     Graph,
     ValidGraph,
@@ -51,8 +54,7 @@ pub use node::{
 pub use observe::{
     Collect,
     Event,
-    Observer,
-    Stderr,
+    Log,
 };
 pub use resource::{
     Created,

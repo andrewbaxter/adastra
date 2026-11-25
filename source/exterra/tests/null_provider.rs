@@ -44,7 +44,7 @@ fn null_resource_lifecycle_through_exterra() {
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
     })));
-    let report = apply(&g1, &mut state, &reg, &mut ()).unwrap();
+    let report = apply(&g1, &mut state, &reg).unwrap();
     assert_eq!(report, Report {
         created: 1,
         ..Default::default()
@@ -56,9 +56,9 @@ fn null_resource_lifecycle_through_exterra() {
         "a": "1"
     }));
     assert!(first.provider_state["schema_version"].is_number());
-    assert_eq!(apply(&g1, &mut state, &reg, &mut ()).unwrap(), Report::default());
+    assert_eq!(apply(&g1, &mut state, &reg).unwrap(), Report::default());
     assert!(plan(&g1, &state, &reg).unwrap().is_empty());
-    let r = refresh(&mut state, &reg, &mut ()).unwrap();
+    let r = refresh(&mut state, &reg).unwrap();
     assert_eq!(r, RefreshReport {
         refreshed: 1,
         ..Default::default()
@@ -73,25 +73,28 @@ fn null_resource_lifecycle_through_exterra() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     let forced = plan_with(&g1, &state, &reg, &Options::default().replace("n")).unwrap();
     assert!(forced.actions[0].to_string().ends_with("(forced)"), "{forced}");
-    let mut events = Collect::default();
-    let report = apply(&g2, &mut state, &reg, &mut events).unwrap();
+    let events = Collect::default();
+    let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).unwrap();
     assert_eq!(report, Report {
         created: 1,
         deleted: 1,
         ..Default::default()
     });
     assert!(
-        events.0.iter().any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider")))
+        events
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider")))
     );
     let second = state.current(&"n".into()).unwrap();
     assert_ne!(second.outputs["id"], json!(first_id));
     assert!(state.node(&"n".into()).unwrap().previous.is_empty());
     let mut other = State::new();
-    let res = import(&g2, &mut other, &reg, &"n".into(), &json!(second.outputs["id"]), &mut ());
+    let res = import(&g2, &mut other, &reg, &"n".into(), &json!(second.outputs["id"]));
     assert!(matches!(res, Err(ApplyError::Op { action: "import", .. })), "{res:?}");
     let public = sanitize(&state, &reg).unwrap();
     assert!(public.is_sanitized());
-    let report = apply(&Graph::new(), &mut state, &reg, &mut ()).unwrap();
+    let report = apply(&Graph::new(), &mut state, &reg).unwrap();
     assert_eq!(report, Report {
         deleted: 1,
         forgotten: 1,
@@ -125,7 +128,7 @@ fn operations_on_one_provider_run_concurrently() {
     }
     let mut state = State::new();
     let opts = Options::default().parallelism(8);
-    let report = apply_with(&g, &mut state, &reg, &mut (), &opts).unwrap();
+    let report = apply_with(&g, &mut state, &reg, &opts).unwrap();
     assert_eq!(report, Report {
         created: 8,
         ..Default::default()
@@ -133,6 +136,6 @@ fn operations_on_one_provider_run_concurrently() {
     let ids: std::collections::BTreeSet<String> =
         state.instances().map(|(_, i)| i.outputs["id"].as_str().unwrap().to_string()).collect();
     assert_eq!(ids.len(), 8, "every create got its own id");
-    let report = apply_with(&Graph::new(), &mut state, &reg, &mut (), &opts).unwrap();
+    let report = apply_with(&Graph::new(), &mut state, &reg, &opts).unwrap();
     assert_eq!(report.deleted, 8);
 }
