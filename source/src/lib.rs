@@ -13,10 +13,12 @@ pub mod value;
 
 pub use apply::{
     Action,
+    Change,
     Options,
     PlanReport,
     RefreshReport,
     Report,
+    Seg,
     apply,
     apply_with,
     plan,

@@ -60,8 +60,8 @@ fn plan_matches_apply_for_update_replace_and_delete() {
             "delete old#2",
             "delete vm#3",
             "forget old",
-            r#"replace net#1 {"cidr":"10/8","size":1}; changed: cidr"#,
-            r#"replace vm#3 {"image":"a","net":{"$unknown":true},"size":2}; changed: net, size"#,
+            r#"replace net#1 {"cidr":"10/8","size":1}; changed: cidr: (none) -> "10/8""#,
+            r#"replace vm#3 {"image":"a","net":{"$unknown":true},"size":2}; changed: net: "net-1" -> {"$unknown":true}, size: 1 -> 2"#,
         ]
     );
     let pos = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap();
@@ -202,7 +202,7 @@ fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
     cloud.take_log();
     assert_eq!(
         plan_lines(&g, &state, &reg),
-        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size"#]
+        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size: 5 -> 1"#]
     );
     cloud.take_log();
     let report = run(&g, &mut state, &reg).unwrap();
@@ -303,7 +303,10 @@ fn sanitized_state_hides_secrets_but_still_plans() {
     assert!(plan(&Graph::new().root_node(db("hunter2")), &public, &reg).unwrap().is_empty());
     let lines = plan_lines(&Graph::new().root_node(db("hunter3")), &public, &reg);
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0], r#"replace db#1 {"name":"main","password":"<redacted>"}; changed: password"#);
+    assert_eq!(
+        lines[0],
+        r#"replace db#1 {"name":"main","password":"<redacted>"}; changed: password: "<redacted>" -> "<redacted>""#
+    );
     assert!(cloud.take_log().len() == 1, "only the initial create");
     let again = reload(&public);
     assert_eq!(again, public);
@@ -403,7 +406,7 @@ fn import_adopts_a_resource_and_apply_reconciles_it() {
     assert!(matches!(events.0[0], Event::Imported { .. }));
     assert_eq!(
         plan_lines(&g, &state, &reg),
-        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size"#]
+        vec![r#"update vm#2 {"image":"a","net":"net-1","size":1}; changed: size: 3 -> 1"#]
     );
     cloud.take_log();
     let report = run(&g, &mut state, &reg).unwrap();
@@ -546,7 +549,10 @@ fn plan_asks_the_type_whether_an_update_is_really_a_replacement() {
     cloud.force_replace.lock().unwrap().push("vm".into());
     let g2 = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 2, "a"));
     let lines = plan_lines(&g2, &state, &reg);
-    assert_eq!(lines, vec![r#"replace vm#2 {"image":"a","net":"net-1","size":2}; changed: size"#, "delete vm#2"]);
+    assert_eq!(
+        lines,
+        vec![r#"replace vm#2 {"image":"a","net":"net-1","size":2}; changed: size: 1 -> 2"#, "delete vm#2"]
+    );
     assert_eq!(cloud.take_log(), vec!["check-update vm"]);
     let g3 =
         Graph::new()
@@ -621,4 +627,62 @@ fn plan_predicts_outputs_from_declared_volatility() {
 
 fn plan_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {
     return plan(graph, state, reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+}
+
+#[test]
+fn plan_changes_carry_typed_nested_paths_with_before_and_after() {
+    let cloud = Cloud::new();
+    let reg =
+        Registry
+        ::new().with(
+            "db",
+            Mock::boxed(&cloud, Schema::new(ChangePolicy::Update).sensitive_input("auth/password")),
+        );
+    let db = |spec: serde_json::Value, pw: &str| {
+        return NodeDef::new(
+            "db",
+            "db",
+            Expr::map([("spec", Expr::lit(spec)), ("auth", Expr::map([("password", Expr::lit(pw))]))]),
+        );
+    };
+    let mut state = State::new();
+    run(&Graph::new().root_node(db(json!({
+        "tags":["a", "b"],
+        "labels": {
+            "x": "1",
+            "gone": "y"
+        }
+    }), "hunter2")), &mut state, &reg).unwrap();
+    let report = plan(&Graph::new().root_node(db(json!({
+        "tags":["a", "c"],
+        "labels": {
+            "x": "1",
+            "new": "z"
+        }
+    }), "hunter3")), &state, &reg).unwrap();
+    let [Action::Update { changes, .. }] = report.actions.as_slice() else {
+        panic!("{report}");
+    };
+    let key = |k: &str| Seg::Key(k.into());
+    assert_eq!(changes, &vec![Change {
+        path: vec![key("auth"), key("password")],
+        before: Some(json!("<redacted>")),
+        after: Some(json!("<redacted>")),
+        sensitive: true,
+    }, Change {
+        path: vec![key("spec"), key("labels"), key("new")],
+        before: None,
+        after: Some(json!("z")),
+        sensitive: false,
+    }, Change {
+        path: vec![key("spec"), key("labels"), key("gone")],
+        before: Some(json!("y")),
+        after: None,
+        sensitive: false,
+    }, Change {
+        path: vec![key("spec"), key("tags"), Seg::Index(1)],
+        before: Some(json!("b")),
+        after: Some(json!("c")),
+        sensitive: false,
+    }]);
 }

@@ -99,13 +99,60 @@ pub struct RefreshReport {
     pub forgotten: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Seg {
+    Key(String),
+    Index(usize),
+}
+
+impl fmt::Display for Seg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return match self {
+            Seg::Key(k) => f.write_str(k),
+            Seg::Index(i) => write!(f, "{i}"),
+        };
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: Vec<Seg>,
+    pub before: Option<Json>,
+    pub after: Option<Json>,
+    pub sensitive: bool,
+}
+
+impl Change {
+    pub fn field(&self) -> Path {
+        return self.path.iter().map(Seg::to_string).collect();
+    }
+}
+
+impl fmt::Display for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn side(v: &Option<Json>) -> String {
+            return match v {
+                Some(v) => v.to_string(),
+                None => "(none)".to_string(),
+            };
+        }
+
+        if self.path.is_empty() {
+            f.write_str("<root>")?;
+        } else {
+            f.write_str(&path_str(&self.field()))?;
+        }
+        return write!(f, ": {} -> {}", side(&self.before), side(&self.after));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Create {
         node: NodeId,
         descriptor: String,
         inputs: Json,
-        changes: Vec<Path>,
+        changes: Vec<Change>,
         replaces: Option<InstanceId>,
         forced: bool,
     },
@@ -114,7 +161,7 @@ pub enum Action {
         descriptor: String,
         instance: InstanceId,
         inputs: Json,
-        changes: Vec<Path>,
+        changes: Vec<Change>,
     },
     Delete {
         node: NodeId,
@@ -137,14 +184,8 @@ impl fmt::Display for Action {
             };
         }
 
-        fn paths(ps: &[Path]) -> String {
-            return ps.iter().map(|p| {
-                return if p.is_empty() {
-                    "<root>".to_string()
-                } else {
-                    path_str(p)
-                };
-            }).collect::<Vec<_>>().join(", ");
+        fn paths(cs: &[Change]) -> String {
+            return cs.iter().map(Change::to_string).collect::<Vec<_>>().join(", ");
         }
 
         return match self {
@@ -346,7 +387,7 @@ struct Work {
     wanted: bool,
     demanded: bool,
     plan: Option<Plan>,
-    changed: Vec<Path>,
+    changed: Vec<Change>,
     forced: bool,
     start_current: Option<InstanceId>,
     deposed_now: Option<InstanceId>,
@@ -740,26 +781,57 @@ impl<'a> Engine<'a> {
             let partial = self.partial(&def.inputs);
             let ns = self.state.nodes.get(n);
             let red = self.redaction.as_ref();
-            let mut effective: Vec<Path> = Vec::new();
+            let mut effective: Vec<Change> = Vec::new();
             let forced = self.options.replace.contains(n) && self.mode != Mode::Refresh;
             let plan = match ns.and_then(|s| s.current.as_ref()) {
                 Some(cur) => {
                     if cur.def.type_id != def.type_id {
-                        effective.push(Vec::new());
-                        Plan::Replace
-                    } else if forced {
-                        let mut changed = Vec::new();
-                        diff(red, Some(&cur.inputs), &partial, &mut Vec::new(), &mut changed);
-                        effective = self.effective_changes(&def, &changed);
+                        effective.push(Change {
+                            path: Vec::new(),
+                            before: Some(cur.inputs.clone()),
+                            after: Some(partial_json(&partial)),
+                            sensitive: false,
+                        });
                         Plan::Replace
                     } else {
                         let mut changed = Vec::new();
                         diff(red, Some(&cur.inputs), &partial, &mut Vec::new(), &mut changed);
-                        effective = self.effective_changes(&def, &changed);
-                        match self.classify(&def, &changed) {
-                            None => Plan::Clean,
-                            Some(ChangePolicy::Update) => Plan::Update,
-                            Some(_) => Plan::Replace,
+                        let schema = self.schema_for(&def.type_id);
+                        effective =
+                            changed
+                                .into_iter()
+                                .filter(|c| schema.input_policy(&c.field(), &def.overrides) != ChangePolicy::Inert)
+                                .map(|mut c| {
+                                    let base = c.field();
+                                    let touches = |v: &Option<Json>| {
+                                        return v.as_ref().is_some_and(|v| {
+                                            return json_leaves(v).into_iter().any(|(p, _)| {
+                                                let mut full = base.clone();
+                                                full.extend(p);
+                                                return self.sensitive_at(&def, &full);
+                                            });
+                                        });
+                                    };
+                                    c.sensitive =
+                                        self.sensitive_at(&def, &base) || touches(&c.before) || touches(&c.after);
+                                    if c.sensitive {
+                                        for v in [&mut c.before, &mut c.after].into_iter().flatten() {
+                                            if !is_unknown(v) {
+                                                *v = Json::String("<redacted>".into());
+                                            }
+                                        }
+                                    }
+                                    return c;
+                                })
+                                .collect();
+                        if forced {
+                            Plan::Replace
+                        } else {
+                            match self.classify(&def, &effective) {
+                                None => Plan::Clean,
+                                Some(ChangePolicy::Update) => Plan::Update,
+                                Some(_) => Plan::Replace,
+                            }
                         }
                     }
                 },
@@ -1336,20 +1408,11 @@ impl<'a> Engine<'a> {
         };
     }
 
-    fn effective_changes(&self, def: &NodeDef, changed: &[Path]) -> Vec<Path> {
+    fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
         let schema = self.schema_for(&def.type_id);
         return changed
             .iter()
-            .filter(|p| schema.input_policy(p, &def.overrides) != ChangePolicy::Inert)
-            .cloned()
-            .collect();
-    }
-
-    fn classify(&self, def: &NodeDef, changed: &[Path]) -> Option<ChangePolicy> {
-        let schema = self.schema_for(&def.type_id);
-        return changed
-            .iter()
-            .map(|p| schema.input_policy(p, &def.overrides))
+            .map(|c| schema.input_policy(&c.field(), &def.overrides))
             .filter(|p| *p != ChangePolicy::Inert)
             .max();
     }
@@ -1465,23 +1528,24 @@ impl<'a> Engine<'a> {
     }
 
     fn redact(&self, def: &NodeDef, inputs: &Json) -> Json {
-        let schema = self.schema_for(&def.type_id);
-        let refs = def.inputs.refs();
         let mut out = inputs.clone();
         for (p, _) in json_leaves(inputs) {
-            let mut sensitive = schema.input_sensitive(&p, &def.overrides);
-            if !sensitive {
-                sensitive = refs.iter().any(|(rp, r)| {
-                    return (p.starts_with(rp) || rp.starts_with(&p)) && self.work.get(&r.node).is_some_and(|w| {
-                        return self.schema_for(&w.def.type_id).output_sensitive(&r.path);
-                    });
-                });
-            }
-            if sensitive {
+            if self.sensitive_at(def, &p) {
                 json_set(&mut out, &p, Json::String("<redacted>".into()));
             }
         }
         return out;
+    }
+
+    fn sensitive_at(&self, def: &NodeDef, p: &[String]) -> bool {
+        if self.schema_for(&def.type_id).input_sensitive(p, &def.overrides) {
+            return true;
+        }
+        return def.inputs.refs().iter().any(|(rp, r)| {
+            return (p.starts_with(rp) || rp.starts_with(p)) && self.work.get(&r.node).is_some_and(|w| {
+                return self.schema_for(&w.def.type_id).output_sensitive(&r.path);
+            });
+        });
     }
 
     fn op_err(&self, n: &NodeId, action: &'static str, source: crate::error::OpError) -> ApplyError {
@@ -1705,50 +1769,73 @@ fn predict_outputs(schema: &Schema, inputs: &Json, prior: Option<&Json>) -> Json
     return outs;
 }
 
-fn diff(red: Option<&Redaction>, stored: Option<&Json>, new: &Partial, path: &mut Path, out: &mut Vec<Path>) {
+fn change(path: &[Seg], before: Option<&Json>, after: Option<Json>) -> Change {
+    return Change {
+        path: path.to_vec(),
+        before: before.cloned(),
+        after: after,
+        sensitive: false,
+    };
+}
+
+fn partial_json(p: &Partial) -> Json {
+    return match p {
+        Partial::Known(v) => v.clone(),
+        Partial::Unknown | Partial::Skip => unknown(),
+        Partial::List(items) => Json::Array(items.iter().map(partial_json).collect()),
+        Partial::Map(m) => Json::Object(m.iter().map(|(k, v)| (k.clone(), partial_json(v))).collect()),
+    };
+}
+
+fn diff(
+    red: Option<&Redaction>,
+    stored: Option<&Json>,
+    new: &Partial,
+    path: &mut Vec<Seg>,
+    out: &mut Vec<Change>,
+) {
     if let Some(s) = stored && redacted_hash(s).is_some() {
-        match (red, fully_known(new)) {
-            (_, Some(v)) if redacted_hash(&v).is_some() => {
-                if redacted_hash(s) != redacted_hash(&v) {
-                    out.push(path.clone());
-                }
-            },
-            (Some(r), Some(v)) if r.matches(s, &v) => { },
-            _ => out.push(path.clone()),
+        let same = match (red, fully_known(new)) {
+            (_, Some(v)) if redacted_hash(&v).is_some() => redacted_hash(s) == redacted_hash(&v),
+            (Some(r), Some(v)) => r.matches(s, &v),
+            _ => false,
+        };
+        if !same {
+            out.push(change(path, stored, Some(partial_json(new))));
         }
         return;
     }
     match new {
         Partial::Skip => { },
-        Partial::Unknown => out.push(path.clone()),
+        Partial::Unknown => out.push(change(path, stored, Some(unknown()))),
         Partial::Known(v) => match stored {
             Some(s) => diff_json(red, s, v, path, out),
-            None => out.push(path.clone()),
+            None => out.push(change(path, None, Some(v.clone()))),
         },
         Partial::List(items) => match stored {
             Some(Json::Array(a)) if a.len() == items.len() => {
                 for (i, item) in items.iter().enumerate() {
-                    path.push(i.to_string());
+                    path.push(Seg::Index(i));
                     diff(red, a.get(i), item, path, out);
                     path.pop();
                 }
             },
-            _ => out.push(path.clone()),
+            _ => out.push(change(path, stored, Some(partial_json(new)))),
         },
         Partial::Map(m) => match stored {
             Some(Json::Object(o)) => {
                 for (k, item) in m {
-                    path.push(k.clone());
+                    path.push(Seg::Key(k.clone()));
                     diff(red, o.get(k), item, path, out);
                     path.pop();
                 }
-                for k in o.keys().filter(|k| !m.contains_key(*k)) {
-                    path.push(k.clone());
-                    out.push(path.clone());
+                for (k, v) in o.iter().filter(|(k, _)| !m.contains_key(*k)) {
+                    path.push(Seg::Key(k.clone()));
+                    out.push(change(path, Some(v), None));
                     path.pop();
                 }
             },
-            _ => out.push(path.clone()),
+            _ => out.push(change(path, stored, Some(partial_json(new)))),
         },
     }
 }
@@ -1768,7 +1855,7 @@ fn fully_known(p: &Partial) -> Option<Json> {
     };
 }
 
-fn diff_json(red: Option<&Redaction>, a: &Json, b: &Json, path: &mut Path, out: &mut Vec<Path>) {
+fn diff_json(red: Option<&Redaction>, a: &Json, b: &Json, path: &mut Vec<Seg>, out: &mut Vec<Change>) {
     if redacted_hash(a).is_some() {
         let same = if redacted_hash(b).is_some() {
             redacted_hash(a) == redacted_hash(b)
@@ -1776,40 +1863,40 @@ fn diff_json(red: Option<&Redaction>, a: &Json, b: &Json, path: &mut Path, out: 
             red.is_some_and(|r| r.matches(a, b))
         };
         if !same {
-            out.push(path.clone());
+            out.push(change(path, Some(a), Some(b.clone())));
         }
         return;
     }
     if is_unknown(b) {
-        out.push(path.clone());
+        out.push(change(path, Some(a), Some(b.clone())));
         return;
     }
     match (a, b) {
         (Json::Object(x), Json::Object(y)) => {
             for (k, vb) in y {
-                path.push(k.clone());
+                path.push(Seg::Key(k.clone()));
                 match x.get(k) {
                     Some(va) => diff_json(red, va, vb, path, out),
-                    None => out.push(path.clone()),
+                    None => out.push(change(path, None, Some(vb.clone()))),
                 }
                 path.pop();
             }
-            for k in x.keys().filter(|k| !y.contains_key(*k)) {
-                path.push(k.clone());
-                out.push(path.clone());
+            for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
+                path.push(Seg::Key(k.clone()));
+                out.push(change(path, Some(va), None));
                 path.pop();
             }
         },
         (Json::Array(x), Json::Array(y)) if x.len() == y.len() => {
             for (i, (va, vb)) in x.iter().zip(y).enumerate() {
-                path.push(i.to_string());
+                path.push(Seg::Index(i));
                 diff_json(red, va, vb, path, out);
                 path.pop();
             }
         },
         _ => {
             if a != b {
-                out.push(path.clone());
+                out.push(change(path, Some(a), Some(b.clone())));
             }
         },
     }
