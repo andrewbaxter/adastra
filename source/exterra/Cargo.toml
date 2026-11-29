@@ -2,7 +2,7 @@
 name = "exterra-adastra"
 version = "0.1.0"
 edition = "2024"
-description = "Adastra resource types backed by Terraform/OpenTofu providers via exterra, with typed node builders generated from the provider binaries"
+description = "Ex-Terra integration for Ad-Astra"
 license = "MIT"
 
 [lints]
