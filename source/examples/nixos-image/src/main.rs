@@ -1,7 +1,3 @@
-mod google {
-    include!(concat!(env!("OUT_DIR"), "/google.rs"));
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -158,7 +154,6 @@ use {
         outputs,
         store::FileStore,
     },
-    adastra_exterra::Host,
     crate::google::{
         GoogleProviderFields,
         google_compute_image::{
@@ -174,9 +169,12 @@ use {
             GoogleStorageBucketObjectRefs,
         },
     },
+    exterra_adastra::Host,
     serde_json::json,
     std::path::Path,
 };
+
+exterra_adastra::import!(google);
 
 inputs!{
     #[derive(Clone, Debug)] struct NixImageInputs => NixImageFields {
@@ -259,7 +257,11 @@ async fn main() -> Result<(), anyhow::Error> {
     }
     let derivation = String::from_utf8(out.stdout)?.trim().to_string();
     let mut registry = Registry::new().with_resource(NixImage)?.with_pure(StorageUrl)?;
-    google::register(&Host::new(None)?, &mut registry).await?;
+    google::register(
+        &Host::new(None)?,
+        &mut registry,
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
+    ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph(&derivation), &registry, &store, &Options::default()).await?;
     if let Some(i) = store.load().await?.0.current(&"image".into()) {

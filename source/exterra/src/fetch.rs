@@ -7,45 +7,34 @@ use {
     sha2::Digest,
     std::{
         io::Read,
-        path::PathBuf,
+        path::Path,
     },
 };
 
-pub async fn describe(
-    source: &ProviderSource,
+pub(crate) async fn describe(
+    binary: &Path,
+    name: &str,
     types: &[&str],
-    config: &Value,
 ) -> Result<Vec<ResourceDescription>, anyhow::Error> {
-    let binary = source.binary().await?;
     let host = crate::Host::new(None)?;
     let mut out = Vec::new();
     for t in types {
-        out.push(host.describe(source, &binary, config, t).await?);
+        out.push(host.describe(name, binary, t).await?);
     }
     return Ok(out);
 }
 
-impl ProviderSource {
-    pub async fn binary(&self) -> Result<PathBuf, anyhow::Error> {
-        let (os, arch) = Self::platform()?;
-        let dir =
-            Self::cache_root()?
-                .join(&self.registry)
-                .join(&self.namespace)
-                .join(&self.name)
-                .join(&self.version)
-                .join(format!("{os}_{arch}"));
-        let binary = dir.join(format!("terraform-provider-{}", self.name));
-        if tokio::fs::try_exists(&binary).await? {
-            return Ok(binary);
-        }
+pub fn download(reference: &str, binary: &Path) -> Result<(), anyhow::Error> {
+    let source = ProviderSource::parse(reference)?;
+    return crate::blocking(async {
+        let (os, arch) = platform()?;
         let meta_url =
             format!(
                 "https://{}/v1/providers/{}/{}/{}/download/{os}/{arch}",
-                self.registry,
-                self.namespace,
-                self.name,
-                self.version
+                source.registry,
+                source.namespace,
+                source.name,
+                source.version
             );
         let client = reqwest::Client::new();
         let meta: Value =
@@ -60,7 +49,7 @@ impl ProviderSource {
         if actual != shasum {
             anyhow::bail!("{url}: checksum mismatch: registry says {shasum}, download is {actual}");
         }
-        let prefix = format!("terraform-provider-{}", self.name);
+        let prefix = format!("terraform-provider-{}", source.name);
         let bytes = {
             let url = url.to_string();
             let prefix = prefix.clone();
@@ -68,7 +57,8 @@ impl ProviderSource {
                 let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zipped))?;
                 let mut matching = Vec::new();
                 for i in 0 .. archive.len() {
-                    if archive.by_index(i)?.name()?.starts_with(&prefix) {
+                    let name = archive.by_index(i)?.name()?.to_string();
+                    if name.starts_with(&prefix) && !name.contains('/') {
                         matching.push(i);
                     }
                 }
@@ -80,10 +70,15 @@ impl ProviderSource {
                 return Ok(bytes);
             }).await??
         };
-        tokio::fs::create_dir_all(&dir).await?;
+        if let Some(dir) = binary.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let Some(name) = binary.file_name() else {
+            anyhow::bail!("{} is not a file path", binary.display());
+        };
         static DOWNLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let unique = DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let tmp = dir.join(format!("{prefix}.{}.{unique}.tmp", std::process::id()));
+        let tmp = binary.with_file_name(format!(".{}.{}.{unique}.tmp", name.to_string_lossy(), std::process::id()));
         tokio::fs::write(&tmp, bytes).await?;
         #[cfg(unix)]
         {
@@ -91,42 +86,25 @@ impl ProviderSource {
 
             tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).await?;
         }
-        if tokio::fs::try_exists(&binary).await? {
-            tokio::fs::remove_file(&tmp).await?;
-        } else {
-            tokio::fs::rename(&tmp, &binary).await?;
-        }
-        return Ok(binary);
-    }
+        tokio::fs::rename(&tmp, binary).await?;
+        return Ok(());
+    });
+}
 
-    pub fn cache_root() -> Result<PathBuf, anyhow::Error> {
-        if let Some(d) = std::env::var_os("ADASTRA_PROVIDER_CACHE") {
-            return Ok(PathBuf::from(d));
-        }
-        if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
-            return Ok(PathBuf::from(d).join("adastra/providers"));
-        }
-        let Some(home) = std::env::var_os("HOME") else {
-            anyhow::bail!("no provider cache directory: set ADASTRA_PROVIDER_CACHE, XDG_CACHE_HOME or HOME");
-        };
-        return Ok(PathBuf::from(home).join(".cache/adastra/providers"));
-    }
-
-    pub fn platform() -> Result<(&'static str, &'static str), anyhow::Error> {
-        let os = match std::env::consts::OS {
-            "linux" => "linux",
-            "macos" => "darwin",
-            "windows" => "windows",
-            "freebsd" => "freebsd",
-            other => anyhow::bail!("no provider builds are published for OS {other}"),
-        };
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            "x86" => "386",
-            "arm" => "arm",
-            other => anyhow::bail!("no provider builds are published for architecture {other}"),
-        };
-        return Ok((os, arch));
-    }
+pub(crate) fn platform() -> Result<(&'static str, &'static str), anyhow::Error> {
+    let os = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "darwin",
+        "windows" => "windows",
+        "freebsd" => "freebsd",
+        other => anyhow::bail!("no provider builds are published for OS {other}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "arm" => "arm",
+        other => anyhow::bail!("no provider builds are published for architecture {other}"),
+    };
+    return Ok((os, arch));
 }

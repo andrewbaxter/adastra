@@ -1,7 +1,3 @@
-mod google {
-    include!(concat!(env!("OUT_DIR"), "/google.rs"));
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -135,7 +131,6 @@ use {
         },
         store::FileStore,
     },
-    adastra_exterra::Host,
     crate::google::{
         GoogleProviderFields,
         google_compute_address::GoogleComputeAddress,
@@ -154,8 +149,14 @@ use {
         google_compute_route::GoogleComputeRoute,
         google_compute_subnetwork::GoogleComputeSubnetwork,
     },
-    std::collections::BTreeSet,
+    exterra_adastra::Host,
+    std::{
+        collections::BTreeSet,
+        path::Path,
+    },
 };
+
+exterra_adastra::import!(google);
 
 const PROJECT: &str = "my-project";
 const REGION: &str = "us-central1";
@@ -283,7 +284,11 @@ echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
     let mut registry = Registry::new();
-    google::register(&Host::new(None)?, &mut registry).await?;
+    google::register(
+        &Host::new(None)?,
+        &mut registry,
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
+    ).await?;
     let addresses: BTreeSet<NodeId> = (0 .. ZONES.len()).map(|i| format!("address_{i}").as_str().into()).collect();
     let mut options = Options {
         parallelism: 4,

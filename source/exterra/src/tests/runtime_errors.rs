@@ -1,5 +1,3 @@
-#![cfg(feature = "runtime")]
-
 use {
     adastra::{
         InstanceId,
@@ -7,10 +5,10 @@ use {
         OpContext,
         ResourceType,
     },
-    adastra_exterra::{
-        ExterraType,
+    crate::{
         Host,
-        ResourceDescription,
+        runtime::ExterraType,
+        schema::ResourceDescription,
     },
     serde_json::json,
     std::path::Path,
@@ -74,7 +72,7 @@ fn registering_a_type_twice_through_the_host_is_an_error() {
     let mut reg = adastra::Registry::new();
     let bin = Path::new("/nonexistent/provider");
     let ids = host.register_all(&mut reg, bin, vec![desc.clone()]).unwrap();
-    assert_eq!(ids, vec![adastra::TypeId::from("exterra:test/fake:fake_db_instance")]);
+    assert_eq!(ids, vec![adastra::TypeId::from("exterra:fake:fake_db_instance")]);
     let again = host.register_all(&mut reg, bin, vec![desc]).unwrap_err();
     assert!(again.to_string().contains("registered twice"), "{again}");
 }

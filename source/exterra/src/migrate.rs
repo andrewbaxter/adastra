@@ -40,8 +40,14 @@ use {
             Write,
             self,
         },
+        path::{
+            Path,
+            PathBuf,
+        },
     },
 };
+
+const PROVIDERS_DIR: &str = "providers";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
@@ -201,6 +207,140 @@ fn as_field(code: String, kind: &Kind, target: &str) -> String {
         Kind::Diverge => code,
         _ => format!("{code}.into()"),
     };
+}
+
+#[doc(hidden)]
+pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Error> {
+    let read = |p: &Path| -> Result<Value, anyhow::Error> {
+        let text = std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        return serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()));
+    };
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(terraform_dir)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".tf.json")))
+            .collect();
+    files.sort();
+    let mut config: Option<Value> = None;
+    for p in &files {
+        let Value::Object(file) = read(p)? else {
+            anyhow::bail!("{}: not a JSON object", p.display());
+        };
+        let Value::Object(merged) = config.get_or_insert_with(|| json!({ })) else {
+            unreachable!()
+        };
+        for (k, v) in file {
+            match (merged.get_mut(&k), v) {
+                (Some(Value::Object(into)), Value::Object(from)) => {
+                    for (kind, entries) in from {
+                        match (into.get_mut(&kind), entries) {
+                            (Some(Value::Object(a)), Value::Object(b)) => a.extend(b),
+                            (_, entries) => {
+                                into.insert(kind, entries);
+                            },
+                        }
+                    }
+                },
+                (_, v) => {
+                    merged.insert(k, v);
+                },
+            }
+        }
+    }
+    let state_path = terraform_dir.join("terraform.tfstate");
+    let instances = match config {
+        Some(_) => None,
+        None if state_path.exists() => {
+            Some(read_state(&read(&state_path)?).map_err(|e| anyhow::anyhow!("{}: {e}", state_path.display()))?)
+        },
+        None => {
+            anyhow::bail!(
+                "{}: no *.tf.json and no terraform.tfstate; for a remote backend run `terraform state pull > terraform.tfstate` there",
+                terraform_dir.display()
+            );
+        },
+    };
+    let lock = std::fs::read_to_string(terraform_dir.join(".terraform.lock.hcl")).unwrap_or_default();
+    let installed = terraform_dir.join(".terraform/providers");
+    let mut schemas: Vec<Schemas> = Vec::new();
+    let mut downloads = Vec::new();
+    for (source, types) in providers(config.as_ref(), instances.as_deref(), &lock)? {
+        eprintln!("describing {} types from {source}", types.len());
+        let (os, arch) = crate::fetch::platform()?;
+        let dir =
+            installed
+                .join(&source.registry)
+                .join(&source.namespace)
+                .join(&source.name)
+                .join(&source.version)
+                .join(format!("{os}_{arch}"));
+        let prefix = format!("terraform-provider-{}", source.name);
+        let mut found = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries {
+                let e = e?;
+                if e.file_name().to_string_lossy().starts_with(&prefix) {
+                    found.push(e.path());
+                }
+            }
+        }
+        let [binary] = found.as_slice() else {
+            anyhow::bail!(
+                "expected one {prefix}* in {}, found {}: run `terraform init` in {}",
+                dir.display(),
+                found.len(),
+                terraform_dir.display()
+            );
+        };
+        let names: Vec<&str> = types.iter().map(String::as_str).collect();
+        let descs = crate::fetch::describe(binary, &source.name, &names).await?;
+        if schemas.iter().any(|s| s.module == source.name) {
+            anyhow::bail!(
+                "two providers are named {}; rename one in the generated build.rs and graph.rs",
+                source.name
+            );
+        }
+        downloads.push(
+            format!("exterra-adastra-download --out {PROVIDERS_DIR}/{} {}", source.name, source.reference()),
+        );
+        schemas.push(Schemas {
+            module: source.name.clone(),
+            descs: descs,
+        });
+    }
+    let generated = generate(&schemas, config.as_ref(), instances.as_deref())?;
+    let build = out_dir.join("build.rs");
+    let graph = out_dir.join("src/graph.rs");
+    for p in [&build, &graph] {
+        if p.exists() {
+            anyhow::bail!("{} exists; not overwriting it", p.display());
+        }
+    }
+    std::fs::create_dir_all(out_dir.join("src"))?;
+    std::fs::write(&build, &generated.build)?;
+    std::fs::write(&graph, &generated.code)?;
+    for n in &generated.notes {
+        eprintln!("note: {n}");
+    }
+    let todos = generated.code.matches("todo!(\"").count();
+    eprintln!(
+        "wrote {} and {}{}\n\
+         add `mod graph;`; dependencies: adastra, exterra-adastra, serde (derive), serde_json, tokio; build dependency: exterra-adastra\n\
+         download the providers before building, from the crate directory:\n    {}\n\
+         register them at run time with graph::<provider>::register(&host, &mut registry, Path::new(\"{PROVIDERS_DIR}/<provider>\"))\n\
+         then adopt the Terraform state once with exterra_adastra::adopt(&graph::graph(), ..., graph::TERRAFORM_ADDRESSES, ...)",
+        build.display(),
+        graph.display(),
+        if todos > 0 {
+            format!("; resolve its {todos} todo!()s")
+        } else {
+            String::new()
+        },
+        downloads.join("\n    ")
+    );
+    return Ok(());
 }
 
 fn empty(v: &Value) -> bool {
@@ -855,7 +995,7 @@ pub fn generate(
             types.insert(d.resource_type.clone(), Type {
                 desc: d,
                 module: format!("self::{}", s.module),
-                shared: shared.map(|f| format!("{}Provider", camel(&f.source.name))),
+                shared: shared.map(|f| format!("{}Provider", camel(&f.provider_name))),
             });
         }
     }
@@ -936,7 +1076,7 @@ pub fn generate(
             );
     }
     let mut o = String::new();
-    let _ = writeln!(o, "// Generated by adastra-exterra-migrate from Terraform {}.", if config.is_some() {
+    let _ = writeln!(o, "// Generated by exterra-adastra-migrate from Terraform {}.", if config.is_some() {
         "configuration"
     } else {
         "state"
@@ -948,9 +1088,9 @@ pub fn generate(
         );
     let _ = writeln!(o);
     for sc in schemas {
-        let _ = writeln!(o, "pub mod {} {{", sc.module);
-        let _ = writeln!(o, "    include!(concat!(env!(\"OUT_DIR\"), \"/{}.rs\"));", sc.module);
-        let _ = writeln!(o, "}}");
+        let _ = writeln!(o, "::exterra_adastra::import!(pub {});", sc.module);
+    }
+    if !schemas.is_empty() {
         let _ = writeln!(o);
     }
     let mut body = String::new();
@@ -991,7 +1131,7 @@ pub fn generate(
     let _ =
         writeln!(
             o,
-            "/// Node ids and the Terraform addresses they were migrated from, for `adastra_exterra::migrate::adopt`."
+            "/// Node ids and the Terraform addresses they were migrated from, for `exterra_adastra::adopt`."
         );
     let _ = writeln!(o, "pub const TERRAFORM_ADDRESSES: &[(&str, &str)] = &[");
     for r in &g.res {
@@ -1003,32 +1143,16 @@ pub fn generate(
     o.push_str(&body);
     let _ = writeln!(o, "}}");
     let mut build = String::new();
-    let _ = writeln!(build, "// Generated by adastra-exterra-migrate: describes the providers from their binaries.");
+    let _ = writeln!(build, "// Generated by exterra-adastra-migrate.");
     let _ = writeln!(build, "fn main() {{");
-    let _ = writeln!(build, "    println!(\"cargo::rerun-if-changed=build.rs\");");
-    let _ = writeln!(build, "    let out = ::std::path::PathBuf::from(::std::env::var(\"OUT_DIR\").unwrap());");
-    let _ = writeln!(build, "    let rt = ::tokio::runtime::Runtime::new().unwrap();");
     for sc in schemas {
-        let Some(first) = sc.descs.first() else {
-            continue;
-        };
         let names: Vec<String> = sc.descs.iter().map(|d| format!("{:?}", d.resource_type)).collect();
-        let _ = writeln!(build, "    let descs = rt.block_on(::adastra_exterra::fetch::describe(");
         let _ =
             writeln!(
                 build,
-                "        &::adastra_exterra::ProviderSource::new({:?}, {:?}).unwrap(),",
-                first.source.address(),
-                first.source.version
-            );
-        let _ = writeln!(build, "        &[{}],", names.join(", "));
-        let _ = writeln!(build, "        &{:?}.parse().unwrap(),", first.describe_config.to_string());
-        let _ = writeln!(build, "    )).unwrap();");
-        let _ =
-            writeln!(
-                build,
-                "    ::std::fs::write(out.join(\"{}.rs\"), ::adastra_exterra::codegen::generate_all(&descs).unwrap()).unwrap();",
-                sc.module
+                "    ::exterra_adastra::generate(::std::path::Path::new(\"{PROVIDERS_DIR}/{0}\"), {0:?}, &[{1}]).unwrap();",
+                sc.module,
+                names.join(", ")
             );
     }
     let _ = writeln!(build, "}}");

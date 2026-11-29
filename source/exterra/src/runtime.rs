@@ -14,10 +14,8 @@ use {
     },
     base64::Engine as _,
     crate::schema::{
-        DATA_PREFIX,
         Maskoid,
         PROVIDER_KEY,
-        ProviderSource,
         ResourceDescription,
         fields,
         unwrap_option,
@@ -69,7 +67,7 @@ fn applied(r: Result<ResourceState, anyhow::Error>) -> Result<Created, OpError> 
 
 pub type Error = anyhow::Error;
 
-pub struct ExterraType {
+pub(crate) struct ExterraType {
     binary: PathBuf,
     computed: Vec<String>,
     desc: ResourceDescription,
@@ -85,10 +83,6 @@ impl ExterraType {
             outputs: AValue::from(rs.state.clone()),
             provider_state: AValue::from(Self::provider_state(&rs)),
         };
-    }
-
-    pub fn description(&self) -> &ResourceDescription {
-        return &self.desc;
     }
 
     fn inputs_from_state(&self, provider: Value, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
@@ -118,7 +112,7 @@ impl ExterraType {
         return self.desc.is_data_source();
     }
 
-    pub fn new(
+    pub(crate) fn new(
         host: Arc<Host>,
         binary: &Path,
         desc: ResourceDescription,
@@ -425,21 +419,19 @@ pub struct Host {
 }
 
 impl Host {
-    pub async fn describe(
+    pub(crate) async fn describe(
         &self,
-        source: &ProviderSource,
+        name: &str,
         binary: &Path,
-        config: &Value,
         resource_type: &str,
     ) -> Result<ResourceDescription, anyhow::Error> {
-        let p = self.provider(binary, config).await?;
+        let p = self.provider(binary, &json!({ })).await?;
         let binding = |s: schemask_core::v1::SchemaskV1, name: &str| -> Result<Maskoid, anyhow::Error> {
             let mut s = s;
             return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
         };
         return Ok(ResourceDescription {
-            source: source.clone(),
-            describe_config: config.clone(),
+            provider_name: name.to_string(),
             resource_type: resource_type.to_string(),
             provider: binding(p.provider_schemask()?, "Params")?,
             params: binding(p.params_schemask(resource_type)?, "Params")?,
@@ -447,27 +439,7 @@ impl Host {
         });
     }
 
-    pub async fn describe_all(
-        &self,
-        source: &ProviderSource,
-        binary: &Path,
-        config: &Value,
-    ) -> Result<Vec<ResourceDescription>, anyhow::Error> {
-        let mut out = Vec::new();
-        for rt in self.list_resource_types(binary, config).await? {
-            out.push(self.describe(source, binary, config, &rt).await?);
-        }
-        return Ok(out);
-    }
-
-    pub async fn list_resource_types(&self, binary: &Path, config: &Value) -> Result<Vec<String>, anyhow::Error> {
-        let p = self.provider(binary, config).await?;
-        let mut types = p.list_resource_types();
-        types.extend(p.list_datasource_types().into_iter().map(|t| format!("{DATA_PREFIX}{t}")));
-        return Ok(types);
-    }
-
-    pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, anyhow::Error> {
+    pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, Error> {
         return Ok(Arc::new(Host {
             et: ExTerra::new(terraform_version)?,
             providers: Mutex::new(HashMap::new()),
@@ -486,42 +458,32 @@ impl Host {
             .cloned();
     }
 
-    pub fn register(
-        self: &Arc<Self>,
-        registry: &mut Registry,
-        binary: &Path,
-        desc: ResourceDescription,
-    ) -> Result<TypeId, anyhow::Error> {
-        let id = desc.type_id();
-        registry.register(id.clone(), ExterraType::new(self.clone(), binary, desc)?)?;
-        return Ok(id);
-    }
-
-    pub fn register_all(
+    pub(crate) fn register_all(
         self: &Arc<Self>,
         registry: &mut Registry,
         binary: &Path,
         descs: Vec<ResourceDescription>,
     ) -> Result<Vec<TypeId>, anyhow::Error> {
         let mut ids = Vec::new();
-        for d in descs {
-            ids.push(self.register(registry, binary, d)?);
+        for desc in descs {
+            let id = desc.type_id();
+            registry.register(id.clone(), ExterraType::new(self.clone(), binary, desc)?)?;
+            ids.push(id);
         }
         return Ok(ids);
     }
 
-    pub async fn register_verified(
+    #[doc(hidden)]
+    pub async fn register_generated(
         self: &Arc<Self>,
         registry: &mut Registry,
-        source: &ProviderSource,
         binary: &Path,
-        describe_config: &str,
+        name: &str,
         schemas: &[(&str, &str)],
-    ) -> Result<Vec<TypeId>, anyhow::Error> {
-        let config: Value = serde_json::from_str(describe_config)?;
+    ) -> Result<Vec<TypeId>, Error> {
         let mut descs = Vec::new();
         for (resource_type, want) in schemas {
-            let d = self.describe(source, binary, &config, resource_type).await?;
+            let d = self.describe(name, binary, resource_type).await?;
             let got = d.hash();
             if got != *want {
                 anyhow::bail!(

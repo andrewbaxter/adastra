@@ -1,16 +1,11 @@
-#![cfg(feature = "runtime")]
-
 use {
     adastra::*,
-    adastra_exterra::{
-        Host,
-        ProviderSource,
-    },
+    crate::Host,
     serde_json::json,
     std::path::PathBuf,
 };
 
-const NULL_TYPE: &str = "exterra:hashicorp/null:null_resource";
+const NULL_TYPE: &str = "exterra:null:null_resource";
 
 async fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
     return adastra::apply(graph, std::mem::take(state), reg).await.store(state);
@@ -24,7 +19,11 @@ async fn binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    return source().binary().await.unwrap();
+    let bin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers/null"));
+    if !bin.exists() {
+        crate::download("hashicorp/null@3.2.4", &bin).unwrap();
+    }
+    return bin;
 }
 
 async fn import(
@@ -49,18 +48,18 @@ fn null_node(triggers: serde_json::Value) -> NodeDef {
 async fn null_resource_lifecycle_through_exterra() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let types = host.list_resource_types(&bin, &json!({ })).await.unwrap();
-    assert_eq!(types, vec!["null_resource", "data.null_data_source"]);
-    let descs = host.describe_all(&source(), &bin, &json!({ })).await.unwrap();
-    assert_eq!(descs.len(), 2);
+    let mut descs = Vec::new();
+    for t in ["null_resource", "data.null_data_source"] {
+        descs.push(host.describe("null", &bin, t).await.unwrap());
+    }
     assert!(descs[1].is_data_source());
-    let ds_code = adastra_exterra::codegen::generate(&descs[1], None).unwrap();
+    let ds_code = crate::codegen::emit(&descs[1], None).unwrap();
     assert!(ds_code.contains("pub struct DataNullDataSource"));
-    let code = adastra_exterra::codegen::generate(&descs[0], None).unwrap();
+    let code = crate::codegen::emit(&descs[0], None).unwrap();
     assert!(code.contains("pub fn triggers(self"));
     let mut reg = Registry::new();
     let ids = host.register_all(&mut reg, &bin, descs).unwrap();
-    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:hashicorp/null:data.null_data_source")]);
+    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:null:data.null_data_source")]);
     let mut state = State::new();
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
@@ -133,9 +132,8 @@ async fn null_resource_lifecycle_through_exterra() {
 async fn operations_on_one_provider_run_concurrently() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let descs = host.describe_all(&source(), &bin, &json!({ })).await.unwrap();
     let mut reg = Registry::new();
-    host.register_all(&mut reg, &bin, descs).unwrap();
+    host.register_all(&mut reg, &bin, vec![host.describe("null", &bin, "null_resource").await.unwrap()]).unwrap();
     let mut g = Graph::new();
     for i in 0 .. 8 {
         g =
@@ -167,22 +165,12 @@ async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, App
     return adastra::refresh(std::mem::take(state), reg).await.store(state);
 }
 
-fn source() -> ProviderSource {
-    return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
-}
-
 #[tokio::test]
 async fn terraform_state_is_adopted_without_changes() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
     let mut reg = Registry::new();
-    host
-        .register_all(
-            &mut reg,
-            &bin,
-            vec![host.describe(&source(), &bin, &json!({ }), "null_resource").await.unwrap()],
-        )
-        .unwrap();
+    host.register_all(&mut reg, &bin, vec![host.describe("null", &bin, "null_resource").await.unwrap()]).unwrap();
     let child =
         NodeDef::new(
             "child",
@@ -231,7 +219,7 @@ async fn terraform_state_is_adopted_without_changes() {
     };
     let mut state = State::new();
     let adopted =
-        adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+        crate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
             .await
             .store(&mut state)
             .unwrap();
@@ -247,17 +235,13 @@ async fn terraform_state_is_adopted_without_changes() {
     let plan = adastra::diff(&graph, &state, &reg).await.unwrap();
     assert!(plan.is_empty(), "{plan}");
     let again =
-        adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+        crate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
             .await
             .store(&mut state)
             .unwrap();
     assert!(again.is_empty());
     let err =
-        adastra_exterra::migrate::adopt(&graph, State::new(), &reg, &tfstate, &addresses[..1], &opts)
-            .await
-            .into_parts()
-            .1
-            .unwrap_err();
+        crate::adopt(&graph, State::new(), &reg, &tfstate, &addresses[..1], &opts).await.into_parts().1.unwrap_err();
     assert!(err.to_string().contains("null_resource.child"), "{err}");
 }
 
@@ -265,14 +249,12 @@ async fn terraform_state_is_adopted_without_changes() {
 async fn verified_registration_checks_the_binary_schema() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").await.unwrap();
+    let d = host.describe("null", &bin, "null_resource").await.unwrap();
     let mut reg = Registry::new();
-    let ids =
-        host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).await.unwrap();
+    let ids = host.register_generated(&mut reg, &bin, "null", &[("null_resource", &d.hash())]).await.unwrap();
     assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
     let mut other = Registry::new();
-    let err =
-        host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).await.unwrap_err();
+    let err = host.register_generated(&mut other, &bin, "null", &[("null_resource", "0000")]).await.unwrap_err();
     assert!(err.to_string().contains("different shape"), "{err}");
     assert!(!other.contains(&TypeId::from(NULL_TYPE)));
 }

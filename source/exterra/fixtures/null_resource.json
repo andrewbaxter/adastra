@@ -1,11 +1,5 @@
 {
- "source": {
-  "registry": "registry.terraform.io",
-  "namespace": "test",
-  "name": "fake",
-  "version": "0.0.0"
- },
- "describe_config": {},
+ "provider_name": "fake",
  "resource_type": "null_resource",
  "provider": {
   "record": {

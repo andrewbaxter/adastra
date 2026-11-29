@@ -3,7 +3,7 @@ use {
         ChangePolicy,
         Path,
     },
-    adastra_exterra::{
+    crate::{
         codegen,
         schema::{
             ProviderSource,
@@ -17,9 +17,9 @@ use {
 #[test]
 fn codegen_escapes_keywords_and_reserved_names() {
     let d = fixture("fake_db_instance");
-    let code = codegen::generate(&d, None).unwrap();
+    let code = codegen::emit(&d, None).unwrap();
     assert!(code.contains("pub struct FakeDbInstance {"));
-    assert!(code.contains("pub const TYPE_ID: &'static str = \"exterra:test/fake:fake_db_instance\";"));
+    assert!(code.contains("pub const TYPE_ID: &'static str = \"exterra:fake:fake_db_instance\";"));
     assert!(code.contains("pub fn type_(self, value: impl Into<::adastra::Field<Option<String>>>) -> Self"));
     assert!(code.contains("pub fn name(self, value: impl Into<::adastra::Field<String>>) -> Self"));
     assert!(code.contains("/// Flags: optional, sensitive, write-only."));
@@ -58,7 +58,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert_eq!(codegen::camel("data.google_compute_image"), "DataGoogleComputeImage");
     let all = codegen::generate_all(&[fixture("null_resource"), d.clone()]).unwrap();
     assert!(all.contains("pub mod null_resource {"));
-    assert!(all.contains("pub const TYPE_ID: &'static str = \"exterra:test/fake:null_resource\";"));
+    assert!(all.contains("pub const TYPE_ID: &'static str = \"exterra:fake:null_resource\";"));
     assert!(!all.contains("FakeProvider"), "providers differ, so each module keeps its own");
     assert!(
         all.contains("#[derive(Clone, Debug, PartialEq, Default)]\n    pub struct NullResourceProviderFields {"),
@@ -91,23 +91,15 @@ fn codegen_escapes_keywords_and_reserved_names() {
         shared.contains("pub fn generation(&self) -> ::adastra::Field<i64> {"),
         "attributes shadow the Refs helpers"
     );
-    assert!(shared.contains("        namespace: \"test\".to_string(),\n        name: \"fake\".to_string(),"));
     assert!(shared.contains(&format!("    (\"fake_db_instance\", {:?}),", d.hash())));
     assert!(shared.contains(&format!("    (\"fake_db_replica\", {:?}),", replica.hash())));
     assert_ne!(d.hash(), replica.hash());
-    assert!(shared.contains("pub const DESCRIBE_CONFIG: &str = \"{}\";"));
-    assert!(shared.contains("    register_with(host, registry, &provider().binary().await?).await"));
-    assert!(shared.contains("    host.register_verified(registry, &provider(), binary, DESCRIBE_CONFIG, SCHEMAS)"));
+    assert!(shared.contains("    binary: &::std::path::Path,\n"));
+    assert!(shared.contains("    host.register_generated(registry, binary, \"fake\", SCHEMAS).await"));
     let mut other = replica.clone();
-    other.source = ProviderSource::new("test/other", "0.0.0").unwrap();
+    other.provider_name = "other".to_string();
     let err = codegen::generate_all(&[d.clone(), other]).unwrap_err();
-    assert!(err.0.contains("was described from"), "{err}");
-    let mut other = replica.clone();
-    other.describe_config = json!({
-        "region": "x"
-    });
-    let err = codegen::generate_all(&[d.clone(), other]).unwrap_err();
-    assert!(err.0.contains("configuration"), "{err}");
+    assert!(err.0.contains("is from provider other"), "{err}");
     assert!(codegen::generate_all(&[]).is_err());
 }
 
@@ -134,7 +126,7 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
     let text = serde_json::to_string(&d).unwrap();
     let mut reordered: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    for k in ["state", "params", "provider", "resource_type", "describe_config", "source"] {
+    for k in ["state", "params", "provider", "resource_type", "provider_name"] {
         reordered.insert(k.to_string(), v[k].clone());
     }
     let again: ResourceDescription = serde_json::from_value(serde_json::Value::Object(reordered)).unwrap();
@@ -142,9 +134,8 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
     let mut documented = serde_json::to_value(&d).unwrap();
     documented["state"]["record"]["fields"]["name"]["description"] = json!("changed");
     documented["params"]["record"]["description"] = json!("changed");
-    documented["source"]["version"] = json!("9.9.9");
     let documented: ResourceDescription = serde_json::from_value(documented).unwrap();
-    assert_eq!(documented.hash(), d.hash(), "documentation and version are not shape");
+    assert_eq!(documented.hash(), d.hash(), "documentation is not shape");
     let mut flagged = serde_json::to_value(&d).unwrap();
     flagged["params"]["record"]["fields"]["name"]["maskoid"] = json!({
         "string": {
@@ -162,12 +153,7 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
     });
     let retyped: ResourceDescription = serde_json::from_value(retyped).unwrap();
     assert_ne!(retyped.hash(), d.hash());
-    assert_eq!(d.type_id(), adastra::TypeId::from("exterra:test/fake:fake_db_instance"));
-    let tofu = ProviderSource::new("registry.opentofu.org/hashicorp/google", "8.12.0").unwrap();
-    assert_eq!(
-        tofu.type_id("google_x"),
-        adastra::TypeId::from("exterra:registry.opentofu.org/hashicorp/google:google_x")
-    );
+    assert_eq!(d.type_id(), adastra::TypeId::from("exterra:fake:fake_db_instance"));
 }
 
 #[test]
@@ -199,7 +185,7 @@ fn malformed_and_unsupported_descriptions_are_errors() {
         }
     });
     let not_record: ResourceDescription = serde_json::from_value(not_record).unwrap();
-    assert!(codegen::generate(&not_record, None).unwrap_err().0.contains("not a record"));
+    assert!(codegen::emit(&not_record, None).unwrap_err().0.contains("not a record"));
     let mut union = d.clone();
     union["params"]["record"]["fields"]["name"]["maskoid"] = json!({
         "tagged_union": {
@@ -208,7 +194,7 @@ fn malformed_and_unsupported_descriptions_are_errors() {
         }
     });
     let union: ResourceDescription = serde_json::from_value(union).unwrap();
-    assert!(codegen::generate(&union, None).unwrap_err().0.contains("tagged_union shapes are not supported"));
+    assert!(codegen::emit(&union, None).unwrap_err().0.contains("tagged_union shapes are not supported"));
     assert!(union.schema().is_err());
 }
 
@@ -223,6 +209,11 @@ fn provider_sources_parse_strictly() {
     assert!(ProviderSource::new("google", "8.12.0").is_err());
     assert!(ProviderSource::new("a/b/c/d", "1").is_err());
     assert!(ProviderSource::new("hashicorp/google", "").is_err());
+    let parsed = ProviderSource::parse("registry.opentofu.org/hashicorp/google@8.12.0").unwrap();
+    assert_eq!(parsed, ProviderSource::new("registry.opentofu.org/hashicorp/google", "8.12.0").unwrap());
+    assert_eq!(parsed.reference(), "registry.opentofu.org/hashicorp/google@8.12.0");
+    assert_eq!(ProviderSource::parse("hashicorp/google@8.12.0").unwrap().reference(), "hashicorp/google@8.12.0");
+    assert!(ProviderSource::parse("hashicorp/google").unwrap_err().0.contains("namespace/name@version"));
 }
 
 #[test]
@@ -268,7 +259,7 @@ fn tuples_become_rust_tuples() {
         }
     });
     let d: ResourceDescription = serde_json::from_value(d).unwrap();
-    let code = codegen::generate(&d, None).unwrap();
+    let code = codegen::emit(&d, None).unwrap();
     assert!(code.contains("    pub pair: Option<(String, i64, )>,"), "{code}");
     assert!(code.contains("pub fn pair(&self) -> ::adastra::Field<Option<(String, i64, )>> {"));
 }

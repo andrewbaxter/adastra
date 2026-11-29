@@ -1,7 +1,3 @@
-mod google {
-    include!(concat!(env!("OUT_DIR"), "/google.rs"));
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -133,7 +129,6 @@ use {
         outputs,
         store::FileStore,
     },
-    adastra_exterra::Host,
     crate::google::{
         GoogleProviderFields,
         google_certificate_manager_certificate::{
@@ -173,12 +168,16 @@ use {
         google_dns_record_set::GoogleDnsRecordSet,
         google_project_service::GoogleProjectService,
     },
+    exterra_adastra::Host,
     serde::Serialize,
     sha2::{
         Digest,
         Sha256,
     },
+    std::path::Path,
 };
+
+exterra_adastra::import!(google);
 
 inputs!{
     #[derive(Clone, Debug)] struct CertificateMapUriInputs => CertificateMapUriFields {
@@ -434,7 +433,11 @@ async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
     let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
     let mut registry = Registry::new().with_pure(CertificateMapUri)?;
-    google::register(&Host::new(None)?, &mut registry).await?;
+    google::register(
+        &Host::new(None)?,
+        &mut registry,
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
+    ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph, &registry, &store, &Options::default()).await?;
     if let Some(a) = store.load().await?.0.current(&"address".into()) {
