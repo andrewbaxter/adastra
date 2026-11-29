@@ -1,11 +1,9 @@
 use std::path::Path;
 
 fn main() {
-    let providers = Path::new("../providers");
-    adastra_exterra::download(providers, &["hashicorp/google@8.12.0"]).unwrap();
-    adastra_exterra::generate(
-        providers,
-        "hashicorp/google@8.12.0",
+    exterra_adastra::generate(
+        Path::new("../providers/google"),
+        "google",
         &[
             "google_certificate_manager_certificate",
             "google_certificate_manager_certificate_map",

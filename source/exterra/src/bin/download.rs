@@ -8,13 +8,12 @@ use {
 
 #[derive(Aargvark)]
 struct Args {
-    #[vark(flag = "--dir")]
-    dir: PathBuf,
-    providers: Vec<String>,
+    #[vark(flag = "--out")]
+    out: PathBuf,
+    provider: String,
 }
 
-fn main() -> Result<(), adastra_exterra::Error> {
+fn main() -> Result<(), exterra_adastra::Error> {
     let args = vark::<Args>();
-    let providers: Vec<&str> = args.providers.iter().map(String::as_str).collect();
-    return adastra_exterra::download(&args.dir, &providers);
+    return exterra_adastra::download(&args.provider, &args.out);
 }

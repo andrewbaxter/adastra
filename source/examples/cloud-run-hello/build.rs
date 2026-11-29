@@ -1,11 +1,9 @@
 use std::path::Path;
 
 fn main() {
-    let providers = Path::new("../providers");
-    adastra_exterra::download(providers, &["hashicorp/google@8.12.0"]).unwrap();
-    adastra_exterra::generate(
-        providers,
-        "hashicorp/google@8.12.0",
+    exterra_adastra::generate(
+        Path::new("../providers/google"),
+        "google",
         &[
             "data.google_site_verification_token",
             "google_cloud_run_domain_mapping",

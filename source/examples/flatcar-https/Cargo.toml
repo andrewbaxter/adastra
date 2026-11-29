@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 adastra = { path = "../..", features = ["app"] }
-adastra-exterra = { path = "../../exterra" }
+exterra-adastra = { path = "../../exterra" }
 aargvark = "0.9"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -19,4 +19,4 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
 
 [build-dependencies]
-adastra-exterra = { path = "../../exterra" }
+exterra-adastra = { path = "../../exterra" }

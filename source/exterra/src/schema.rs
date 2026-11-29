@@ -182,13 +182,6 @@ impl ProviderSource {
 }
 
 impl ProviderSource {
-    pub fn address(&self) -> String {
-        if self.registry == DEFAULT_REGISTRY {
-            return format!("{}/{}", self.namespace, self.name);
-        }
-        return format!("{}/{}/{}", self.registry, self.namespace, self.name);
-    }
-
     pub fn parse(reference: &str) -> Result<ProviderSource, SchemaError> {
         let Some((source, version)) = reference.rsplit_once('@') else {
             return Err(
@@ -203,11 +196,10 @@ impl ProviderSource {
     }
 
     pub fn reference(&self) -> String {
-        return format!("{}@{}", self.address(), self.version);
-    }
-
-    pub fn type_id(&self, resource_type: &str) -> TypeId {
-        return TypeId(format!("exterra:{}:{resource_type}", self.address()));
+        if self.registry == DEFAULT_REGISTRY {
+            return format!("{}/{}@{}", self.namespace, self.name, self.version);
+        }
+        return format!("{}/{}/{}@{}", self.registry, self.namespace, self.name, self.version);
     }
 }
 
@@ -222,8 +214,8 @@ impl fmt::Display for ProviderSource {
 pub struct ResourceDescription {
     pub params: Maskoid,
     pub provider: Maskoid,
+    pub provider_name: String,
     pub resource_type: String,
-    pub source: ProviderSource,
     pub state: Maskoid,
 }
 
@@ -270,7 +262,7 @@ impl ResourceDescription {
     }
 
     pub fn type_id(&self) -> TypeId {
-        return self.source.type_id(&self.resource_type);
+        return TypeId(format!("exterra:{}:{}", self.provider_name, self.resource_type));
     }
 }
 

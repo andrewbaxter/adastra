@@ -1,6 +1,6 @@
 use {
     adastra::*,
-    adastra_exterra_testgen::fake::{
+    exterra_adastra_testgen::fake::{
         fake_db_instance::{
             FakeDbInstance,
             FakeDbInstanceInputsUsersInputFields,
@@ -31,14 +31,14 @@ fn generated_builders_produce_node_defs() {
                 secret: "x".into(),
             }]))
             .with(|d| d.descriptor("main database").policy("name", ChangePolicy::Replace));
-    assert_eq!(FakeDbInstance::TYPE_ID, "exterra:test/fake:fake_db_instance");
+    assert_eq!(FakeDbInstance::TYPE_ID, "exterra:fake:fake_db_instance");
     let def: NodeDef = db.clone().into();
     let mut graph = Graph::new();
     let outputs = db.build(&mut graph);
     assert_eq!(graph.root, vec![NodeId::from("db")]);
     assert_eq!(graph.nodes, vec![def.clone()]);
     assert_eq!(def.id, NodeId::from("db"));
-    assert_eq!(def.type_id, TypeId::from("exterra:test/fake:fake_db_instance"));
+    assert_eq!(def.type_id, TypeId::from("exterra:fake:fake_db_instance"));
     assert_eq!(def.descriptor, "main database");
     let Expr::Map(m) = &def.inputs else {
         panic!()
@@ -71,17 +71,17 @@ fn generated_builders_produce_node_defs() {
     assert_eq!(whole.expr, Expr::strong("db", Path::root()));
     let n: NodeDef =
         NullResource::new("n", NullResourceProviderFields {}).triggers(Field::map([("a", "1")])).into();
-    assert_eq!(n.type_id, TypeId::from("exterra:test/fake:null_resource"));
+    assert_eq!(n.type_id, TypeId::from("exterra:fake:null_resource"));
     assert_eq!(n.inputs, Expr::map([("provider", Expr::default()), ("triggers", Expr::map([("a", Expr::lit("1"))]))]));
 }
 
 #[test]
 fn migrated_terraform_configuration_compiles_to_the_same_nodes() {
-    let graph = adastra_exterra_testgen::migrated::graph();
+    let graph = exterra_adastra_testgen::migrated::graph();
     let ids: Vec<String> = graph.nodes.iter().map(|n| n.id.to_string()).collect();
     assert_eq!(ids, vec!["db", "n"]);
     assert_eq!(
-        adastra_exterra_testgen::migrated::TERRAFORM_ADDRESSES,
+        exterra_adastra_testgen::migrated::TERRAFORM_ADDRESSES,
         &[("db", "fake_db_instance.db"), ("n", "null_resource.n"),]
     );
     let db = &graph.nodes[0];

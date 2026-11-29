@@ -129,7 +129,6 @@ use {
         outputs,
         store::FileStore,
     },
-    adastra_exterra::Host,
     crate::google::{
         GoogleProviderFields,
         google_certificate_manager_certificate::{
@@ -169,6 +168,7 @@ use {
         google_dns_record_set::GoogleDnsRecordSet,
         google_project_service::GoogleProjectService,
     },
+    exterra_adastra::Host,
     serde::Serialize,
     sha2::{
         Digest,
@@ -177,7 +177,7 @@ use {
     std::path::Path,
 };
 
-adastra_exterra::import!(google);
+exterra_adastra::import!(google);
 
 inputs!{
     #[derive(Clone, Debug)] struct CertificateMapUriInputs => CertificateMapUriFields {
@@ -436,7 +436,7 @@ async fn main() -> Result<(), anyhow::Error> {
     google::register(
         &Host::new(None)?,
         &mut registry,
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers")),
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
     ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph, &registry, &store, &Options::default()).await?;

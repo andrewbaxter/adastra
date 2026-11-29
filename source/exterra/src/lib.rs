@@ -18,6 +18,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
+use std::path::Path;
 pub use {
     fetch::download,
     migrate::adopt,
@@ -26,16 +27,12 @@ pub use {
         Host,
     },
 };
-use {
-    schema::ProviderSource,
-    std::path::Path,
-};
 
 #[macro_export]
 macro_rules! import{
     ($vis: vis $name: ident) => {
         $vis mod $name {
-            include!(concat!(env!("OUT_DIR"), "/adastra_exterra/", stringify!($name), ".rs"));
+            include!(concat!(env!("OUT_DIR"), "/exterra_adastra/", stringify!($name), ".rs"));
         }
     };
 }
@@ -48,17 +45,26 @@ pub(crate) fn blocking<T: Send>(f: impl Future<Output = Result<T, Error>> + Send
     });
 }
 
-pub fn generate(providers: &Path, provider: &str, types: &[&str]) -> Result<(), Error> {
-    let source = ProviderSource::parse(provider)?;
+pub fn generate(binary: &Path, name: &str, types: &[&str]) -> Result<(), Error> {
+    if codegen::ident(name, &[]) != name {
+        anyhow::bail!("provider name {name:?} must be a Rust identifier, since it names the generated module");
+    }
     let Some(out) = std::env::var_os("OUT_DIR") else {
-        anyhow::bail!("OUT_DIR is not set: call adastra_exterra::generate from a build script");
+        anyhow::bail!("OUT_DIR is not set: call exterra_adastra::generate from a build script");
     };
-    let dir = Path::new(&out).join("adastra_exterra");
+    if !binary.exists() {
+        anyhow::bail!(
+            "{} does not exist: download the provider first, e.g. `exterra-adastra-download --out {} <namespace>/<type>@<version>`",
+            binary.display(),
+            binary.display()
+        );
+    }
+    println!("cargo::rerun-if-changed={}", binary.display());
+    let dir = Path::new(&out).join("exterra_adastra");
     return blocking(async {
-        println!("cargo::rerun-if-changed={}", source.find(providers).await?.display());
-        let code = codegen::generate_all(&fetch::describe(providers, &source, types).await?)?;
+        let code = codegen::generate_all(&fetch::describe(binary, name, types).await?)?;
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(dir.join(format!("{}.rs", source.name)), code).await?;
+        tokio::fs::write(dir.join(format!("{name}.rs")), code).await?;
         return Ok(());
     });
 }

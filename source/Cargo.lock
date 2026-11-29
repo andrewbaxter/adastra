@@ -52,34 +52,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adastra-exterra"
-version = "0.1.0"
-dependencies = [
- "aargvark",
- "adastra",
- "anyhow",
- "base64 0.22.1",
- "exterra",
- "reqwest",
- "schemask_core",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "zip",
-]
-
-[[package]]
-name = "adastra-exterra-testgen"
-version = "0.0.0"
-dependencies = [
- "adastra",
- "adastra-exterra",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -353,8 +325,8 @@ version = "0.0.0"
 dependencies = [
  "aargvark",
  "adastra",
- "adastra-exterra",
  "anyhow",
+ "exterra-adastra",
  "serde",
  "serde_json",
  "tokio",
@@ -658,6 +630,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "exterra-adastra"
+version = "0.1.0"
+dependencies = [
+ "aargvark",
+ "adastra",
+ "anyhow",
+ "base64 0.22.1",
+ "exterra",
+ "reqwest",
+ "schemask_core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "zip",
+]
+
+[[package]]
+name = "exterra-adastra-testgen"
+version = "0.0.0"
+dependencies = [
+ "adastra",
+ "exterra-adastra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -681,8 +681,8 @@ version = "0.0.0"
 dependencies = [
  "aargvark",
  "adastra",
- "adastra-exterra",
  "anyhow",
+ "exterra-adastra",
  "serde",
  "serde_json",
  "sha2",
@@ -1412,8 +1412,8 @@ version = "0.0.0"
 dependencies = [
  "aargvark",
  "adastra",
- "adastra-exterra",
  "anyhow",
+ "exterra-adastra",
  "serde",
  "serde_json",
  "tokio",
@@ -1437,8 +1437,8 @@ version = "0.0.0"
 dependencies = [
  "aargvark",
  "adastra",
- "adastra-exterra",
  "anyhow",
+ "exterra-adastra",
  "serde",
  "serde_json",
  "tokio",

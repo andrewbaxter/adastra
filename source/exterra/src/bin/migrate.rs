@@ -14,7 +14,7 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), adastra_exterra::Error> {
+async fn main() -> Result<(), exterra_adastra::Error> {
     let args = vark::<Args>();
-    return adastra_exterra::__private::migrate_cli(&args.terraform_dir, &args.out_dir).await;
+    return exterra_adastra::__private::migrate_cli(&args.terraform_dir, &args.out_dir).await;
 }

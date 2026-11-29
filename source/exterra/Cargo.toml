@@ -1,5 +1,5 @@
 [package]
-name = "adastra-exterra"
+name = "exterra-adastra"
 version = "0.1.0"
 edition = "2024"
 description = "Adastra resource types backed by Terraform/OpenTofu providers via exterra, with typed node builders generated from the provider binaries"
@@ -23,9 +23,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [[bin]]
-name = "adastra-exterra-download"
+name = "exterra-adastra-download"
 path = "src/bin/download.rs"
 
 [[bin]]
-name = "adastra-exterra-migrate"
+name = "exterra-adastra-migrate"
 path = "src/bin/migrate.rs"

@@ -16,7 +16,6 @@ use {
     crate::schema::{
         Maskoid,
         PROVIDER_KEY,
-        ProviderSource,
         ResourceDescription,
         fields,
         unwrap_option,
@@ -422,7 +421,7 @@ pub struct Host {
 impl Host {
     pub(crate) async fn describe(
         &self,
-        source: &ProviderSource,
+        name: &str,
         binary: &Path,
         resource_type: &str,
     ) -> Result<ResourceDescription, anyhow::Error> {
@@ -432,7 +431,7 @@ impl Host {
             return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
         };
         return Ok(ResourceDescription {
-            source: source.clone(),
+            provider_name: name.to_string(),
             resource_type: resource_type.to_string(),
             provider: binding(p.provider_schemask()?, "Params")?,
             params: binding(p.params_schemask(resource_type)?, "Params")?,
@@ -478,15 +477,13 @@ impl Host {
     pub async fn register_generated(
         self: &Arc<Self>,
         registry: &mut Registry,
-        providers: &Path,
-        provider: &str,
+        binary: &Path,
+        name: &str,
         schemas: &[(&str, &str)],
     ) -> Result<Vec<TypeId>, Error> {
-        let source = ProviderSource::parse(provider)?;
-        let binary = source.find(providers).await?;
         let mut descs = Vec::new();
         for (resource_type, want) in schemas {
-            let d = self.describe(&source, &binary, resource_type).await?;
+            let d = self.describe(name, binary, resource_type).await?;
             let got = d.hash();
             if got != *want {
                 anyhow::bail!(
@@ -496,7 +493,7 @@ impl Host {
             }
             descs.push(d);
         }
-        return self.register_all(registry, &binary, descs);
+        return self.register_all(registry, binary, descs);
     }
 }
 

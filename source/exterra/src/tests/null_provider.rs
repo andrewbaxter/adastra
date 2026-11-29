@@ -1,14 +1,11 @@
 use {
     adastra::*,
-    crate::{
-        Host,
-        schema::ProviderSource,
-    },
+    crate::Host,
     serde_json::json,
     std::path::PathBuf,
 };
 
-const NULL_TYPE: &str = "exterra:hashicorp/null:null_resource";
+const NULL_TYPE: &str = "exterra:null:null_resource";
 
 async fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
     return adastra::apply(graph, std::mem::take(state), reg).await.store(state);
@@ -22,8 +19,11 @@ async fn binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    crate::download(&providers(), &["hashicorp/null@3.2.4"]).unwrap();
-    return source().find(&providers()).await.unwrap();
+    let bin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers/null"));
+    if !bin.exists() {
+        crate::download("hashicorp/null@3.2.4", &bin).unwrap();
+    }
+    return bin;
 }
 
 async fn import(
@@ -50,7 +50,7 @@ async fn null_resource_lifecycle_through_exterra() {
     let host = Host::new(None).unwrap();
     let mut descs = Vec::new();
     for t in ["null_resource", "data.null_data_source"] {
-        descs.push(host.describe(&source(), &bin, t).await.unwrap());
+        descs.push(host.describe("null", &bin, t).await.unwrap());
     }
     assert!(descs[1].is_data_source());
     let ds_code = crate::codegen::emit(&descs[1], None).unwrap();
@@ -59,7 +59,7 @@ async fn null_resource_lifecycle_through_exterra() {
     assert!(code.contains("pub fn triggers(self"));
     let mut reg = Registry::new();
     let ids = host.register_all(&mut reg, &bin, descs).unwrap();
-    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:hashicorp/null:data.null_data_source")]);
+    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:null:data.null_data_source")]);
     let mut state = State::new();
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
@@ -133,9 +133,7 @@ async fn operations_on_one_provider_run_concurrently() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
     let mut reg = Registry::new();
-    host
-        .register_all(&mut reg, &bin, vec![host.describe(&source(), &bin, "null_resource").await.unwrap()])
-        .unwrap();
+    host.register_all(&mut reg, &bin, vec![host.describe("null", &bin, "null_resource").await.unwrap()]).unwrap();
     let mut g = Graph::new();
     for i in 0 .. 8 {
         g =
@@ -163,16 +161,8 @@ async fn operations_on_one_provider_run_concurrently() {
     assert_eq!(report.deleted, 8);
 }
 
-fn providers() -> PathBuf {
-    return PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers"));
-}
-
 async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
     return adastra::refresh(std::mem::take(state), reg).await.store(state);
-}
-
-fn source() -> ProviderSource {
-    return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
 }
 
 #[tokio::test]
@@ -180,9 +170,7 @@ async fn terraform_state_is_adopted_without_changes() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
     let mut reg = Registry::new();
-    host
-        .register_all(&mut reg, &bin, vec![host.describe(&source(), &bin, "null_resource").await.unwrap()])
-        .unwrap();
+    host.register_all(&mut reg, &bin, vec![host.describe("null", &bin, "null_resource").await.unwrap()]).unwrap();
     let child =
         NodeDef::new(
             "child",
@@ -261,26 +249,12 @@ async fn terraform_state_is_adopted_without_changes() {
 async fn verified_registration_checks_the_binary_schema() {
     let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let d = host.describe(&source(), &bin, "null_resource").await.unwrap();
+    let d = host.describe("null", &bin, "null_resource").await.unwrap();
     let mut reg = Registry::new();
-    let ids =
-        host
-            .register_generated(&mut reg, &providers(), "hashicorp/null@3.2.4", &[("null_resource", &d.hash())])
-            .await
-            .unwrap();
+    let ids = host.register_generated(&mut reg, &bin, "null", &[("null_resource", &d.hash())]).await.unwrap();
     assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
     let mut other = Registry::new();
-    let err =
-        host
-            .register_generated(&mut other, &providers(), "hashicorp/null@3.2.4", &[("null_resource", "0000")])
-            .await
-            .unwrap_err();
+    let err = host.register_generated(&mut other, &bin, "null", &[("null_resource", "0000")]).await.unwrap_err();
     assert!(err.to_string().contains("different shape"), "{err}");
-    let missing =
-        host
-            .register_generated(&mut other, &providers(), "hashicorp/null@0.0.1", &[("null_resource", "0000")])
-            .await
-            .unwrap_err();
-    assert!(missing.to_string().contains("adastra-exterra-download --dir"), "{missing}");
     assert!(!other.contains(&TypeId::from(NULL_TYPE)));
 }

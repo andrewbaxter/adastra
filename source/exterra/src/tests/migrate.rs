@@ -120,17 +120,13 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     assert!(code.contains(".name(\"main\")"), "{code}");
     assert!(code.contains(".size_gb(10i64)"), "{code}");
     assert!(code.contains(".type_(::std::env::var(\"TF_VAR_token\")"), "{code}");
-    assert!(code.contains("::adastra_exterra::import!(pub fake);\n"), "{code}");
-    assert!(
-        g.build.contains("::adastra_exterra::download(providers, &[\"test/fake@0.0.0\"]).unwrap();"),
-        "{}",
-        g.build
-    );
+    assert!(code.contains("::exterra_adastra::import!(pub fake);\n"), "{code}");
+    assert!(!g.build.contains("download"), "{}", g.build);
     assert!(
         g
             .build
             .contains(
-                "::adastra_exterra::generate(providers, \"test/fake@0.0.0\", &[\"fake_db_instance\", \"null_resource\"]).unwrap();"
+                "::exterra_adastra::generate(::std::path::Path::new(\"providers/fake\"), \"fake\", &[\"fake_db_instance\", \"null_resource\"]).unwrap();"
             ),
         "{}",
         g.build
