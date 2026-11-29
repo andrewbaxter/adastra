@@ -32,6 +32,18 @@ fn plan_of_fresh_graph_lists_creates_in_order_and_touches_no_provider() {
 }
 
 #[test]
+fn integral_floats_and_integers_are_the_same_number() {
+    assert_eq!(Value::from(json!(2048.0)), Value::from(json!(2048)));
+    assert_ne!(Value::from(json!(2048.5)), Value::from(json!(2048)));
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    run(&Graph::new().root_node(thing("a", 2048)), &mut state, &reg).unwrap();
+    let as_float = Graph::new().root_node(NodeDef::new("a", "thing", Expr::map([("size", Expr::lit(2048.0))])));
+    assert!(plan(&as_float, &reload(&state), &reg).unwrap().is_empty());
+}
+
+#[test]
 fn plan_matches_apply_for_update_replace_and_delete() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);

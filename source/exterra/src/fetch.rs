@@ -2,7 +2,20 @@ use std::io::Read;
 use std::path::PathBuf;
 use serde_json::Value;
 use sha2::Digest;
-use crate::schema::ProviderSource;
+use crate::schema::{
+    ProviderSource,
+    ResourceDescription,
+};
+
+pub fn describe(
+    source: &ProviderSource,
+    types: &[&str],
+    config: &Value,
+) -> Result<Vec<ResourceDescription>, anyhow::Error> {
+    let binary = source.binary()?;
+    let host = crate::Host::new(None)?;
+    return types.iter().map(|t| host.describe(source, &binary, config, t)).collect();
+}
 
 impl ProviderSource {
     pub fn cache_root() -> Result<PathBuf, anyhow::Error> {

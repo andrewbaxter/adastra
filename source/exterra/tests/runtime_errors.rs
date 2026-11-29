@@ -56,7 +56,7 @@ fn local_problems_are_reported_before_any_provider_runs() {
     let corrupt = t.delete(&ctx(false), &view, &json!({ })).unwrap_err();
     assert!(corrupt.to_string().contains("lacks integer `schema_version`"), "{corrupt}");
     let bare_id = t.import(&ctx(false), &json!("db-1")).unwrap_err();
-    assert!(bare_id.to_string().contains("must be an object with `id` and `provider`"), "{bare_id}");
+    assert!(bare_id.to_string().contains("must be an object with `provider` and `id` or `state`"), "{bare_id}");
     let no_import_provider = t.import(&ctx(false), &json!({
         "id": "db-1"
     })).unwrap_err();

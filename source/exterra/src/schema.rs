@@ -141,42 +141,6 @@ impl ResourceDescription {
     }
 }
 
-pub fn read_descriptions(dir: &std::path::Path) -> Result<Vec<ResourceDescription>, SchemaError> {
-    let mut paths: Vec<std::path::PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| SchemaError(format!("{}: {e}", dir.display())))? {
-        let path = entry.map_err(|e| SchemaError(format!("{}: {e}", dir.display())))?.path();
-        if path.extension().is_some_and(|x| x == "json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    if paths.is_empty() {
-        return Err(
-            SchemaError(
-                format!(
-                    "{}: no description files; write them with `adastra-exterra-describe <namespace/name@version> {}`",
-                    dir.display(),
-                    dir.display()
-                ),
-            ),
-        );
-    }
-    let mut out = Vec::new();
-    for path in paths {
-        let text = std::fs::read_to_string(&path).map_err(|e| SchemaError(format!("{}: {e}", path.display())))?;
-        let d: ResourceDescription =
-            serde_json::from_str(&text).map_err(|e| SchemaError(format!("{}: {e}", path.display())))?;
-        let want = format!("{}.json", d.resource_type);
-        if path.file_name().is_none_or(|f| f != want.as_str()) {
-            return Err(
-                SchemaError(format!("{} describes {}; it should be named {want}", path.display(), d.resource_type)),
-            );
-        }
-        out.push(d);
-    }
-    return Ok(out);
-}
-
 fn skeleton(maskoid: &Maskoid) -> Value {
     let fl = flags(maskoid).unwrap_or_default();
     let mut out = serde_json::Map::new();

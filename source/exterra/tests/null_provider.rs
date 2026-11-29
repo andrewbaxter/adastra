@@ -160,6 +160,89 @@ fn verified_registration_checks_the_binary_schema() {
     assert!(!other.contains(&TypeId::from(NULL_TYPE)));
 }
 
+#[test]
+fn terraform_state_is_adopted_without_changes() {
+    let bin = binary();
+    let host = Host::new(None).unwrap();
+    let mut reg = Registry::new();
+    host
+        .register_all(&mut reg, &bin, vec![host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap()])
+        .unwrap();
+    let child =
+        NodeDef::new(
+            "child",
+            NULL_TYPE,
+            Expr::map(
+                [
+                    ("provider", Expr::lit(json!({ }))),
+                    ("triggers", Expr::map([("parent", Expr::strong("base", "id"))])),
+                ],
+            ),
+        );
+    let base =
+        NodeDef::new(
+            "base",
+            NULL_TYPE,
+            Expr::map(
+                [("provider", Expr::lit(json!({ }))), ("triggers", Expr::map([("a", Expr::lit("1"))]))],
+            ),
+        );
+    let graph = Graph::new().root_node(base).root_node(child);
+    let resource = |name: &str, id: &str, triggers: Json| json!({
+        "mode": "managed",
+        "type": "null_resource",
+        "name": name,
+        "provider": "provider[\"registry.terraform.io/hashicorp/null\"]",
+        "instances":[{
+            "schema_version": 0,
+            "attributes": {
+                "id": id,
+                "triggers": triggers
+            }
+        }]
+    });
+    let tfstate = json!({
+        "version": 4,
+        "resources":[resource("child", "200", json!({
+            "parent": "100"
+        })), resource("base", "100", json!({
+            "a": "1"
+        }))]
+    });
+    let addresses = [("base", "null_resource.base"), ("child", "null_resource.child")];
+    let opts = Options {
+        log: Log::silent(),
+        ..Options::default()
+    };
+    let mut state = State::new();
+    let adopted =
+        adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+            .store(&mut state)
+            .unwrap();
+    assert_eq!(adopted, vec![NodeId::from("base"), NodeId::from("child")]);
+    let base = state.current(&"base".into()).unwrap();
+    assert_eq!(base.outputs["id"], json!("100"));
+    let held = &state.current(&"child".into()).unwrap().refs;
+    assert_eq!(held, &vec![HeldRef {
+        node: "base".into(),
+        instance: Some(base.id),
+        strong: true,
+    }]);
+    let plan = adastra::plan(&graph, &state, &reg).unwrap();
+    assert!(plan.is_empty(), "{plan}");
+    let again =
+        adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+            .store(&mut state)
+            .unwrap();
+    assert!(again.is_empty());
+    let err =
+        adastra_exterra::migrate::adopt(&graph, State::new(), &reg, &tfstate, &addresses[..1], &opts)
+            .into_parts()
+            .1
+            .unwrap_err();
+    assert!(err.to_string().contains("null_resource.child"), "{err}");
+}
+
 fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
     return adastra::apply(graph, std::mem::take(state), reg).store(state);
 }

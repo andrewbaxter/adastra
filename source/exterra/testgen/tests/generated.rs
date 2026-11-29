@@ -70,3 +70,51 @@ fn generated_builders_produce_node_defs() {
     assert_eq!(n.type_id, TypeId::from("exterra:test/fake:null_resource"));
     assert_eq!(n.inputs, Expr::map([("provider", Expr::default()), ("triggers", Expr::map([("a", Expr::lit("1"))]))]));
 }
+
+#[test]
+fn migrated_terraform_configuration_compiles_to_the_same_nodes() {
+    let graph = adastra_exterra_testgen::migrated::graph();
+    let ids: Vec<String> = graph.nodes.iter().map(|n| n.id.to_string()).collect();
+    assert_eq!(ids, vec!["db", "n"]);
+    assert_eq!(
+        adastra_exterra_testgen::migrated::TERRAFORM_ADDRESSES,
+        &[("db", "fake_db_instance.db"), ("n", "null_resource.n"),]
+    );
+    let db = &graph.nodes[0];
+    let Expr::Map(m) = &db.inputs else {
+        panic!()
+    };
+    assert_eq!(m["provider"], Expr::map([("region", Expr::lit("eu"))]));
+    assert_eq!(m["name"], Expr::lit("main"));
+    assert_eq!(m["size_gb"], Expr::lit(10));
+    assert_eq!(
+        m["users"],
+        Expr::list(
+            vec![
+                Expr::map([("login", Expr::lit("admin"))]),
+                Expr::map([("login", Expr::lit("main")), ("secret", Expr::lit("x"))])
+            ],
+        )
+    );
+    assert!(db.edges.contains(&Edge::new(EventRef::PreviousDelete("db".into()), EventRef::Node("db".into()))));
+    assert!(db.overrides.iter().any(|o| o.path == Pattern::from("labels") && o.policy == Some(ChangePolicy::Inert)));
+    let n = &graph.nodes[1];
+    assert_eq!(
+        n.inputs,
+        Expr::map(
+            [
+                ("provider", Expr::default()),
+                (
+                    "triggers",
+                    Expr::map(
+                        [
+                            ("endpoint", Expr::strong("db", "endpoint")),
+                            ("login", Expr::strong("db", Path::from("users").index(1).key("login")))
+                        ],
+                    )
+                )
+            ],
+        )
+    );
+    assert_eq!(n.edges, vec![Edge::new(EventRef::Node("n".into()), EventRef::Node("db".into()))]);
+}

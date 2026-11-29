@@ -185,20 +185,6 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
 }
 
 #[test]
-fn descriptions_are_read_from_a_directory_by_resource_type() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let descs = adastra_exterra::read_descriptions(&dir).unwrap();
-    let names: Vec<&str> = descs.iter().map(|d| d.resource_type.as_str()).collect();
-    assert_eq!(names, vec!["fake_db_instance", "null_resource"]);
-    let tmp = std::env::temp_dir().join(format!("adastra-descs-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    assert!(adastra_exterra::read_descriptions(&tmp).unwrap_err().0.contains("no description files"));
-    std::fs::write(tmp.join("wrong.json"), serde_json::to_string(&descs[0]).unwrap()).unwrap();
-    assert!(adastra_exterra::read_descriptions(&tmp).unwrap_err().0.contains("should be named"));
-    std::fs::remove_dir_all(&tmp).unwrap();
-}
-
-#[test]
 fn malformed_and_unsupported_descriptions_are_errors() {
     let d = serde_json::to_value(fixture("fake_db_instance")).unwrap();
     let mut unknown_kind = d.clone();

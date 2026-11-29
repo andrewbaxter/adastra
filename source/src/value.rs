@@ -686,7 +686,12 @@ impl From<Json> for Value {
         return match v {
             Json::Null => Value::Null,
             Json::Bool(b) => Value::Bool(b),
-            Json::Number(n) => Value::Number(n),
+            Json::Number(n) => match n.as_f64() {
+                Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 9007199254740992.0 => {
+                    Value::Number(serde_json::Number::from(f as i64))
+                },
+                _ => Value::Number(n),
+            },
             Json::String(s) => Value::String(s),
             Json::Array(a) => Value::Array(a.into_iter().map(Value::from).collect()),
             Json::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, Value::from(v))).collect()),

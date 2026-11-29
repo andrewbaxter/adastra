@@ -13,9 +13,10 @@ default = ["codegen", "runtime"]
 # Rust code generation from descriptions.
 codegen = []
 # Running and downloading providers. Pulls in exterra, tokio, an HTTP client and a TLS stack.
-runtime = ["dep:exterra", "dep:tokio", "dep:anyhow", "dep:base64", "dep:ureq", "dep:zip"]
+runtime = ["dep:aargvark", "dep:exterra", "dep:tokio", "dep:anyhow", "dep:base64", "dep:ureq", "dep:zip"]
 
 [dependencies]
+aargvark = { version = "0.9", optional = true }
 adastra = { path = "..", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,6 +30,6 @@ ureq = { version = "3", optional = true }
 zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [[bin]]
-name = "adastra-exterra-describe"
-path = "src/bin/describe.rs"
+name = "adastra-exterra-migrate"
+path = "src/bin/migrate.rs"
 required-features = ["runtime"]

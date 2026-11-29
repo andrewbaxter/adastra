@@ -362,6 +362,18 @@ fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
     };
 }
 
+fn prune(observed: &Value, shape: &Value) -> Value {
+    return match (observed, shape) {
+        (Value::Object(o), Value::Object(s)) => {
+            Value::Object(o.iter().filter_map(|(k, v)| s.get(k).map(|s| (k.clone(), prune(v, s)))).collect())
+        },
+        (Value::Array(o), Value::Array(s)) if o.len() == s.len() => {
+            Value::Array(o.iter().zip(s).map(|(v, s)| prune(v, s)).collect())
+        },
+        _ => observed.clone(),
+    };
+}
+
 fn fail(e: anyhow::Error) -> OpError {
     return OpError::Failed(format!("{e:#}"));
 }
@@ -488,17 +500,57 @@ impl ResourceType for ExterraType {
         }
         let Some(m) = id.as_object() else {
             return Err(
-                OpError::Failed(format!("import id must be an object with `id` and `{PROVIDER_KEY}`, got {id}")),
+                OpError::Failed(
+                    format!("import id must be an object with `{PROVIDER_KEY}` and `id` or `state`, got {id}"),
+                ),
             );
         };
-        let id = m.get("id").and_then(Value::as_str).ok_or("import object needs a string `id`")?.to_string();
         let provider = match m.get(PROVIDER_KEY) {
             Some(p @ Value::Object(_)) => p.clone(),
             _ => return Err(OpError::Failed(format!("import object needs an object `{PROVIDER_KEY}`"))),
         };
         let p = self.provider(&provider)?;
-        let rs = self.block_on(p.import(&self.desc.resource_type, &id))?;
-        let inputs = self.inputs_from_state(provider, &rs.state, None);
+        let rs = match m.get("state") {
+            Some(s) => {
+                let private =
+                    base64::engine::general_purpose::STANDARD
+                        .decode(s.get("private").and_then(Value::as_str).unwrap_or_default())
+                        .map_err(|e| OpError::Failed(format!("Terraform state has invalid private bytes: {e}")))?;
+                let prior = ResourceState {
+                    state: s.get("attributes").cloned().unwrap_or(Value::Null),
+                    schema_version: s.get("schema_version").and_then(Value::as_i64).unwrap_or(0),
+                    private: private,
+                };
+                let rs = self.block_on(p.refresh(&self.desc.resource_type, prior))?;
+                if rs.state.is_null() {
+                    return Err(OpError::Failed("the resource in the Terraform state no longer exists".into()));
+                }
+                rs
+            },
+            None => {
+                let id =
+                    m
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or("import object needs a string `id` or a Terraform `state`")?
+                        .to_string();
+                self.block_on(p.import(&self.desc.resource_type, &id))?
+            },
+        };
+        let inputs = match m.get("shape").and_then(Value::as_object) {
+            Some(shape) => {
+                let mut inputs = self.inputs_from_state(provider, &rs.state, Some(shape));
+                if let Some(o) = inputs.as_object_mut() {
+                    for (k, v) in o.iter_mut() {
+                        if let Some(s) = shape.get(k) {
+                            *v = prune(v, s);
+                        }
+                    }
+                }
+                inputs
+            },
+            None => self.inputs_from_state(provider, &rs.state, None),
+        };
         return Ok(Observed {
             inputs: inputs,
             provider_state: Self::provider_state(&rs),
