@@ -267,21 +267,22 @@ fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
     assert!(log[1].contains("tok-"), "refresh sees the live token: {}", log[1]);
     assert!(log[2].starts_with("delete cred-"));
     assert!(state.current(&"cred".into()).is_none());
-    assert!(state.current(&"vm".into()).unwrap().inputs["token"]["$expired"].is_string());
+    assert!(state.current(&"vm".into()).unwrap().inputs["token"].expired().is_some());
 }
 
 #[test]
 fn sanitized_state_hides_secrets_but_still_plans() {
     let cloud = Cloud::new();
     let reg =
-        Registry
-        ::new().with(
-            "db",
-            Mock::boxed(
-                &cloud,
-                Schema::new(ChangePolicy::Replace).sensitive_input("password").sensitive_output("password"),
-            ),
-        );
+        Registry::new()
+            .with(
+                "db",
+                Mock::boxed(
+                    &cloud,
+                    Schema::new(ChangePolicy::Replace).sensitive_input("password").sensitive_output("password"),
+                ),
+            )
+            .unwrap();
     let mut state = State::new();
     let db = |pw: &str| {
         return NodeDef::new("db", "db", Expr::map([("name", Expr::lit("main")), ("password", Expr::lit(pw))]));
@@ -293,9 +294,9 @@ fn sanitized_state_hides_secrets_but_still_plans() {
     assert!(!text.contains("hunter2"), "{text}");
     assert!(text.contains("main"));
     let inst = public.current(&"db".into()).unwrap();
-    assert!(inst.inputs["password"]["$redacted"].is_string());
-    assert!(inst.outputs["password"]["$redacted"].is_string());
-    assert!(inst.provider_state["$redacted"].is_string());
+    assert!(inst.inputs["password"].redacted().is_some());
+    assert!(inst.outputs["password"].redacted().is_some());
+    assert!(inst.provider_state.redacted().is_some());
     assert!(
         matches!(run(&Graph::new().root_node(db("hunter2")), &mut public.clone(), &reg), Err(ApplyError::Sanitized))
     );
@@ -319,7 +320,9 @@ fn sanitize_redacts_values_read_from_sensitive_outputs() {
     let reg =
         Registry::new()
             .with("secret", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("value")))
-            .with("thing", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("key")));
+            .unwrap()
+            .with("thing", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("key")))
+            .unwrap();
     let mut state = State::new();
     let g =
         Graph::new()
@@ -329,7 +332,7 @@ fn sanitize_redacts_values_read_from_sensitive_outputs() {
     let public = sanitize(&state, &reg).unwrap();
     let text = serde_json::to_string(&public.to_json()).unwrap();
     assert!(!text.contains("s3cret"), "{text}");
-    assert!(public.current(&"app".into()).unwrap().inputs["key"]["$redacted"].is_string());
+    assert!(public.current(&"app".into()).unwrap().inputs["key"].redacted().is_some());
     assert!(plan(&g, &public, &reg).unwrap().is_empty());
 }
 
@@ -413,7 +416,7 @@ fn import_adopts_a_resource_and_apply_reconciles_it() {
     }]);
     let entries = events.entries();
     assert_eq!(entries.len(), 2);
-    assert!(matches!(entries[0], (Event::Started { action: "import", .. }, 1)));
+    assert!(matches!(entries[0], (Event::Started { action: Op::Import, .. }, 1)));
     assert!(matches!(entries[1], (Event::Imported { .. }, 0)));
     assert_eq!(
         plan_lines(&g, &state, &reg),
@@ -494,7 +497,7 @@ fn a_failure_in_a_parallel_batch_commits_the_rest_and_reports_the_error() {
     cloud.fail_once("create b");
     let mut state = State::new();
     let err = apply_with(&g, &mut state, &reg, &Options::default().parallelism(3)).unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
     assert!(state.current(&"a".into()).is_some());
     assert!(state.current(&"b".into()).is_none());
     assert!(state.current(&"c".into()).is_some());
@@ -581,10 +584,12 @@ fn plan_takes_outputs_from_the_type_in_dry_mode() {
     let reg =
         Registry::new()
             .with("bucket", Mock::boxed(&cloud, Schema::new(ChangePolicy::Update)))
+            .unwrap()
             .with(
                 "thing",
                 Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
-            );
+            )
+            .unwrap();
     let bucket = |name: &str| NodeDef::new("b", "bucket", Expr::map([("name", Expr::lit(name))]));
     let reader = |field: &str| {
         return NodeDef::new(
@@ -628,11 +633,12 @@ fn plan_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {
 fn plan_changes_carry_typed_nested_paths_with_before_and_after() {
     let cloud = Cloud::new();
     let reg =
-        Registry
-        ::new().with(
-            "db",
-            Mock::boxed(&cloud, Schema::new(ChangePolicy::Update).sensitive_input("auth/password")),
-        );
+        Registry::new()
+            .with(
+                "db",
+                Mock::boxed(&cloud, Schema::new(ChangePolicy::Update).sensitive_input(["auth", "password"])),
+            )
+            .unwrap();
     let db = |spec: serde_json::Value, pw: &str| {
         return NodeDef::new(
             "db",
@@ -658,26 +664,25 @@ fn plan_changes_carry_typed_nested_paths_with_before_and_after() {
     let [Action::Update { changes, .. }] = report.actions.as_slice() else {
         panic!("{report}");
     };
-    let key = |k: &str| Seg::Key(k.into());
     assert_eq!(changes, &vec![Change {
-        path: vec![key("auth"), key("password")],
-        before: Some(json!("<redacted>")),
-        after: Some(json!("<redacted>")),
+        path: Path::from(["auth", "password"]),
+        before: Some(json!("<redacted>").into()),
+        after: Some(json!("<redacted>").into()),
         sensitive: true,
     }, Change {
-        path: vec![key("spec"), key("labels"), key("new")],
+        path: Path::from(["spec", "labels", "new"]),
         before: None,
-        after: Some(json!("z")),
+        after: Some(json!("z").into()),
         sensitive: false,
     }, Change {
-        path: vec![key("spec"), key("labels"), key("gone")],
-        before: Some(json!("y")),
+        path: Path::from(["spec", "labels", "gone"]),
+        before: Some(json!("y").into()),
         after: None,
         sensitive: false,
     }, Change {
-        path: vec![key("spec"), key("tags"), Seg::Index(1)],
-        before: Some(json!("b")),
-        after: Some(json!("c")),
+        path: Path::from(["spec", "tags"]).index(1),
+        before: Some(json!("b").into()),
+        after: Some(json!("c").into()),
         sensitive: false,
     }]);
 }
@@ -709,7 +714,7 @@ fn the_log_sees_each_completion_as_it_happens_with_in_progress_counts() {
         })
     };
     let err = apply_with(&g, &mut State::new(), &reg, &Options::default().parallelism(3).log(log)).unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[..3], [("start a".to_string(), 1), ("start b".to_string(), 2), ("start c".to_string(), 3)]);
     let mut middle: Vec<&str> = seen[3 .. 5].iter().map(|(s, _)| s.as_str()).collect();
@@ -717,4 +722,61 @@ fn the_log_sees_each_completion_as_it_happens_with_in_progress_counts() {
     assert_eq!(middle, ["done a", "fail c"]);
     assert_eq!(seen[3 .. 5].iter().map(|(_, n)| *n).collect::<Vec<_>>(), [2, 1]);
     assert_eq!(seen[5..], [("done b".to_string(), 0)]);
+}
+
+#[test]
+fn registering_a_type_twice_is_an_error() {
+    let cloud = Cloud::new();
+    let res = registry(&cloud).with("thing", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace)));
+    assert!(matches!(res, Err(ApplyError::DuplicateType(t)) if t == TypeId:: from("thing")));
+}
+
+#[test]
+fn plan_fails_on_a_reference_to_an_output_that_does_not_exist() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    run(&Graph::new().root_node(thing("net", 1)), &mut state, &reg).unwrap();
+    let g =
+        Graph::new()
+            .node(thing("net", 1))
+            .root_node(NodeDef::new("vm", "thing", Expr::map([("net", Expr::strong("net", "no_such_output"))])));
+    let res = plan(&g, &state, &reg);
+    assert!(matches!(&res, Err(ApplyError::OutputMissing {
+        node,
+        path
+    }) if * node == NodeId:: from("net") && * path == Path:: from("no_such_output")), "{res:?}");
+}
+
+#[test]
+fn state_missing_a_field_is_corrupt_not_empty() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    run(&Graph::new().root_node(thing("net", 1)), &mut state, &reg).unwrap();
+    assert_eq!(reload(&state), state);
+    let mut truncated = state.to_json();
+    truncated["nodes"]["net"].as_object_mut().unwrap().remove("current");
+    assert!(matches!(State::from_json(truncated), Err(ApplyError::Corrupt(_))));
+    let mut unversioned = state.to_json();
+    unversioned.as_object_mut().unwrap().remove("version");
+    assert!(matches!(State::from_json(unversioned), Err(ApplyError::Corrupt(_))));
+}
+
+#[test]
+fn merging_a_differently_defined_node_is_an_error() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut a = State::new();
+    run(&Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a")), &mut a, &reg).unwrap();
+    let moved = a.export_nodes(&["vm".into()]).unwrap();
+    let mut b = State::new();
+    run(&Graph::new().root_node(thing("net", 2)), &mut b, &reg).unwrap();
+    assert!(matches!(b.merge(moved), Err(ApplyError::Invalid(m)) if m.contains("define it differently")));
+}
+
+#[test]
+#[should_panic(expected = "inputs that are not a map")]
+fn setting_an_input_on_non_map_inputs_panics() {
+    let _ = NodeDef::new::<Json>("x", "thing", Expr::lit(1)).input::<i64>("size", Field::lit(1));
 }

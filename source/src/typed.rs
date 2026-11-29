@@ -10,15 +10,16 @@ use serde::{
     Serialize,
     Serializer,
 };
-use crate::error::OpError;
-use crate::input::{
-    ExprError,
-    from_json,
-    to_expr,
+use crate::error::{
+    ApplyError,
+    OpError,
 };
+use crate::graph::Graph;
 use crate::node::{
+    ChangePolicy,
     NodeDef,
     NodeId,
+    TypeId,
 };
 use crate::resource::{
     Created,
@@ -28,24 +29,44 @@ use crate::resource::{
     Registry,
     ResourceType,
     Schema,
+    Shape,
+};
+use crate::refs::{
+    RefBase,
+    Referable,
 };
 use crate::state::InstanceId;
-use crate::value::Json;
+use crate::value::{
+    Expr,
+    Field,
+    Json,
+    Path,
+    Pattern,
+    Value,
+};
 
 pub trait Resource: Send + Sync + Sized + 'static {
     const TYPE_ID: &'static str;
-    type Inputs: Serialize + DeserializeOwned + Clone;
-    type Outputs: Serialize + DeserializeOwned + Clone;
+    const DEFAULT_POLICY: ChangePolicy = ChangePolicy::Replace;
+    type Inputs: Serialize + DeserializeOwned + Clone + Shape;
+    type Outputs: Serialize + DeserializeOwned + Clone + Shape;
     type ProviderState: Serialize + DeserializeOwned + Clone;
     type DeleteParams: DeserializeOwned;
 
+    fn type_id() -> TypeId {
+        return TypeId::from(Self::TYPE_ID);
+    }
+
     fn schema(&self) -> Schema {
-        return Schema::default();
+        let mut schema = Schema::new(Self::DEFAULT_POLICY);
+        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
+        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
+        return schema;
     }
     fn create(&self, ctx: &OpContext, inputs: &Self::Inputs) -> Result<TypedCreated<Self>, OpError>;
 
-    fn create_dry(&self, _ctx: &OpContext, _inputs: &Self::Inputs) -> Result<Json, OpError> {
-        return Ok(crate::value::unknown());
+    fn create_dry(&self, _ctx: &OpContext, _inputs: &Self::Inputs) -> Result<Value, OpError> {
+        return Ok(Value::Unknown);
     }
 
     fn update_dry(
@@ -53,10 +74,10 @@ pub trait Resource: Send + Sync + Sized + 'static {
         _ctx: &OpContext,
         instance: &TypedInstance<Self>,
         inputs: &Self::Inputs,
-    ) -> Result<Json, OpError> {
+    ) -> Result<Value, OpError> {
         let prior = serde_json::to_value(&instance.outputs).map_err(|e| OpError::Failed(e.to_string()))?;
         let new = serde_json::to_value(inputs).map_err(|e| OpError::Failed(e.to_string()))?;
-        return Ok(crate::apply::mirror_outputs(&prior, &new));
+        return Ok(crate::apply::mirror_outputs(&Value::from(prior), &Value::from(new)));
     }
     fn update(
         &self,
@@ -87,8 +108,25 @@ pub trait Resource: Send + Sync + Sized + 'static {
         return Ok(instance.outputs.clone());
     }
 
-    fn node(id: impl Into<NodeId>, inputs: &Self::Inputs) -> Result<NodeDef, ExprError> {
-        return Ok(NodeDef::new(id, Self::TYPE_ID, to_expr(inputs)?));
+    fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
+        return NodeDef::new(id, Self::TYPE_ID, inputs);
+    }
+
+    fn build(
+        graph: &mut Graph,
+        id: impl Into<NodeId>,
+        inputs: impl Into<Field<Self::Inputs>>,
+    ) -> <Self::Outputs as Referable>::Ref
+    where
+        Self::Outputs: Referable {
+        let def = Self::node(id, inputs);
+        let refs = Self::Outputs::reference(RefBase {
+            node: def.id.clone(),
+            path: Path::root(),
+            weak: false,
+        });
+        graph.add_root(def);
+        return refs;
     }
 }
 
@@ -177,7 +215,19 @@ impl Serialize for Empty {
 
 impl<'de> Deserialize<'de> for Empty {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        return IgnoredAny::deserialize(d).map(|_| Empty);
+        let m = std::collections::BTreeMap::<String, IgnoredAny>::deserialize(d)?;
+        if let Some(k) = m.keys().next() {
+            return Err(serde::de::Error::custom(format!("expected no fields, got `{k}`")));
+        }
+        return Ok(Empty);
+    }
+}
+
+impl Shape for Empty { }
+
+impl From<Empty> for Field<Empty> {
+    fn from(_: Empty) -> Field<Empty> {
+        return Field::expr(Expr::default());
     }
 }
 
@@ -203,7 +253,7 @@ impl<R: Resource> Typed<R> {
     }
 
     fn decode<T: DeserializeOwned>(what: &str, v: &Json) -> Result<T, OpError> {
-        return from_json(v).map_err(|e| {
+        return T::deserialize(v).map_err(|e| {
             return OpError::Failed(format!("{}: {what} do not match the type: {e}", R::TYPE_ID));
         });
     }
@@ -225,8 +275,8 @@ impl<R: Resource> Typed<R> {
 
     fn created(c: TypedCreated<R>) -> Result<Created, OpError> {
         return Ok(Created {
-            outputs: Self::encode("outputs", &c.outputs)?,
-            provider_state: Self::encode("provider state", &c.provider_state)?,
+            outputs: Value::from(Self::encode("outputs", &c.outputs)?),
+            provider_state: Value::from(Self::encode("provider state", &c.provider_state)?),
         });
     }
 
@@ -255,7 +305,7 @@ impl<R: Resource> ResourceType for Typed<R> {
         if ctx.dry {
             return Ok(Created {
                 outputs: self.inner.create_dry(ctx, &inputs)?,
-                provider_state: Json::Null,
+                provider_state: Value::Null,
             });
         }
         return Self::created(self.inner.create(ctx, &inputs)?);
@@ -267,7 +317,7 @@ impl<R: Resource> ResourceType for Typed<R> {
         if ctx.dry {
             return Ok(Created {
                 outputs: self.inner.update_dry(ctx, &typed, &inputs)?,
-                provider_state: instance.provider_state.clone(),
+                provider_state: Value::from(instance.provider_state.clone()),
             });
         }
         return Self::created(self.inner.update(ctx, &typed, &inputs)?);
@@ -291,12 +341,170 @@ impl<R: Resource> ResourceType for Typed<R> {
 }
 
 impl Registry {
-    pub fn register_resource<R: Resource>(&mut self, resource: R) {
-        self.register(R::TYPE_ID, Typed::boxed(resource));
+    pub fn register_resource<R: Resource>(&mut self, resource: R) -> Result<(), ApplyError> {
+        return self.register(R::TYPE_ID, Typed::boxed(resource));
     }
 
-    pub fn with_resource<R: Resource>(mut self, resource: R) -> Registry {
-        self.register_resource(resource);
-        return self;
+    pub fn with_resource<R: Resource>(mut self, resource: R) -> Result<Registry, ApplyError> {
+        self.register_resource(resource)?;
+        return Ok(self);
     }
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adastra_key{
+    ($name: ident) => {
+        stringify!($name)
+    };
+    ($name: ident as $key: literal) => {
+        $key
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adastra_input_flag{
+    ($schema: ident, $path: ident, update) => {
+        $schema.inputs.push(($path.clone(), $crate:: InputAttrs {
+            policy: Some($crate:: ChangePolicy:: Update),
+            sensitive: false,
+        }));
+    };
+    ($schema: ident, $path: ident, replace) => {
+        $schema.inputs.push(($path.clone(), $crate:: InputAttrs {
+            policy: Some($crate:: ChangePolicy:: Replace),
+            sensitive: false,
+        }));
+    };
+    ($schema: ident, $path: ident, inert) => {
+        $schema.inputs.push(($path.clone(), $crate:: InputAttrs {
+            policy: Some($crate:: ChangePolicy:: Inert),
+            sensitive: false,
+        }));
+    };
+    ($schema: ident, $path: ident, sensitive) => {
+        $schema.inputs.push(($path.clone(), $crate:: InputAttrs {
+            policy: None,
+            sensitive: true,
+        }));
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adastra_output_flag{
+    ($schema: ident, $path: ident, expiring) => {
+        $schema.outputs.push(($path.clone(), $crate:: OutputAttrs {
+            expiring: true,
+            sensitive: false,
+        }));
+    };
+    ($schema: ident, $path: ident, sensitive) => {
+        $schema.outputs.push(($path.clone(), $crate:: OutputAttrs {
+            expiring: false,
+            sensitive: true,
+        }));
+    };
+}
+
+#[macro_export]
+macro_rules! inputs{
+    ($(#[$attr: meta]) * $vis: vis struct $name: ident => $(#[$cattr: meta]) * $fields: ident {
+        $(
+            $(
+                #[$fattr: meta]
+            ) * $fvis: vis $field: ident $(as $key: literal) ? : $ty: ty $([$($flag: ident), * $(,) ?]) ?
+        ),
+        * $(,) ?
+    }) => {
+        #[derive(::serde::Serialize, ::serde::Deserialize)] $(#[$attr]) * $vis struct $name {
+            $($(#[$fattr]) * $(#[serde(rename = $key)]) ? $fvis $field: $ty,) *
+        }
+        #[derive(Clone, Debug, PartialEq)] $(#[$cattr]) * $vis struct $fields {
+            $($fvis $field: $crate:: Field <$ty >,) *
+        }
+        impl From <$fields > for $crate:: Field <$name > {
+            fn from(f: $fields) -> $crate:: Field <$name > {
+                $crate:: Field:: record() $(.field($crate:: __adastra_key !($field $(as $key) ?), f.$field)) *.finish()
+            }
+        }
+        impl From <$name > for $crate:: Field <$name > {
+            fn from(v: $name) -> $crate:: Field <$name > {
+                $crate:: Field:: lit(v)
+            }
+        }
+        impl $crate:: Shape for $name {
+            fn input_schema(prefix: &$crate:: Pattern, schema: & mut $crate:: Schema) {
+                $(
+                    let key: & str = $crate:: __adastra_key !($field $(as $key) ?);
+                    let path = prefix.join($crate:: PatSeg:: Key(key.to_string()));
+                    $(
+                        $($crate:: __adastra_input_flag !(schema, path, $flag);) *
+                    ) ? <$ty as $crate:: Shape >:: input_schema(&path, schema);
+                ) *
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! outputs{
+    ($(#[$attr: meta]) * $vis: vis struct $name: ident => $(#[$cattr: meta]) * $refs: ident {
+        $(
+            $(
+                #[$fattr: meta]
+            ) * $fvis: vis $field: ident $(as $key: literal) ? : $ty: ty $([$($flag: ident), * $(,) ?]) ?
+        ),
+        * $(,) ?
+    }) => {
+        #[derive(::serde::Serialize, ::serde::Deserialize)] $(#[$attr]) * $vis struct $name {
+            $($(#[$fattr]) * $(#[serde(rename = $key)]) ? $fvis $field: $ty,) *
+        }
+        impl From <$name > for $crate:: Field <$name > {
+            fn from(v: $name) -> $crate:: Field <$name > {
+                $crate:: Field:: lit(v)
+            }
+        }
+        impl $crate:: Shape for $name {
+            fn output_schema(prefix: &$crate:: Pattern, schema: & mut $crate:: Schema) {
+                $(
+                    let key: & str = $crate:: __adastra_key !($field $(as $key) ?);
+                    let path = prefix.join($crate:: PatSeg:: Key(key.to_string()));
+                    $(
+                        $($crate:: __adastra_output_flag !(schema, path, $flag);) *
+                    ) ? <$ty as $crate:: Shape >:: output_schema(&path, schema);
+                ) *
+            }
+        }
+        #[derive(Clone, Debug, PartialEq, Eq)] $(#[$cattr]) * $vis struct $refs {
+            base: $crate:: RefBase,
+        }
+        impl $crate:: Refs for $refs {
+            type Value = $name;
+            fn base(&self) -> &$crate:: RefBase {
+                return &self.base;
+            }
+            fn from_base(base: $crate:: RefBase) -> Self {
+                return $refs {
+                    base: base,
+                };
+            }
+        }
+        impl $crate:: Referable for $name {
+            type Ref = $refs;
+            type OptionRef = $refs;
+            fn reference(base: $crate:: RefBase) -> $refs {
+                return <$refs as $crate:: Refs >:: from_base(base);
+            }
+            fn option_reference(base: $crate:: RefBase) -> $refs {
+                return <$refs as $crate:: Refs >:: from_base(base);
+            }
+        }
+        impl $refs {
+            $($fvis fn $field(&self) -> <$ty as $crate:: Referable >:: Ref {
+                return self.base.field::<$ty >($crate:: __adastra_key !($field $(as $key) ?));
+            }) *
+        }
+    };
 }

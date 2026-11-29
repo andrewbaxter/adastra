@@ -15,7 +15,7 @@ thiserror = "2"
 sha2 = "0.10"
 
 [workspace]
-members = ["exterra", "exterra/testgen"]
+members = ["exterra", "exterra/testgen", "examples/cloud-run-hello"]
 
 # rust-ai-lint is the linter; clippy's style rules contradict it.
 [workspace.lints.clippy]

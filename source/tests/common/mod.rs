@@ -102,18 +102,18 @@ impl ResourceType for Mock {
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-create {} {}", ctx.node, inputs));
-            let mut outputs = inputs.clone();
-            if !outputs.is_object() {
-                outputs = json!({ });
+            let mut outputs = Value::from(inputs.clone());
+            if outputs.as_object().is_none() {
+                outputs = Value::object();
             }
             outputs.as_object_mut().unwrap().remove("token");
-            outputs["id"] = unknown();
+            outputs["id"] = Value::Unknown;
             if self.schema.has_expiring_outputs() {
-                outputs["token"] = unknown();
+                outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
                 outputs: outputs,
-                provider_state: Json::Null,
+                provider_state: Value::Null,
             });
         }
         self.cloud.check_fail("create", &ctx.node)?;
@@ -130,10 +130,10 @@ impl ResourceType for Mock {
             outputs["token"] = json!(format!("tok-{n}-0"));
         }
         return Ok(Created {
-            outputs: outputs,
+            outputs: outputs.into(),
             provider_state: json!({
                 "serial": n
-            }),
+            }).into(),
         });
     }
 
@@ -143,15 +143,15 @@ impl ResourceType for Mock {
             if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.0) {
                 return Err(OpError::RequiresReplace("provider says so".into()));
             }
-            let mut outputs = inputs.clone();
+            let mut outputs = Value::from(inputs.clone());
             outputs.as_object_mut().map(|m| m.remove("token"));
-            outputs["id"] = instance.outputs["id"].clone();
+            outputs["id"] = instance.outputs["id"].clone().into();
             if self.schema.has_expiring_outputs() {
-                outputs["token"] = unknown();
+                outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
                 outputs: outputs,
-                provider_state: instance.provider_state.clone(),
+                provider_state: instance.provider_state.clone().into(),
             });
         }
         self.cloud.check_fail("update", &ctx.node)?;
@@ -169,8 +169,8 @@ impl ResourceType for Mock {
         outputs.as_object_mut().map(|m| m.remove("token"));
         outputs["id"] = instance.outputs["id"].clone();
         return Ok(Created {
-            outputs: outputs,
-            provider_state: instance.provider_state.clone(),
+            outputs: outputs.into(),
+            provider_state: instance.provider_state.clone().into(),
         });
     }
 
@@ -242,13 +242,15 @@ impl ResourceType for Mock {
 pub fn registry(cloud: &Arc<Cloud>) -> Registry {
     return Registry::new()
         .with("thing", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)))
+        .unwrap()
         .with(
             "cred",
             Mock::boxed(
                 cloud,
                 Schema::new(ChangePolicy::Replace).expiring_output("token").sensitive_output("token"),
             ),
-        );
+        )
+        .unwrap();
 }
 
 pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {

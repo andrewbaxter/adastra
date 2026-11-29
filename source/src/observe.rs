@@ -3,9 +3,10 @@ use std::sync::{
     Arc,
     Mutex,
 };
+use crate::error::Op;
 use crate::node::NodeId;
 use crate::state::InstanceId;
-use crate::value::Json;
+use crate::value::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -17,13 +18,13 @@ pub enum Event {
     Started {
         node: NodeId,
         descriptor: String,
-        action: &'static str,
+        action: Op,
         instance: Option<InstanceId>,
     },
     Failed {
         node: NodeId,
         descriptor: String,
-        action: &'static str,
+        action: Op,
         instance: Option<InstanceId>,
         error: String,
     },
@@ -45,13 +46,13 @@ pub enum Event {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
-        inputs: Json,
+        inputs: Value,
     },
     Updated {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
-        inputs: Json,
+        inputs: Value,
     },
     Deleted {
         node: NodeId,

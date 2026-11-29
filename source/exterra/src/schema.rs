@@ -1,25 +1,80 @@
+use std::fmt;
 use adastra::{
     ChangePolicy,
+    PatSeg,
+    Pattern,
     Schema,
 };
+pub use schemask_core::v1::Maskoid;
 use serde::{
     Deserialize,
     Serialize,
 };
-use serde_json::{
-    Map,
-    Value,
-};
+use serde_json::Value;
+use sha2::Digest;
 
 pub const PROVIDER_KEY: &str = "provider";
 pub const DATA_PREFIX: &str = "data.";
+pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaError(pub String);
+
+impl fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f.write_str(&self.0);
+    }
+}
+
+impl std::error::Error for SchemaError { }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSource {
+    pub registry: String,
+    pub namespace: String,
+    pub name: String,
+    pub version: String,
+}
+
+impl ProviderSource {
+    pub fn new(source: &str, version: &str) -> Result<ProviderSource, SchemaError> {
+        let parts: Vec<&str> = source.split('/').collect();
+        let (registry, namespace, name) = match parts.as_slice() {
+            [ns, name] => (DEFAULT_REGISTRY, *ns, *name),
+            [registry, ns, name] => (*registry, *ns, *name),
+            _ => {
+                return Err(
+                    SchemaError(
+                        format!("provider source {source:?} is not `namespace/name` or `registry/namespace/name`"),
+                    ),
+                );
+            },
+        };
+        if [registry, namespace, name, version].iter().any(|p| p.is_empty()) {
+            return Err(SchemaError(format!("provider source {source:?} version {version:?} has an empty part")));
+        }
+        return Ok(ProviderSource {
+            registry: registry.to_string(),
+            namespace: namespace.to_string(),
+            name: name.to_string(),
+            version: version.to_string(),
+        });
+    }
+}
+
+impl fmt::Display for ProviderSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return write!(f, "{}/{}/{} {}", self.registry, self.namespace, self.name, self.version);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceDescription {
     pub resource_type: String,
-    pub provider: Value,
-    pub params: Value,
-    pub state: Value,
+    pub provider: Maskoid,
+    pub params: Maskoid,
+    pub state: Maskoid,
 }
 
 impl ResourceDescription {
@@ -27,36 +82,104 @@ impl ResourceDescription {
         return self.resource_type.starts_with(DATA_PREFIX);
     }
 
-    pub fn schema(&self) -> Schema {
+    pub fn hash(&self) -> String {
+        let v = serde_json::to_value(self).expect("a description serializes to JSON");
+        let mut text = String::new();
+        canonical(&v, &mut text);
+        return format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+    }
+
+    pub fn schema(&self) -> Result<Schema, SchemaError> {
         let mut schema = Schema::new(if self.is_data_source() {
             ChangePolicy::Replace
         } else {
             ChangePolicy::Update
         });
-        let mut prefix = vec![PROVIDER_KEY.to_string()];
-        for p in sensitive_paths(&self.provider, &mut prefix) {
-            schema = schema.sensitive_input(&p.join("/"));
+        let mut out = Vec::new();
+        walk_sensitive(&self.provider, &mut Pattern::from(PROVIDER_KEY), &mut out)?;
+        walk_sensitive(&self.params, &mut Pattern::root(), &mut out)?;
+        for p in out {
+            schema = schema.sensitive_input(p);
         }
-        for p in sensitive_paths(&self.params, &mut Vec::new()) {
-            schema = schema.sensitive_input(&p.join("/"));
-        }
-        for p in sensitive_paths(&self.state, &mut Vec::new()) {
-            schema = schema.sensitive_output(&p.join("/"));
+        let mut out = Vec::new();
+        walk_sensitive(&self.state, &mut Pattern::root(), &mut out)?;
+        for p in out {
+            schema = schema.sensitive_output(p);
         }
         if self.is_data_source() {
-            for f in fields(&self.state) {
+            for f in fields(&self.state, &self.resource_type)? {
                 schema = schema.expiring_output(f.name);
             }
         }
-        return schema;
+        return Ok(schema);
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+fn canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String((*k).clone()).to_string());
+                out.push(':');
+                canonical(&m[*k], out);
+            }
+            out.push('}');
+        },
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical(x, out);
+            }
+            out.push(']');
+        },
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    pub sensitive: bool,
+    pub write_only: bool,
+    pub computed: bool,
+    pub deprecated: bool,
+}
+
+pub fn flags(maskoid: &Maskoid) -> Result<Flags, SchemaError> {
+    let Some(meta) = metadata(maskoid) else {
+        return Ok(Flags::default());
+    };
+    let Some(m) = meta.as_object() else {
+        return Err(SchemaError(format!("metadata must be an object, got {meta}")));
+    };
+    let flag = |k: &str| -> Result<bool, SchemaError> {
+        return match m.get(k) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(other) => Err(SchemaError(format!("metadata flag {k} must be a boolean, got {other}"))),
+        };
+    };
+    return Ok(Flags {
+        sensitive: flag("sensitive")?,
+        write_only: flag("write_only")?,
+        computed: flag("computed")?,
+        deprecated: flag("deprecated")?,
+    });
+}
+
+#[derive(Clone, Debug)]
 pub struct Field<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
-    pub maskoid: &'a Value,
+    pub maskoid: &'a Maskoid,
     pub optional: bool,
     pub sensitive: bool,
     pub write_only: bool,
@@ -64,123 +187,142 @@ pub struct Field<'a> {
     pub deprecated: bool,
 }
 
-pub fn fields(maskoid: &Value) -> Vec<Field<'_>> {
-    let Some(rec) = unwrap_option(maskoid).get("record") else {
-        return Vec::new()
+pub fn fields<'a>(maskoid: &'a Maskoid, what: &str) -> Result<Vec<Field<'a>>, SchemaError> {
+    let Maskoid::Record(rec) = unwrap_option(maskoid) else {
+        return Err(SchemaError(format!("{what} is {}, not a record", kind(unwrap_option(maskoid)))));
     };
-    let Some(fs) = rec.get("fields").and_then(Value::as_object) else {
-        return Vec::new()
-    };
-    return fs.iter().map(|(name, f)| {
-        let m = f.get("maskoid").unwrap_or(&Value::Null);
-        let meta = metadata(m);
-        let flag = |k: &str| meta.and_then(|md| md.get(k)).and_then(Value::as_bool).unwrap_or(false);
-        return Field {
+    return rec.fields.iter().map(|(name, f)| {
+        let fl = flags(&f.maskoid).map_err(|e| SchemaError(format!("{what}.{name}: {e}")))?;
+        return Ok(Field {
             name: name,
-            description: f.get("description").and_then(Value::as_str),
-            maskoid: m,
-            optional: m.get("option").is_some(),
-            sensitive: flag("sensitive"),
-            write_only: flag("write_only"),
-            computed: flag("computed"),
-            deprecated: flag("deprecated"),
-        };
+            description: f.description.as_deref(),
+            maskoid: &f.maskoid,
+            optional: matches!(f.maskoid, Maskoid::Option(_)),
+            sensitive: fl.sensitive,
+            write_only: fl.write_only,
+            computed: fl.computed,
+            deprecated: fl.deprecated,
+        });
     }).collect();
 }
 
-pub fn description(maskoid: &Value) -> Option<&str> {
-    return unwrap_option(maskoid).get("record")?.get("description")?.as_str();
-}
-
-pub fn metadata(maskoid: &Value) -> Option<&Map<String, Value>> {
-    let (_, body) = maskoid.as_object()?.iter().next()?;
-    return body.get("metadata")?.as_object();
-}
-
-pub fn unwrap_option(maskoid: &Value) -> &Value {
-    return match maskoid.get("option").and_then(|o| o.get("element")) {
-        Some(inner) => unwrap_option(inner),
-        None => maskoid,
+pub fn description(maskoid: &Maskoid) -> Option<&str> {
+    return match unwrap_option(maskoid) {
+        Maskoid::Record(r) => r.description.as_deref(),
+        _ => None,
     };
 }
 
-pub fn shape(maskoid: &Value) -> String {
-    let Some((kind, body)) = maskoid.as_object().and_then(|m| m.iter().next()) else {
-        return "any".to_string();
+pub fn metadata(maskoid: &Maskoid) -> Option<&Value> {
+    return match maskoid {
+        Maskoid::Any(p) |
+        Maskoid::Bool(p) |
+        Maskoid::Float(p) |
+        Maskoid::Int(p) |
+        Maskoid::Null(p) |
+        Maskoid::String(p) => p
+            .metadata
+            .as_ref(),
+        Maskoid::ConstString(c) => c.metadata.as_ref(),
+        Maskoid::List(e) | Maskoid::Option(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => e.metadata.as_ref(),
+        Maskoid::Record(r) => r.metadata.as_ref(),
+        Maskoid::Ref(r) => r.metadata.as_ref(),
+        Maskoid::TaggedUnion(t) => t.metadata.as_ref(),
+        Maskoid::Tuple(t) => t.metadata.as_ref(),
     };
-    let elem = || body.get("element").map(shape).unwrap_or_else(|| "any".to_string());
-    return match kind.as_str() {
-        "option" => format!("optional {}", elem()),
-        "list" => format!("list of {}", elem()),
-        "set" => format!("set of {}", elem()),
-        "string_map" => format!("map of string to {}", elem()),
-        "record" => {
-            let names: Vec<&str> =
-                body
-                    .get("fields")
-                    .and_then(Value::as_object)
-                    .map(|f| f.keys().map(String::as_str).collect())
-                    .unwrap_or_default();
-            format!("object {{{}}}", names.join(", "))
+}
+
+pub fn unwrap_option(maskoid: &Maskoid) -> &Maskoid {
+    return match maskoid {
+        Maskoid::Option(e) => unwrap_option(&e.element),
+        other => other,
+    };
+}
+
+pub fn kind(maskoid: &Maskoid) -> &'static str {
+    return match maskoid {
+        Maskoid::Any(_) => "any",
+        Maskoid::Bool(_) => "bool",
+        Maskoid::ConstString(_) => "const_string",
+        Maskoid::Float(_) => "float",
+        Maskoid::Int(_) => "int",
+        Maskoid::List(_) => "list",
+        Maskoid::Null(_) => "null",
+        Maskoid::Option(_) => "option",
+        Maskoid::Record(_) => "record",
+        Maskoid::Ref(_) => "ref",
+        Maskoid::Set(_) => "set",
+        Maskoid::String(_) => "string",
+        Maskoid::StringMap(_) => "string_map",
+        Maskoid::TaggedUnion(_) => "tagged_union",
+        Maskoid::Tuple(_) => "tuple",
+    };
+}
+
+pub fn shape(maskoid: &Maskoid) -> String {
+    return match maskoid {
+        Maskoid::Any(_) => "any JSON".to_string(),
+        Maskoid::Null(_) => "null".to_string(),
+        Maskoid::Bool(_) => "bool".to_string(),
+        Maskoid::Int(_) => "int".to_string(),
+        Maskoid::Float(_) => "float".to_string(),
+        Maskoid::String(_) => "string".to_string(),
+        Maskoid::ConstString(c) => format!("{:?}", c.value),
+        Maskoid::Option(e) => format!("optional {}", shape(&e.element)),
+        Maskoid::List(e) => format!("list of {}", shape(&e.element)),
+        Maskoid::Set(e) => format!("set of {}", shape(&e.element)),
+        Maskoid::StringMap(e) => format!("map of string to {}", shape(&e.element)),
+        Maskoid::Record(r) => {
+            format!("object {{{}}}", r.fields.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
         },
-        "tuple" => "tuple".to_string(),
-        "const_string" => format!("\"{}\"", body.get("value").and_then(Value::as_str).unwrap_or("")),
-        other => other.to_string(),
+        Maskoid::Tuple(t) => {
+            format!("tuple ({})", t.elements.iter().map(|e| shape(&e.maskoid)).collect::<Vec<_>>().join(", "))
+        },
+        Maskoid::Ref(r) => format!("reference to {}", r.name),
+        Maskoid::TaggedUnion(t) => {
+            format!("one of {}", t.variants.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
+        },
     };
 }
 
-fn sensitive_paths(maskoid: &Value, prefix: &mut Vec<String>) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    walk_sensitive(maskoid, prefix, &mut out);
-    return out;
-}
-
-fn walk_sensitive(maskoid: &Value, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
-    let is_sensitive = metadata(maskoid).is_some_and(|m| {
-        return ["sensitive", "write_only"].iter().any(|k| m.get(*k).and_then(Value::as_bool) == Some(true));
-    });
-    if is_sensitive && !prefix.is_empty() {
+fn walk_sensitive(maskoid: &Maskoid, prefix: &mut Pattern, out: &mut Vec<Pattern>) -> Result<(), SchemaError> {
+    let fl = flags(maskoid).map_err(|e| SchemaError(format!("{prefix}: {e}")))?;
+    if (fl.sensitive || fl.write_only) && prefix.len() > 0 {
         out.push(prefix.clone());
-        return;
+        return Ok(());
     }
-    let Some((kind, body)) = maskoid.as_object().and_then(|m| m.iter().next()) else {
-        return
-    };
-    match kind.as_str() {
-        "option" => {
-            if let Some(e) = body.get("element") {
-                walk_sensitive(e, prefix, out);
+    match maskoid {
+        Maskoid::Any(_) |
+        Maskoid::Null(_) |
+        Maskoid::Bool(_) |
+        Maskoid::Int(_) |
+        Maskoid::Float(_) |
+        Maskoid::String(_) |
+        Maskoid::ConstString(_) => {
+        },
+        Maskoid::Option(e) => walk_sensitive(&e.element, prefix, out)?,
+        Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+            prefix.0.push(PatSeg::Any);
+            walk_sensitive(&e.element, prefix, out)?;
+            prefix.0.pop();
+        },
+        Maskoid::Record(r) => {
+            for (name, f) in &r.fields {
+                prefix.0.push(PatSeg::Key(name.clone()));
+                walk_sensitive(&f.maskoid, prefix, out)?;
+                prefix.0.pop();
             }
         },
-        "list" | "set" | "string_map" => {
-            if let Some(e) = body.get("element") {
-                prefix.push("*".to_string());
-                walk_sensitive(e, prefix, out);
-                prefix.pop();
+        Maskoid::Tuple(t) => {
+            for (i, f) in t.elements.iter().enumerate() {
+                prefix.0.push(PatSeg::Index(i));
+                walk_sensitive(&f.maskoid, prefix, out)?;
+                prefix.0.pop();
             }
         },
-        "record" => {
-            if let Some(fs) = body.get("fields").and_then(Value::as_object) {
-                for (name, f) in fs {
-                    if let Some(m) = f.get("maskoid") {
-                        prefix.push(name.clone());
-                        walk_sensitive(m, prefix, out);
-                        prefix.pop();
-                    }
-                }
-            }
+        Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => {
+            return Err(SchemaError(format!("{prefix}: {} shapes are not supported", kind(maskoid))));
         },
-        "tuple" => {
-            if let Some(els) = body.get("elements").and_then(Value::as_array) {
-                for (i, f) in els.iter().enumerate() {
-                    if let Some(m) = f.get("maskoid") {
-                        prefix.push(i.to_string());
-                        walk_sensitive(m, prefix, out);
-                        prefix.pop();
-                    }
-                }
-            }
-        },
-        _ => { },
     }
+    return Ok(());
 }

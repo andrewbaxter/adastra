@@ -13,6 +13,7 @@ use crate::node::{
 use crate::value::{
     Expr,
     Json,
+    Value,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -28,6 +29,7 @@ impl fmt::Display for InstanceId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldRef {
     pub node: NodeId,
+    #[serde(deserialize_with = "crate::value::present")]
     pub instance: Option<InstanceId>,
     pub strong: bool,
 }
@@ -36,22 +38,20 @@ pub struct HeldRef {
 pub struct Instance {
     pub id: InstanceId,
     pub def: NodeDef,
-    pub inputs: Json,
-    pub outputs: Json,
-    pub provider_state: Json,
+    pub inputs: Value,
+    pub outputs: Value,
+    pub provider_state: Value,
     pub refs: Vec<HeldRef>,
-    #[serde(default)]
     pub generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeState {
     pub def: NodeDef,
-    #[serde(default)]
-    pub last_inputs: Option<Json>,
-    #[serde(default)]
+    #[serde(deserialize_with = "crate::value::present")]
+    pub last_inputs: Option<Value>,
+    #[serde(deserialize_with = "crate::value::present")]
     pub current: Option<Instance>,
-    #[serde(default)]
     pub previous: Vec<Instance>,
 }
 
@@ -102,19 +102,16 @@ pub struct Redaction {
     pub salt: String,
 }
 
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    #[serde(default)]
     pub version: u32,
-    #[serde(default)]
     pub next_instance: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::value::present")]
     pub salt: Option<String>,
-    #[serde(default)]
     pub nodes: BTreeMap<NodeId, NodeState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::value::present")]
     pub redaction: Option<Redaction>,
 }
 
@@ -246,7 +243,9 @@ impl State {
                 if ns.has_instances() {
                     return Err(ApplyError::Invalid(format!("cannot merge {id}: both states have instances")));
                 }
-                let _ = existing;
+                if existing.def != ns.def {
+                    return Err(ApplyError::Invalid(format!("cannot merge {id}: the states define it differently")));
+                }
                 continue;
             }
             for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {

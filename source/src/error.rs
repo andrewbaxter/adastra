@@ -1,4 +1,10 @@
+use std::fmt;
 use thiserror::Error;
+use crate::node::{
+    NodeId,
+    TypeId,
+};
+use crate::value::Path;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum OpError {
@@ -28,6 +34,29 @@ impl From<&str> for OpError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Op {
+    Create,
+    Update,
+    Delete,
+    Refresh,
+    Fetch,
+    Import,
+}
+
+impl fmt::Display for Op {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f.write_str(match self {
+            Op::Create => "create",
+            Op::Update => "update",
+            Op::Delete => "delete",
+            Op::Refresh => "refresh",
+            Op::Fetch => "fetch",
+            Op::Import => "import",
+        });
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ApplyError {
     #[error("invalid graph: {0}")]
@@ -37,30 +66,32 @@ pub enum ApplyError {
     #[error("state is sanitized; it can be planned against but not applied or refreshed")]
     Sanitized,
     #[error("unknown resource type {0}")]
-    UnknownType(String),
-    #[error("reference cycle: {}", .0.join(" -> "))]
-    ReferenceCycle(Vec<String>),
+    UnknownType(TypeId),
+    #[error("resource type {0} is registered twice")]
+    DuplicateType(TypeId),
+    #[error("reference cycle: {}", .0.iter().map(ToString::to_string).collect::< Vec < _ >>().join(" -> "))]
+    ReferenceCycle(Vec<NodeId>),
     #[error("{action} of {node} ({descriptor}) failed: {source}")]
     Op {
-        node: String,
+        node: NodeId,
         descriptor: String,
-        action: &'static str,
+        action: Op,
         #[source]
         source: OpError,
     },
     #[error("output {path} missing on {node}")]
     OutputMissing {
-        node: String,
-        path: String,
+        node: NodeId,
+        path: Path,
     },
     #[error("apply cannot make progress; events wait on each other: {}", .0.join(", "))]
     Cycle(Vec<String>),
     #[error("apply stalled with no cycle found; pending: {}", .0.join(", "))]
     Stalled(Vec<String>),
     #[error("node {0} was created {1} times in one apply; giving up")]
-    Looping(String, u32),
+    Looping(NodeId, u32),
     #[error("{0} is protected; its instance would be deleted")]
-    Protected(String),
+    Protected(NodeId),
     #[error("cancelled")]
     Cancelled,
     #[error("state version {0} is newer than this library supports ({1})")]

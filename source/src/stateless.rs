@@ -1,12 +1,13 @@
 use std::marker::PhantomData;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use crate::error::OpError;
-use crate::input::to_expr;
+use crate::error::{
+    ApplyError,
+    OpError,
+};
 use crate::node::{
     ChangePolicy,
-    NodeDef,
-    NodeId,
+    TypeId,
 };
 use crate::resource::{
     Created,
@@ -16,7 +17,10 @@ use crate::resource::{
     ResourceType,
     Schema,
 };
-use crate::value::Json;
+use crate::value::{
+    Json,
+    Value,
+};
 
 pub struct Stateless<F> {
     f: F,
@@ -67,8 +71,8 @@ impl<F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static> ResourceType
 
     fn create(&self, _ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         return Ok(Created {
-            outputs: (self.f)(inputs)?,
-            provider_state: Json::Null,
+            outputs: Value::from((self.f)(inputs)?),
+            provider_state: Value::Null,
         });
     }
 
@@ -84,13 +88,7 @@ impl<F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static> ResourceType
 impl Registry {
     pub fn with_stateless<
         F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static,
-    >(self, type_id: &str, f: F) -> Registry {
+    >(self, type_id: impl Into<TypeId>, f: F) -> Result<Registry, ApplyError> {
         return self.with(type_id, Stateless::boxed(f));
     }
-}
-
-pub fn stateless_node<
-    I: Serialize,
->(id: impl Into<NodeId>, type_id: &str, inputs: &I) -> Result<NodeDef, crate::input::ExprError> {
-    return Ok(NodeDef::new(id, type_id, to_expr(inputs)?));
 }

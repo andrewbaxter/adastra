@@ -17,11 +17,8 @@ use crate::resource::Registry;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Graph {
-    #[serde(default)]
     pub root: Vec<NodeId>,
-    #[serde(default)]
     pub nodes: Vec<NodeDef>,
-    #[serde(default)]
     pub edges: Vec<Edge>,
 }
 
@@ -36,9 +33,17 @@ impl Graph {
     }
 
     pub fn root_node(mut self, def: NodeDef) -> Graph {
+        self.add_root(def);
+        return self;
+    }
+
+    pub fn add(&mut self, def: NodeDef) {
+        self.nodes.push(def);
+    }
+
+    pub fn add_root(&mut self, def: NodeDef) {
         self.root.push(def.id.clone());
         self.nodes.push(def);
-        return self;
     }
 
     pub fn edge(mut self, after: crate::node::EventRef, before: crate::node::EventRef) -> Graph {
@@ -75,11 +80,15 @@ impl Graph {
             if !registry.contains(&def.type_id) {
                 return Err(ApplyError::UnknownType(def.type_id.clone()));
             }
-            for (path, o) in &def.overrides {
+            for o in &def.overrides {
                 if o.policy == Some(ChangePolicy::Update) {
                     return Err(
                         ApplyError::Invalid(
-                            format!("{}: override of {path} to update is not allowed; only replace or inert", def.id),
+                            format!(
+                                "{}: override of {} to update is not allowed; only replace or inert",
+                                def.id,
+                                o.path
+                            ),
                         ),
                     );
                 }
@@ -125,8 +134,8 @@ impl Graph {
                 Some(Mark::Done) => return Ok(()),
                 Some(Mark::Open) => {
                     let start = stack.iter().position(|x| x == id).unwrap_or(0);
-                    let mut cycle: Vec<String> = stack[start..].iter().map(|n| n.to_string()).collect();
-                    cycle.push(id.to_string());
+                    let mut cycle: Vec<NodeId> = stack[start..].to_vec();
+                    cycle.push(id.clone());
                     return Err(ApplyError::ReferenceCycle(cycle));
                 },
                 None => { },

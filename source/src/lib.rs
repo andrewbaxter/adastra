@@ -2,9 +2,9 @@ pub mod apply;
 pub mod error;
 pub mod fixup;
 pub mod graph;
-pub mod input;
 pub mod node;
 pub mod observe;
+pub mod refs;
 pub mod resource;
 pub mod sanitize;
 pub mod state;
@@ -21,7 +21,6 @@ pub use apply::{
     RefreshReport,
     Report,
     Scope,
-    Seg,
     apply,
     apply_with,
     plan,
@@ -31,6 +30,7 @@ pub use apply::{
 };
 pub use error::{
     ApplyError,
+    Op,
     OpError,
 };
 pub use fixup::{
@@ -41,11 +41,6 @@ pub use graph::{
     Graph,
     ValidGraph,
 };
-pub use input::{
-    ExprError,
-    Input,
-    to_expr,
-};
 pub use node::{
     ChangePolicy,
     Edge,
@@ -53,11 +48,19 @@ pub use node::{
     FieldOverride,
     NodeDef,
     NodeId,
+    TypeId,
 };
 pub use observe::{
     Collect,
     Event,
     Log,
+};
+pub use refs::{
+    ListRef,
+    MapRef,
+    RefBase,
+    Referable,
+    Refs,
 };
 pub use resource::{
     Created,
@@ -69,6 +72,7 @@ pub use resource::{
     Registry,
     ResourceType,
     Schema,
+    Shape,
 };
 pub use sanitize::sanitize;
 pub use state::{
@@ -91,12 +95,15 @@ pub use typed::{
 };
 pub use value::{
     Expr,
-    GENERATION_PATH,
+    Field,
+    Hash,
     Json,
+    PatSeg,
     Path,
+    Pattern,
+    Record,
     Reference,
-    is_unknown,
-    path,
-    path_str,
-    unknown,
+    Seg,
+    Target,
+    Value,
 };

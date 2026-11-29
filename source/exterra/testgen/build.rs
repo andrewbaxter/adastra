@@ -9,6 +9,7 @@ fn main() {
         let text = std::fs::read_to_string(&path).unwrap();
         descs.push(serde_json::from_str::<adastra_exterra::ResourceDescription>(&text).unwrap());
     }
-    let code = adastra_exterra::codegen::generate_all(&descs, "test");
+    let source = adastra_exterra::ProviderSource::new("test/fake", "0.0.0").unwrap();
+    let code = adastra_exterra::codegen::generate_all(&descs, "test", &source, &serde_json::json!({ })).unwrap();
     std::fs::write(out.join("generated.rs"), code).unwrap();
 }

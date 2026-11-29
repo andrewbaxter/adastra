@@ -33,13 +33,13 @@ fn null_resource_lifecycle_through_exterra() {
     let descs = host.describe_all(&bin, &json!({ })).unwrap();
     assert_eq!(descs.len(), 2);
     assert!(descs[1].is_data_source());
-    let ds_code = adastra_exterra::codegen::generate(&descs[1], "null:data.null_data_source", None);
+    let ds_code = adastra_exterra::codegen::generate(&descs[1], "null:data.null_data_source", None).unwrap();
     assert!(ds_code.contains("pub struct DataNullDataSource"));
-    let code = adastra_exterra::codegen::generate(&descs[0], "null:null_resource", None);
+    let code = adastra_exterra::codegen::generate(&descs[0], "null:null_resource", None).unwrap();
     assert!(code.contains("pub fn triggers(self"));
     let mut reg = Registry::new();
-    let ids = host.register_all(&mut reg, "null", &bin, descs);
-    assert_eq!(ids, vec!["null:null_resource", "null:data.null_data_source"]);
+    let ids = host.register_all(&mut reg, "null", &bin, descs).unwrap();
+    assert_eq!(ids, vec![TypeId::from("null:null_resource"), TypeId::from("null:data.null_data_source")]);
     let mut state = State::new();
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
@@ -55,7 +55,7 @@ fn null_resource_lifecycle_through_exterra() {
     assert_eq!(first.outputs["triggers"], json!({
         "a": "1"
     }));
-    assert!(first.provider_state["schema_version"].is_number());
+    assert!(matches!(first.provider_state["schema_version"], Value::Number(_)));
     assert_eq!(apply(&g1, &mut state, &reg).unwrap(), Report::default());
     assert!(plan(&g1, &state, &reg).unwrap().is_empty());
     let r = refresh(&mut state, &reg).unwrap();
@@ -90,8 +90,12 @@ fn null_resource_lifecycle_through_exterra() {
     assert_ne!(second.outputs["id"], json!(first_id));
     assert!(state.node(&"n".into()).unwrap().previous.is_empty());
     let mut other = State::new();
-    let res = import(&g2, &mut other, &reg, &"n".into(), &json!(second.outputs["id"]));
-    assert!(matches!(res, Err(ApplyError::Op { action: "import", .. })), "{res:?}");
+    let res = import(&g2, &mut other, &reg, &"n".into(), &json!({
+        "id": second.outputs["id"],
+        "provider": {
+        }
+    }));
+    assert!(matches!(res, Err(ApplyError::Op { action: Op::Import, .. })), "{res:?}");
     let public = sanitize(&state, &reg).unwrap();
     assert!(public.is_sanitized());
     let report = apply(&Graph::new(), &mut state, &reg).unwrap();
@@ -112,7 +116,7 @@ fn operations_on_one_provider_run_concurrently() {
     let host = Host::new(None).unwrap();
     let descs = host.describe_all(&bin, &json!({ })).unwrap();
     let mut reg = Registry::new();
-    host.register_all(&mut reg, "null", &bin, descs);
+    host.register_all(&mut reg, "null", &bin, descs).unwrap();
     let mut g = Graph::new();
     for i in 0 .. 8 {
         g =
@@ -138,4 +142,21 @@ fn operations_on_one_provider_run_concurrently() {
     assert_eq!(ids.len(), 8, "every create got its own id");
     let report = apply_with(&Graph::new(), &mut state, &reg, &opts).unwrap();
     assert_eq!(report.deleted, 8);
+}
+
+#[test]
+fn verified_registration_checks_the_binary_schema() {
+    let Some(bin) = binary() else {
+        eprintln!("ADASTRA_NULL_PROVIDER not set; skipping");
+        return;
+    };
+    let host = Host::new(None).unwrap();
+    let d = host.describe(&bin, &json!({ }), "null_resource").unwrap();
+    let mut reg = Registry::new();
+    let ids = host.register_verified(&mut reg, "null", &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
+    assert_eq!(ids, vec![TypeId::from("null:null_resource")]);
+    let mut other = Registry::new();
+    let err = host.register_verified(&mut other, "null", &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
+    assert!(err.to_string().contains("different schema"), "{err}");
+    assert!(!other.contains(&TypeId::from("null:null_resource")));
 }

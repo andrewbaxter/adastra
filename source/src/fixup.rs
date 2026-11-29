@@ -1,4 +1,7 @@
-use crate::error::ApplyError;
+use crate::error::{
+    ApplyError,
+    Op,
+};
 use crate::graph::Graph;
 use crate::node::NodeId;
 use crate::apply::Options;
@@ -16,9 +19,7 @@ use crate::state::{
 };
 use crate::value::{
     Json,
-    expired,
-    json_get,
-    json_set,
+    Value,
 };
 
 pub fn import(
@@ -58,7 +59,7 @@ pub fn import_with(
     options.log.event(&Event::Started {
         node: node.clone(),
         descriptor: def.descriptor.clone(),
-        action: "import",
+        action: Op::Import,
         instance: None,
     }, 1);
     let observed = match ty.import(&ctx, id) {
@@ -67,27 +68,27 @@ pub fn import_with(
             options.log.event(&Event::Failed {
                 node: node.clone(),
                 descriptor: def.descriptor.clone(),
-                action: "import",
+                action: Op::Import,
                 instance: None,
                 error: e.to_string(),
             }, 0);
             return Err(ApplyError::Op {
-                node: node.to_string(),
+                node: node.clone(),
                 descriptor: def.descriptor.clone(),
-                action: "import",
+                action: Op::Import,
                 source: e,
             });
         },
     };
     let schema = ty.schema();
-    let mut inputs = observed.inputs;
+    let mut inputs = Value::from(observed.inputs);
     let salt = state.salt().to_string();
     for (p, r) in def.inputs.refs() {
         let target = &valid.nodes[&r.node];
-        if registry.get(&target.type_id)?.schema().output_expiring(&r.path) {
+        if registry.get(&target.type_id)?.schema().target_expiring(&r.target) {
             let marker =
-                expired(crate::sanitize::salted_hash(&salt, json_get(&inputs, &p).unwrap_or(&Json::Null)));
-            json_set(&mut inputs, &p, marker);
+                Value::Expired(crate::sanitize::salted_hash(&salt, inputs.at(&p).unwrap_or(&Value::Null)));
+            inputs.set(&p, marker);
         }
     }
     let mut refs: Vec<HeldRef> = Vec::new();
@@ -121,8 +122,8 @@ pub fn import_with(
         id: iid,
         def: def.clone(),
         inputs: inputs.clone(),
-        outputs: schema.strip_expiring(observed.outputs),
-        provider_state: observed.provider_state,
+        outputs: schema.strip_expiring(Value::from(observed.outputs)),
+        provider_state: Value::from(observed.provider_state),
         refs: refs,
         generation: 1,
     };

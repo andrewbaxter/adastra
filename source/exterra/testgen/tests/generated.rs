@@ -1,40 +1,72 @@
 use adastra::*;
 use adastra_exterra_testgen::fake_db_instance::{
     FakeDbInstance,
+    FakeDbInstanceInputsUsersInputFields,
     FakeDbInstanceOutputs,
+    FakeDbInstanceProviderFields,
+    FakeDbInstanceRefs,
 };
-use adastra_exterra_testgen::null_resource::NullResource;
-use serde_json::json;
+use adastra_exterra_testgen::null_resource::{
+    NullResource,
+    NullResourceProviderFields,
+};
 
 #[test]
 fn generated_builders_produce_node_defs() {
-    let provider = Expr::map([("region", Expr::lit("eu")), ("token", Expr::strong("cred", "token"))]);
+    let provider = FakeDbInstanceProviderFields {
+        region: "eu".into(),
+        token: Field::strong("cred", "token"),
+    };
     let db =
         FakeDbInstance::new("db", provider.clone())
             .name("main")
             .type_("postgres")
-            .password(Expr::strong("pw", "value"))
-            .users(Expr::list(vec![Expr::map([("login", Expr::lit("admin")), ("secret", Expr::lit("x"))])]))
+            .password(Field::<Option<String>>::strong("pw", "value").inert())
+            .users(Field::list([FakeDbInstanceInputsUsersInputFields {
+                login: "admin".into(),
+                secret: "x".into(),
+            }]))
             .with(|d| d.descriptor("main database").policy("name", ChangePolicy::Replace));
     assert_eq!(FakeDbInstance::TYPE_ID, "test:fake_db_instance");
-    let outputs = db.outputs();
-    let def: NodeDef = db.build();
+    let def: NodeDef = db.clone().into();
+    let mut graph = Graph::new();
+    let outputs = db.build(&mut graph);
+    assert_eq!(graph.root, vec![NodeId::from("db")]);
+    assert_eq!(graph.nodes, vec![def.clone()]);
     assert_eq!(def.id, NodeId::from("db"));
-    assert_eq!(def.type_id, "test:fake_db_instance");
+    assert_eq!(def.type_id, TypeId::from("test:fake_db_instance"));
     assert_eq!(def.descriptor, "main database");
     let Expr::Map(m) = &def.inputs else {
         panic!()
     };
-    assert_eq!(m["provider"], provider);
+    assert_eq!(m["provider"], Expr::map([("region", Expr::lit("eu")), ("token", Expr::strong("cred", "token"))]));
     assert_eq!(m["name"], Expr::lit("main"));
     assert_eq!(m["type"], Expr::lit("postgres"));
     assert_eq!(m["password"], Expr::strong("pw", "value"));
+    assert_eq!(m["users"], Expr::list(vec![Expr::map([("login", Expr::lit("admin")), ("secret", Expr::lit("x"))])]));
     assert_eq!(def.inputs.strong_ref_nodes().len(), 2);
-    assert_eq!(outputs.endpoint(), Expr::strong("db", "endpoint"));
-    assert_eq!(outputs.clone().weak().id(), Expr::weak("db", "id"));
-    assert_eq!(FakeDbInstanceOutputs::of("db").at("users/0/login"), Expr::strong("db", "users/0/login"));
-    let n: NodeDef = NullResource::new("n", Expr::lit(json!({ }))).triggers(Expr::lit(json!({
-        "a": "1"
-    }))).into();
-    assert_eq!(n.type_id, "test:null_resource");
+    assert_eq!(def.overrides, vec![FieldOverride {
+        path: Pattern::from("password"),
+        policy: Some(ChangePolicy::Inert),
+        sensitive: None,
+    }, FieldOverride {
+        path: Pattern::from("name"),
+        policy: Some(ChangePolicy::Replace),
+        sensitive: None,
+    }]);
+    assert_eq!(outputs.endpoint().expr, Expr::strong("db", "endpoint"));
+    assert_eq!(outputs.clone().weak().id().expr, Expr::weak("db", "id"));
+    let login = Path::from("users").index(0).key("login");
+    assert_eq!(outputs.users().get(0).login().expr, Expr::strong("db", login.clone()));
+    assert_eq!(outputs.users().get(0).secret().expr, Expr::strong("db", Path::from("users").index(0).key("secret")));
+    assert_eq!(outputs.users().all().expr, Expr::strong("db", "users"));
+    assert_eq!(outputs.labels().get("env").expr, Expr::strong("db", Path::from("labels").key("env")));
+    assert_eq!(FakeDbInstanceRefs::of("db").at::<String>(login.clone()).expr, Expr::strong("db", login));
+    assert_eq!(outputs.generation().expr, Expr::generation("db"));
+    let whole: Field<FakeDbInstanceOutputs> = outputs.all();
+    assert_eq!(whole.expr, Expr::strong("db", Path::root()));
+    let n: NodeDef =
+        NullResource::new("n", NullResourceProviderFields {}).triggers(Field::map([("a", "1")])).into();
+    assert_eq!(n.type_id, TypeId::from("test:null_resource"));
+    assert_eq!(n.inputs, Expr::map([("provider", Expr::default()), ("triggers", Expr::map([("a", Expr::lit("1"))]))]));
 }

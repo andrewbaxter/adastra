@@ -17,6 +17,8 @@ use adastra::{
     Registry,
     ResourceType,
     Schema,
+    TypeId,
+    Value as AValue,
 };
 use base64::Engine as _;
 use exterra::{
@@ -37,6 +39,7 @@ use crate::schema::{
     fields,
 };
 
+pub type Error = anyhow::Error;
 type Providers = HashMap<(PathBuf, String), Arc<Provider>>;
 
 pub struct Host {
@@ -60,12 +63,10 @@ impl Host {
         if let Some(p) = self.providers.lock().unwrap().get(&key) {
             return Ok(p.clone());
         }
-        let params = Params(match config {
-            Value::Object(m) => m.clone(),
-            Value::Null => Map::new(),
-            other => anyhow::bail!("provider configuration must be an object, got {other}"),
-        });
-        let p = Arc::new(self.rt.block_on(self.et.provider(binary, params))?);
+        let Value::Object(m) = config else {
+            anyhow::bail!("provider configuration must be an object, got {config}");
+        };
+        let p = Arc::new(self.rt.block_on(self.et.provider(binary, Params(m.clone())))?);
         self.providers.lock().unwrap().insert(key, p.clone());
         return Ok(p);
     }
@@ -84,19 +85,16 @@ impl Host {
         resource_type: &str,
     ) -> Result<ResourceDescription, anyhow::Error> {
         let p = self.provider(binary, config)?;
-        let binding = |s: &dyn erased::Ser, name: &str| -> Result<Value, anyhow::Error> {
-            let v = s.to_value()?;
-            return v
-                .get("bindings")
-                .and_then(|b| b.get(name))
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
-        };
+        let binding =
+            |s: schemask_core::v1::SchemaskV1, name: &str| -> Result<crate::schema::Maskoid, anyhow::Error> {
+                let mut s = s;
+                return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
+            };
         return Ok(ResourceDescription {
             resource_type: resource_type.to_string(),
-            provider: binding(&p.provider_schemask()?, "Params")?,
-            params: binding(&p.params_schemask(resource_type)?, "Params")?,
-            state: binding(&p.state_schemask(resource_type)?, "State")?,
+            provider: binding(p.provider_schemask()?, "Params")?,
+            params: binding(p.params_schemask(resource_type)?, "Params")?,
+            state: binding(p.state_schemask(resource_type)?, "State")?,
         });
     }
 
@@ -111,11 +109,12 @@ impl Host {
     pub fn register(
         self: &Arc<Self>,
         registry: &mut Registry,
-        type_id: &str,
+        type_id: impl Into<TypeId>,
         binary: &Path,
         desc: ResourceDescription,
-    ) {
-        registry.register(type_id, Box::new(ExterraType::new(self.clone(), binary, desc)));
+    ) -> Result<(), anyhow::Error> {
+        registry.register(type_id, Box::new(ExterraType::new(self.clone(), binary, desc)?))?;
+        return Ok(());
     }
 
     pub fn register_all(
@@ -124,26 +123,38 @@ impl Host {
         prefix: &str,
         binary: &Path,
         descs: Vec<ResourceDescription>,
-    ) -> Vec<String> {
+    ) -> Result<Vec<TypeId>, anyhow::Error> {
         let mut ids = Vec::new();
         for d in descs {
-            let id = format!("{prefix}:{}", d.resource_type);
-            self.register(registry, &id, binary, d);
+            let id = TypeId(format!("{prefix}:{}", d.resource_type));
+            self.register(registry, id.clone(), binary, d)?;
             ids.push(id);
         }
-        return ids;
-    }
-}
-
-mod erased {
-    pub trait Ser {
-        fn to_value(&self) -> Result<serde_json::Value, serde_json::Error>;
+        return Ok(ids);
     }
 
-    impl<T: serde::Serialize> Ser for T {
-        fn to_value(&self) -> Result<serde_json::Value, serde_json::Error> {
-            return serde_json::to_value(self);
+    pub fn register_verified(
+        self: &Arc<Self>,
+        registry: &mut Registry,
+        prefix: &str,
+        binary: &Path,
+        describe_config: &str,
+        schemas: &[(&str, &str)],
+    ) -> Result<Vec<TypeId>, anyhow::Error> {
+        let config: Value = serde_json::from_str(describe_config)?;
+        let mut descs = Vec::new();
+        for (resource_type, want) in schemas {
+            let d = self.describe(binary, &config, resource_type)?;
+            let got = d.hash();
+            if got != *want {
+                anyhow::bail!(
+                    "{resource_type} from {} has a different schema than the code was generated from (hash {got}, expected {want}); use the provider version the code was generated for, or regenerate it",
+                    binary.display()
+                );
+            }
+            descs.push(d);
         }
+        return self.register_all(registry, prefix, binary, descs);
     }
 }
 
@@ -153,28 +164,36 @@ pub struct ExterraType {
     desc: ResourceDescription,
     schema: Schema,
     settable: Vec<String>,
+    outputs: Vec<String>,
     computed: Vec<String>,
 }
 
 impl ExterraType {
-    pub fn new(host: Arc<Host>, binary: &Path, desc: ResourceDescription) -> ExterraType {
-        let schema = desc.schema();
-        let params = fields(&desc.params);
+    pub fn new(
+        host: Arc<Host>,
+        binary: &Path,
+        desc: ResourceDescription,
+    ) -> Result<ExterraType, crate::schema::SchemaError> {
+        let schema = desc.schema()?;
+        let params = fields(&desc.params, &desc.resource_type)?;
+        let state = fields(&desc.state, &desc.resource_type)?;
         let settable = params.iter().map(|f| f.name.to_string()).collect();
+        let outputs = state.iter().map(|f| f.name.to_string()).collect();
         let computed =
-            fields(&desc.state)
+            state
                 .iter()
                 .filter(|f| params.iter().find(|p| p.name == f.name).is_none_or(|p| p.computed))
                 .map(|f| f.name.to_string())
                 .collect();
-        return ExterraType {
+        return Ok(ExterraType {
             host: host,
             binary: binary.to_path_buf(),
             desc: desc,
             schema: schema,
             settable: settable,
+            outputs: outputs,
             computed: computed,
-        };
+        });
     }
 
     pub fn description(&self) -> &ResourceDescription {
@@ -190,7 +209,13 @@ impl ExterraType {
             return Err(OpError::Failed(format!("inputs must be an object, got {inputs}")));
         };
         let mut params = m.clone();
-        let provider = params.remove(PROVIDER_KEY).unwrap_or(Value::Object(Map::new()));
+        let provider = match params.remove(PROVIDER_KEY) {
+            Some(p @ Value::Object(_)) => p,
+            Some(other) => {
+                return Err(OpError::Failed(format!("`{PROVIDER_KEY}` must be an object, got {other}")));
+            },
+            None => return Err(OpError::Failed(format!("inputs have no `{PROVIDER_KEY}` configuration"))),
+        };
         params.retain(|_, v| !v.is_null());
         return Ok((provider, params));
     }
@@ -205,49 +230,56 @@ impl ExterraType {
 
     fn resource_state(view: &InstanceView) -> Result<ResourceState, OpError> {
         let ps = &view.provider_state;
-        let private = match ps.get("private").and_then(Value::as_str) {
-            Some(b) => base64::engine::general_purpose::STANDARD
-                .decode(b)
-                .map_err(|e| OpError::Failed(format!("provider state has invalid private bytes: {e}")))?,
-            None => Vec::new(),
+        let Some(private) = ps.get("private").and_then(Value::as_str) else {
+            return Err(OpError::Failed(format!("provider state lacks string `private`: {ps}")));
+        };
+        let private =
+            base64::engine::general_purpose::STANDARD
+                .decode(private)
+                .map_err(|e| OpError::Failed(format!("provider state has invalid private bytes: {e}")))?;
+        let Some(schema_version) = ps.get("schema_version").and_then(Value::as_i64) else {
+            return Err(OpError::Failed(format!("provider state lacks integer `schema_version`: {ps}")));
         };
         return Ok(ResourceState {
             state: view.outputs.clone(),
-            schema_version: ps.get("schema_version").and_then(Value::as_i64).unwrap_or(0),
+            schema_version: schema_version,
             private: private,
+        });
+    }
+
+    fn provider_state(rs: &ResourceState) -> Json {
+        return json!({
+            "schema_version": rs.schema_version,
+            "private": base64:: engine:: general_purpose:: STANDARD.encode(&rs.private),
         });
     }
 
     fn created(rs: ResourceState) -> Created {
         return Created {
-            outputs: rs.state,
-            provider_state: json!({
-                "schema_version": rs.schema_version,
-                "private": base64:: engine:: general_purpose:: STANDARD.encode(&rs.private),
-            }),
+            outputs: AValue::from(rs.state.clone()),
+            provider_state: AValue::from(Self::provider_state(&rs)),
         };
     }
 
-    fn read_data(&self, provider: &Value, params: Map<String, Value>) -> Result<Created, OpError> {
+    fn read_data(&self, provider: &Value, params: Map<String, Value>) -> Result<ResourceState, OpError> {
         let p = self.provider(provider)?;
-        let rs = self.block_on(p.create(&self.desc.resource_type, Params(params)))?;
-        return Ok(Self::created(rs));
+        return self.block_on(p.create(&self.desc.resource_type, Params(params)));
     }
 
-    fn predict(&self, prior: Option<&Json>, params: &Map<String, Value>) -> Json {
-        let mut out = Map::new();
-        for f in fields(&self.desc.state) {
-            let v = match params.get(f.name) {
-                Some(v) => v.clone(),
-                None => match (prior.and_then(|p| p.get(f.name)), self.computed.iter().any(|c| c == f.name)) {
-                    (Some(p), true) => p.clone(),
-                    (_, true) => adastra::unknown(),
-                    _ => Value::Null,
+    fn predict(&self, prior: Option<&Json>, params: &Map<String, Value>) -> AValue {
+        let mut out = std::collections::BTreeMap::new();
+        for name in &self.outputs {
+            let v = match params.get(name) {
+                Some(v) => AValue::from(v.clone()),
+                None => match (prior.and_then(|p| p.get(name)), self.computed.contains(name)) {
+                    (Some(p), true) => AValue::from(p.clone()),
+                    (_, true) => AValue::Unknown,
+                    _ => AValue::Null,
                 },
             };
-            out.insert(f.name.to_string(), v);
+            out.insert(name.clone(), v);
         }
-        return Value::Object(out);
+        return AValue::Object(out);
     }
 
     fn inputs_from_state(&self, provider: Value, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
@@ -280,12 +312,12 @@ impl ResourceType for ExterraType {
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
-            return self.read_data(&provider, params);
+            return Ok(Self::created(self.read_data(&provider, params)?));
         }
         if ctx.dry {
             return Ok(Created {
                 outputs: self.predict(None, &params),
-                provider_state: Value::Null,
+                provider_state: AValue::Null,
             });
         }
         let p = self.provider(&provider)?;
@@ -296,17 +328,17 @@ impl ResourceType for ExterraType {
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
-            return self.read_data(&provider, params);
+            return Ok(Self::created(self.read_data(&provider, params)?));
         }
         let (_, old_params) = Self::split(&instance.inputs)?;
         if params == old_params {
             return Ok(Created {
-                outputs: instance.outputs.clone(),
-                provider_state: instance.provider_state.clone(),
+                outputs: AValue::from(instance.outputs.clone()),
+                provider_state: AValue::from(instance.provider_state.clone()),
             });
         }
-        let p = self.provider(&provider)?;
         let rs = Self::resource_state(instance)?;
+        let p = self.provider(&provider)?;
         if ctx.dry {
             let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())))?;
             if !plan.requires_replace.is_empty() {
@@ -317,7 +349,7 @@ impl ResourceType for ExterraType {
             }
             return Ok(Created {
                 outputs: self.predict(Some(&instance.outputs), &params),
-                provider_state: instance.provider_state.clone(),
+                provider_state: AValue::from(instance.provider_state.clone()),
             });
         }
         return match self.host.rt.block_on(p.modify(&self.desc.resource_type, rs, Params(params))) {
@@ -340,33 +372,32 @@ impl ResourceType for ExterraType {
             Some(p) if !p.is_null() => p.clone(),
             _ => Self::split(&instance.inputs)?.0,
         };
-        let p = self.provider(&provider)?;
         let rs = Self::resource_state(instance)?;
+        let p = self.provider(&provider)?;
         return self.block_on(p.delete(&self.desc.resource_type, rs));
     }
 
     fn refresh(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
         let (provider, params) = Self::split(&instance.inputs)?;
         if self.is_data_source() {
-            let c = self.read_data(&provider, params)?;
+            let rs = self.read_data(&provider, params)?;
             return Ok(Some(Observed {
                 inputs: instance.inputs.clone(),
-                outputs: c.outputs,
-                provider_state: c.provider_state,
+                provider_state: Self::provider_state(&rs),
+                outputs: rs.state,
             }));
         }
-        let p = self.provider(&provider)?;
         let rs = Self::resource_state(instance)?;
+        let p = self.provider(&provider)?;
         let rs = self.block_on(p.refresh(&self.desc.resource_type, rs))?;
         if rs.state.is_null() {
             return Ok(None);
         }
         let inputs = self.inputs_from_state(provider, &rs.state, Some(&params));
-        let c = Self::created(rs);
         return Ok(Some(Observed {
             inputs: inputs,
-            outputs: c.outputs,
-            provider_state: c.provider_state,
+            provider_state: Self::provider_state(&rs),
+            outputs: rs.state,
         }));
     }
 
@@ -375,31 +406,30 @@ impl ResourceType for ExterraType {
             return Ok(instance.outputs.clone());
         }
         let (provider, params) = Self::split(&instance.inputs)?;
-        return Ok(self.read_data(&provider, params)?.outputs);
+        return Ok(self.read_data(&provider, params)?.state);
     }
 
     fn import(&self, _ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
         if self.is_data_source() {
             return Err(OpError::Unsupported("data sources are read, not imported".into()));
         }
-        let (provider, id) = match id {
-            Value::String(s) => (Value::Object(Map::new()), s.clone()),
-            Value::Object(m) => {
-                let id = m.get("id").and_then(Value::as_str).ok_or("import object needs a string `id`")?;
-                (m.get(PROVIDER_KEY).cloned().unwrap_or(Value::Object(Map::new())), id.to_string())
-            },
-            other => {
-                return Err(OpError::Failed(format!("import id must be a string or object, got {other}")));
-            },
+        let Some(m) = id.as_object() else {
+            return Err(
+                OpError::Failed(format!("import id must be an object with `id` and `{PROVIDER_KEY}`, got {id}")),
+            );
+        };
+        let id = m.get("id").and_then(Value::as_str).ok_or("import object needs a string `id`")?.to_string();
+        let provider = match m.get(PROVIDER_KEY) {
+            Some(p @ Value::Object(_)) => p.clone(),
+            _ => return Err(OpError::Failed(format!("import object needs an object `{PROVIDER_KEY}`"))),
         };
         let p = self.provider(&provider)?;
         let rs = self.block_on(p.import(&self.desc.resource_type, &id))?;
         let inputs = self.inputs_from_state(provider, &rs.state, None);
-        let c = Self::created(rs);
         return Ok(Observed {
             inputs: inputs,
-            outputs: c.outputs,
-            provider_state: c.provider_state,
+            provider_state: Self::provider_state(&rs),
+            outputs: rs.state,
         });
     }
 }

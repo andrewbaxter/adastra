@@ -7,21 +7,23 @@ use serde::{
 };
 use serde_json::json;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct BucketInputs {
-    name: Input<String>,
-    region: Input<String>,
-    #[serde(default)]
-    tags: BTreeMap<String, Input<String>>,
+inputs!{
+    #[derive(Clone, Debug, PartialEq)] struct BucketInputs => BucketFields {
+        name: String,
+        region: String,
+        #[serde(default)] tags: BTreeMap < String,
+        String > [update],
+    }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct BucketOutputs {
-    name: String,
-    arn: String,
-    tags: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token: Option<String>,
+outputs!{
+    #[derive(Clone, Debug, PartialEq)] struct BucketOutputs => BucketRefs {
+        name: String,
+        arn: String,
+        tags: BTreeMap < String,
+        String >,
+        #[serde(default, skip_serializing_if = "Option::is_none")] token: Option < String >[expiring],
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -29,10 +31,10 @@ struct BucketState {
     generation: u32,
 }
 
-#[derive(Deserialize, Debug)]
-struct BucketDelete {
-    #[serde(default)]
-    force: bool,
+inputs!{
+    #[derive(Debug)] struct BucketDelete => BucketDeleteFields {
+        #[serde(default)] force: bool,
+    }
 }
 
 type Tags = BTreeMap<String, String>;
@@ -57,29 +59,24 @@ impl Resource for Buckets {
     type ProviderState = BucketState;
     type DeleteParams = BucketDelete;
 
-    fn schema(&self) -> Schema {
-        return Schema::new(ChangePolicy::Replace).input("tags", ChangePolicy::Update).expiring_output("token");
-    }
-
-    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Json, OpError> {
-        return Ok(json!({
-            "name": * inputs.name,
-            "arn": unknown(),
-            "tags": inputs.tags.iter().map(|(k, v)| (k.clone(), json!(**v))).collect::< serde_json:: Map < _,
-            _ >> (),
-            "token": unknown(),
+    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Value, OpError> {
+        let mut outputs = Value::from(json!({
+            "name": inputs.name,
+            "tags": inputs.tags,
         }));
+        outputs["arn"] = Value::Unknown;
+        outputs["token"] = Value::Unknown;
+        return Ok(outputs);
     }
 
     fn create(&self, ctx: &OpContext, inputs: &BucketInputs) -> Result<TypedCreated<Self>, OpError> {
         let n = self.live.lock().unwrap().len() + 1;
-        let arn = format!("arn:{}:{}:{n}", *inputs.region, *inputs.name);
-        let tags: BTreeMap<String, String> =
-            inputs.tags.iter().map(|(k, v)| (k.clone(), (**v).clone())).collect();
-        self.live.lock().unwrap().insert(arn.clone(), (inputs.region.to_string(), tags.clone()));
+        let arn = format!("arn:{}:{}:{n}", inputs.region, inputs.name);
+        let tags = inputs.tags.clone();
+        self.live.lock().unwrap().insert(arn.clone(), (inputs.region.clone(), tags.clone()));
         self.log(format!("create {} {}", ctx.node, arn));
         return Ok(TypedCreated::with_state(BucketOutputs {
-            name: inputs.name.to_string(),
+            name: inputs.name.clone(),
             arn: arn,
             tags: tags,
             token: Some("tok-0".into()),
@@ -95,8 +92,7 @@ impl Resource for Buckets {
         if inputs.tags.contains_key("replace") {
             return Err(OpError::RequiresReplace("the service refuses this tag change".into()));
         }
-        let tags: BTreeMap<String, String> =
-            inputs.tags.iter().map(|(k, v)| (k.clone(), (**v).clone())).collect();
+        let tags = inputs.tags.clone();
         let mut live = self.live.lock().unwrap();
         let entry = live.get_mut(&instance.outputs.arn).ok_or("bucket is gone")?;
         entry.1 = tags.clone();
@@ -128,7 +124,7 @@ impl Resource for Buckets {
             return Ok(None);
         };
         let mut obs = instance.observed();
-        obs.inputs.tags = tags.iter().map(|(k, v)| (k.clone(), Input::value(v.clone()))).collect();
+        obs.inputs.tags = tags.clone();
         obs.outputs.tags = tags.clone();
         return Ok(Some(obs));
     }
@@ -139,9 +135,9 @@ impl Resource for Buckets {
         let (region, tags) = live.get(arn).ok_or("no such bucket")?;
         let name = arn.rsplit(':').nth(1).unwrap_or("").to_string();
         return Ok(TypedObserved::new(BucketInputs {
-            name: name.clone().into(),
-            region: region.clone().into(),
-            tags: tags.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect(),
+            name: name.clone(),
+            region: region.clone(),
+            tags: tags.clone(),
         }, BucketOutputs {
             name: name,
             arn: arn.to_string(),
@@ -159,16 +155,18 @@ impl Resource for Buckets {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct ObjectInputs {
-    bucket: Input<String>,
-    token: Input<String>,
-    body: Input<String>,
+inputs!{
+    #[derive(Clone, Debug)] struct ObjectInputs => ObjectFields {
+        bucket: String,
+        token: String,
+        body: String,
+    }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct ObjectOutputs {
-    key: String,
+outputs!{
+    #[derive(Clone, Debug)] struct ObjectOutputs => ObjectRefs {
+        key: String,
+    }
 }
 
 #[derive(Default)]
@@ -184,8 +182,8 @@ impl Resource for Objects {
     type DeleteParams = Empty;
 
     fn create(&self, ctx: &OpContext, inputs: &ObjectInputs) -> Result<TypedCreated<Self>, OpError> {
-        self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, *inputs.bucket, *inputs.token));
-        return Ok(TypedCreated::new(ObjectOutputs { key: format!("{}/{}", *inputs.bucket, ctx.node) }));
+        self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
+        return Ok(TypedCreated::new(ObjectOutputs { key: format!("{}/{}", inputs.bucket, ctx.node) }));
     }
 
     fn update(
@@ -203,23 +201,23 @@ impl Resource for Objects {
     }
 }
 
-fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketInputs {
-    return BucketInputs {
-        name: name.to_string().into(),
-        region: Input::strong("cfg", "region"),
-        tags: tags.iter().map(|(k, v)| (k.to_string(), v.to_string().into())).collect(),
+fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketFields {
+    return BucketFields {
+        name: name.into(),
+        region: Field::strong("cfg", "region"),
+        tags: Field::map(tags.iter().map(|(k, v)| (*k, *v))),
     };
 }
 
 fn graph(tags: &[(&str, &str)]) -> Graph {
     return Graph::new()
         .node(NodeDef::new("cfg", "example:config", Expr::map([("region", Expr::lit("eu"))])))
-        .node(Buckets::node("logs", &bucket("logs", tags)).unwrap())
-        .root_node(Objects::node("readme", &ObjectInputs {
-            bucket: Input::strong("logs", "arn"),
-            token: Input::strong("logs", "token"),
-            body: "hello".to_string().into(),
-        }).unwrap().delete_params(Expr::default()).policy("token", ChangePolicy::Inert));
+        .node(Buckets::node("logs", bucket("logs", tags)))
+        .root_node(Objects::node("readme", ObjectFields {
+            bucket: BucketRefs::of("logs").arn(),
+            token: BucketRefs::of("logs").token().required().inert(),
+            body: "hello".into(),
+        }).delete_params(Expr::default()));
 }
 struct Config;
 
@@ -234,16 +232,16 @@ impl Resource for Config {
         return Ok(TypedCreated::new(inputs.clone()));
     }
 
-    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Json, OpError> {
-        return Ok(inputs.clone());
+    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Value, OpError> {
+        return Ok(inputs.clone().into());
     }
 
     fn update(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
         return Ok(TypedCreated::new(inputs.clone()));
     }
 
-    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Json, OpError> {
-        return Ok(inputs.clone());
+    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Value, OpError> {
+        return Ok(inputs.clone().into());
     }
 
     fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
@@ -257,8 +255,11 @@ fn registry() -> (Registry, std::sync::Arc<Buckets>, std::sync::Arc<Objects>) {
     let reg =
         Registry::new()
             .with_resource(Config)
+            .unwrap()
             .with_resource(Shared(buckets.clone()))
-            .with_resource(Shared(objects.clone()));
+            .unwrap()
+            .with_resource(Shared(objects.clone()))
+            .unwrap();
     return (reg, buckets, objects);
 }
 
@@ -323,9 +324,26 @@ fn inner<R: Resource>(i: &TypedInstance<Shared<R>>) -> TypedInstance<R> {
 }
 
 #[test]
+fn build_adds_a_root_and_returns_typed_references() {
+    let mut g = Graph::new();
+    let logs = Buckets::build(&mut g, "logs", bucket("logs", &[("team", "a")]));
+    assert_eq!(g.root, vec![NodeId::from("logs")]);
+    assert_eq!(g.nodes, vec![Buckets::node("logs", bucket("logs", &[("team", "a")]))]);
+    assert_eq!(logs.arn().expr, Expr::strong("logs", "arn"));
+    assert_eq!(logs.tags().get("team").expr, Expr::strong("logs", Path::from("tags").key("team")));
+    let token: Field<Option<String>> = logs.token();
+    assert_eq!(token.expr, Expr::strong("logs", "token"), "an Option output keeps the option in its type");
+    let mut weak_generation = Expr::generation("logs");
+    weak_generation.weaken();
+    assert_eq!(logs.clone().weak().generation().expr, weak_generation);
+    assert_eq!(logs.all().expr, Expr::strong("logs", Path::root()));
+    assert_eq!(*logs.node(), NodeId::from("logs"));
+}
+
+#[test]
 fn typed_node_inputs_resolve_references() {
-    let def = Buckets::node("logs", &bucket("logs", &[("env", "prod")])).unwrap();
-    assert_eq!(def.type_id, "example:bucket");
+    let def = Buckets::node("logs", bucket("logs", &[("env", "prod")]));
+    assert_eq!(def.type_id, Buckets::type_id());
     assert_eq!(
         def.inputs,
         Expr::map(
@@ -361,7 +379,7 @@ fn create_update_replace_and_delete_through_typed_calls() {
     }));
     assert_eq!(state.current(&"readme".into()).unwrap().provider_state, json!({ }));
     assert!(
-        state.current(&"readme".into()).unwrap().inputs["token"]["$expired"].is_string(),
+        state.current(&"readme".into()).unwrap().inputs["token"].expired().is_some(),
         "expiring input stored as a hash"
     );
     let mut state = reload(&state);
@@ -403,9 +421,9 @@ fn provider_veto_escalates_to_replacement() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let mk = |tags: &[(&str, &str)]| {
-        return Graph::new().node(Config::node("cfg", &json!({
+        return Graph::new().node(Config::node("cfg", json!({
             "region": "eu"
-        })).unwrap()).root_node(Buckets::node("logs", &bucket("logs", tags)).unwrap());
+        }))).root_node(Buckets::node("logs", bucket("logs", tags)));
     };
     apply(&mk(&[]), &mut state, &reg).unwrap();
     let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).unwrap();
@@ -424,13 +442,14 @@ fn delete_parameters_are_typed() {
     let mut state = State::new();
     let mk = |force: bool| {
         return Graph::new()
-            .node(Config::node("cfg", &json!({
+            .node(Config::node("cfg", json!({
                 "region": "eu"
-            })).unwrap())
+            })))
             .root_node(
-                Buckets::node("logs", &bucket("logs", &[]))
-                    .unwrap()
-                    .delete_params(Expr::map([("force", Expr::lit(force))])),
+                Buckets::node(
+                    "logs",
+                    bucket("logs", &[]),
+                ).delete_params(BucketDeleteFields { force: force.into() }),
             );
     };
     apply(&mk(true), &mut state, &reg).unwrap();
@@ -442,7 +461,7 @@ fn delete_parameters_are_typed() {
     buckets.live.lock().unwrap().clear();
     let err = apply(&Graph::new(), &mut state, &reg).unwrap_err();
     assert!(matches!(err, ApplyError::Op {
-        action: "delete",
+        action: Op::Delete,
         source: OpError::Failed(_),
         ..
     }), "{err}");
@@ -456,7 +475,7 @@ fn inputs_that_do_not_fit_the_type_fail_the_operation() {
     let g = Graph::new().root_node(NodeDef::new("logs", "example:bucket", Expr::map([("name", Expr::lit(7))])));
     let err = apply(&g, &mut state, &reg).unwrap_err();
     match err {
-        ApplyError::Op { action: "create", source: OpError::Failed(msg), .. } => {
+        ApplyError::Op { action: Op::Create, source: OpError::Failed(msg), .. } => {
             assert!(msg.starts_with("example:bucket: inputs do not match the type"), "{msg}");
         },
         other => panic!("{other}"),
@@ -468,9 +487,9 @@ fn inputs_that_do_not_fit_the_type_fail_the_operation() {
 fn refresh_and_import_go_through_typed_observed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
-    let g = Graph::new().node(Config::node("cfg", &json!({
+    let g = Graph::new().node(Config::node("cfg", json!({
         "region": "eu"
-    })).unwrap()).root_node(Buckets::node("logs", &bucket("logs", &[("env", "dev")])).unwrap());
+    }))).root_node(Buckets::node("logs", bucket("logs", &[("env", "dev")])));
     apply(&g, &mut state, &reg).unwrap();
     buckets.live.lock().unwrap().get_mut("arn:eu:logs:1").unwrap().1.insert("env".into(), "prod".into());
     let report = refresh(&mut state, &reg).unwrap();
@@ -495,7 +514,7 @@ fn refresh_and_import_go_through_typed_observed() {
         "generation": 0
     }));
     assert_eq!(inst.refs.len(), 1, "import records the cfg reference");
-    let g2 = Graph::new().root_node(Config::node("c2", &json!({ })).unwrap());
+    let g2 = Graph::new().root_node(Config::node("c2", json!({ })));
     let unsupported = import(&g2, &mut state, &reg, &"c2".into(), &json!("x"));
     assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
 }
@@ -503,4 +522,23 @@ fn refresh_and_import_go_through_typed_observed() {
 fn reload(state: &State) -> State {
     let text = serde_json::to_string_pretty(&state.to_json()).unwrap();
     return State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct Secret => SecretFields {
+        value: String[sensitive],
+    }
+}
+
+#[test]
+fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
+    let mut schema = Schema::new(ChangePolicy::Replace);
+    <(i64, Secret) as Shape>::input_schema(&Pattern::from("pair"), &mut schema);
+    assert!(schema.input_sensitive(&Path::from("pair").index(1).key("value"), &[]));
+    assert!(!schema.input_sensitive(&Path::from("pair").index(0), &[]));
+    assert!(serde_json::from_value::<Empty>(json!({ })).is_ok());
+    assert!(serde_json::from_value::<Empty>(json!({
+        "force": true
+    })).is_err());
+    assert!(serde_json::from_value::<Empty>(json!(null)).is_err());
 }

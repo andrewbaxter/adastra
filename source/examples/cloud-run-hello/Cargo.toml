@@ -1,0 +1,20 @@
+[package]
+name = "cloud-run-hello"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Example: a hello world website on Google Cloud Run with DNS and HTTPS, managed by adastra"
+
+[lints]
+workspace = true
+
+[dependencies]
+adastra = { path = "../.." }
+adastra-exterra = { path = "../../exterra" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+adastra-exterra = { path = "../../exterra" }
+serde_json = "1"

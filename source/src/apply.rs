@@ -16,6 +16,7 @@ use std::sync::atomic::{
 use std::sync::mpsc;
 use crate::error::{
     ApplyError,
+    Op,
     OpError,
 };
 use crate::graph::{
@@ -27,6 +28,7 @@ use crate::node::{
     EventRef,
     NodeDef,
     NodeId,
+    TypeId,
 };
 use crate::observe::{
     Event,
@@ -52,21 +54,11 @@ use crate::state::{
 };
 use crate::value::{
     Expr,
-    Json,
     Path,
     Reference,
-    expired,
-    expired_hash,
-    is_generation_path,
-    is_marker,
-    is_unknown,
-    json_get,
-    json_leaves,
-    json_set,
-    marker_on_path,
-    path_str,
-    redacted_hash,
-    unknown,
+    Seg,
+    Target,
+    Value,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,38 +169,17 @@ pub struct RefreshReport {
     pub forgotten: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Seg {
-    Key(String),
-    Index(usize),
-}
-
-impl fmt::Display for Seg {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return match self {
-            Seg::Key(k) => f.write_str(k),
-            Seg::Index(i) => write!(f, "{i}"),
-        };
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
-    pub path: Vec<Seg>,
-    pub before: Option<Json>,
-    pub after: Option<Json>,
+    pub path: Path,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
     pub sensitive: bool,
-}
-
-impl Change {
-    pub fn field(&self) -> Path {
-        return self.path.iter().map(Seg::to_string).collect();
-    }
 }
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn side(v: &Option<Json>) -> String {
+        fn side(v: &Option<Value>) -> String {
             return match v {
                 Some(v) => v.to_string(),
                 None => "(none)".to_string(),
@@ -218,7 +189,7 @@ impl fmt::Display for Change {
         if self.path.is_empty() {
             f.write_str("<root>")?;
         } else {
-            f.write_str(&path_str(&self.field()))?;
+            write!(f, "{}", self.path)?;
         }
         return write!(f, ": {} -> {}", side(&self.before), side(&self.after));
     }
@@ -229,7 +200,7 @@ pub enum Action {
     Create {
         node: NodeId,
         descriptor: String,
-        inputs: Json,
+        inputs: Value,
         changes: Vec<Change>,
         replaces: Option<InstanceId>,
         forced: bool,
@@ -238,7 +209,7 @@ pub enum Action {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
-        inputs: Json,
+        inputs: Value,
         changes: Vec<Change>,
     },
     Delete {
@@ -552,7 +523,7 @@ impl fmt::Display for Item {
 }
 
 enum Partial {
-    Known(Json),
+    Known(Value),
     Unknown,
     Skip,
     List(Vec<Partial>),
@@ -566,9 +537,9 @@ struct Engine<'a> {
     state: &'a mut State,
     registry: &'a Registry,
     in_progress: usize,
-    schemas: HashMap<String, Schema>,
+    schemas: HashMap<TypeId, Schema>,
     work: BTreeMap<NodeId, Work>,
-    live: HashMap<InstanceId, Json>,
+    live: HashMap<InstanceId, Value>,
     demands: u64,
     redaction: Option<Redaction>,
     salt: String,
@@ -590,10 +561,10 @@ impl<'a> Engine<'a> {
         registry: &'a Registry,
         options: &'a Options,
     ) -> Result<Engine<'a>, ApplyError> {
-        let mut schemas: HashMap<String, Schema> = HashMap::new();
-        let mut want_schema = |type_id: &str| -> Result<(), ApplyError> {
+        let mut schemas: HashMap<TypeId, Schema> = HashMap::new();
+        let mut want_schema = |type_id: &TypeId| -> Result<(), ApplyError> {
             if !schemas.contains_key(type_id) {
-                schemas.insert(type_id.to_string(), registry.get(type_id)?.schema());
+                schemas.insert(type_id.clone(), registry.get(type_id)?.schema());
             }
             return Ok(());
         };
@@ -687,7 +658,7 @@ impl<'a> Engine<'a> {
         });
     }
 
-    fn schema_for(&self, type_id: &str) -> &Schema {
+    fn schema_for(&self, type_id: &TypeId) -> &Schema {
         return self.schemas.get(type_id).expect("schemas are collected at start");
     }
 
@@ -1050,7 +1021,7 @@ impl<'a> Engine<'a> {
         if let [Item::Plan(n)] = items {
             let def = self.work[n].def.clone();
             let schema = self.schema_for(&def.type_id).clone();
-            let mut pre: BTreeMap<Path, Option<Json>> = BTreeMap::new();
+            let mut pre: BTreeMap<Path, Option<Value>> = BTreeMap::new();
             let active = self.work[n].active();
             for (p, r) in def.inputs.refs() {
                 if self.holds_deposed(n, &r.node) {
@@ -1070,7 +1041,7 @@ impl<'a> Engine<'a> {
                 let v = self.resolve_live(&Expr::Ref(r.clone()))?;
                 pre.insert(p, Some(v));
             }
-            let partial = self.partial(&def.inputs, &mut Vec::new(), &pre);
+            let partial = self.partial(&def.inputs, &mut Path::root(), &pre)?;
             let ns = self.state.nodes.get(n);
             let salts = Salts {
                 red: self.redaction.as_ref(),
@@ -1082,10 +1053,10 @@ impl<'a> Engine<'a> {
                 Some(cur) => {
                     if cur.def.type_id != def.type_id {
                         let before = self.redact(&cur.def, &cur.inputs);
-                        let after_raw = partial_json(&partial);
+                        let after_raw = partial_value(&partial);
                         let after = self.redact(&def, &after_raw);
                         effective.push(Change {
-                            path: Vec::new(),
+                            path: Path::root(),
                             sensitive: before != cur.inputs || after != after_raw,
                             before: Some(before),
                             after: Some(after),
@@ -1093,18 +1064,18 @@ impl<'a> Engine<'a> {
                         Plan::Replace
                     } else {
                         let mut changed = Vec::new();
-                        diff(&salts, Some(&cur.inputs), &partial, &mut Vec::new(), &mut changed);
+                        diff(&salts, Some(&cur.inputs), &partial, &mut Path::root(), &mut changed);
                         effective =
                             changed
                                 .into_iter()
-                                .filter(|c| schema.input_policy(&c.field(), &def.overrides) != ChangePolicy::Inert)
+                                .filter(|c| schema.input_policy(&c.path, &def.overrides) != ChangePolicy::Inert)
                                 .map(|mut c| {
-                                    let base = c.field();
-                                    let touches = |v: &Option<Json>| {
+                                    let base = c.path.clone();
+                                    let touches = |v: &Option<Value>| {
                                         return v.as_ref().is_some_and(|v| {
-                                            return json_leaves(v).into_iter().any(|(p, _)| {
+                                            return v.leaves().into_iter().any(|(p, _)| {
                                                 let mut full = base.clone();
-                                                full.extend(p);
+                                                full.0.extend(p.0);
                                                 return self.sensitive_at(&def, &full);
                                             });
                                         });
@@ -1113,8 +1084,8 @@ impl<'a> Engine<'a> {
                                         self.sensitive_at(&def, &base) || touches(&c.before) || touches(&c.after);
                                     if c.sensitive {
                                         for v in [&mut c.before, &mut c.after].into_iter().flatten() {
-                                            if !is_unknown(v) {
-                                                *v = Json::String("<redacted>".into());
+                                            if !v.is_unknown() {
+                                                *v = Value::String("<redacted>".into());
                                             }
                                         }
                                     }
@@ -1136,7 +1107,7 @@ impl<'a> Engine<'a> {
                     let dirty = match ns {
                         Some(s) if s.last_inputs.is_some() && s.def.type_id == def.type_id => {
                             let mut changed = Vec::new();
-                            diff(&salts, s.last_inputs.as_ref(), &partial, &mut Vec::new(), &mut changed);
+                            diff(&salts, s.last_inputs.as_ref(), &partial, &mut Path::root(), &mut changed);
                             self.classify(&def, &changed).is_some()
                         },
                         _ => true,
@@ -1146,7 +1117,7 @@ impl<'a> Engine<'a> {
             };
             let doomed = plan == Plan::Replace || (!active && ns.is_some_and(|s| s.current.is_some()));
             if doomed && self.options.protect.contains(n) {
-                return Err(ApplyError::Protected(n.to_string()));
+                return Err(ApplyError::Protected(n.clone()));
             }
             let w = self.work.get_mut(n).unwrap();
             w.plan = Some(plan);
@@ -1179,11 +1150,11 @@ impl<'a> Engine<'a> {
                         let mut inputs = self.resolve_live(&def.inputs)?;
                         let schema = self.schema_for(&def.type_id).clone();
                         let expiring = self.expiring_refs(&def);
-                        for (p, _) in json_leaves(&inputs) {
+                        for (p, _) in inputs.leaves() {
                             if schema.input_policy(&p, &def.overrides) == ChangePolicy::Inert &&
                                 !expiring.iter().any(|(q, _)| p.starts_with(q)) &&
-                                let Some(v) = json_get(&cur.inputs, &p) {
-                                json_set(&mut inputs, &p, v.clone());
+                                let Some(v) = cur.inputs.at(&p) {
+                                inputs.set(&p, v.clone());
                             }
                         }
                         let view = self.instance_view(&cur)?;
@@ -1198,7 +1169,7 @@ impl<'a> Engine<'a> {
                     Some(Plan::Fresh { .. }) | Some(Plan::Replace) => {
                         let def = self.work[n].def.clone();
                         if self.work[n].creations >= MAX_CREATIONS {
-                            return Err(ApplyError::Looping(n.to_string(), MAX_CREATIONS));
+                            return Err(ApplyError::Looping(n.clone(), MAX_CREATIONS));
                         }
                         let inputs = self.resolve_live(&def.inputs)?;
                         Prepared::Create {
@@ -1212,7 +1183,7 @@ impl<'a> Engine<'a> {
                 Item::Delete(n, i) => {
                     let i = *i;
                     if self.options.protect.contains(n) {
-                        return Err(ApplyError::Protected(n.to_string()));
+                        return Err(ApplyError::Protected(n.clone()));
                     }
                     let inst =
                         self
@@ -1226,7 +1197,7 @@ impl<'a> Engine<'a> {
                     let view = if self.dry() {
                         None
                     } else {
-                        Some(self.instance_view(&inst)?)
+                        self.instance_view(&inst)?
                     };
                     Prepared::Delete {
                         n: n.clone(),
@@ -1246,7 +1217,9 @@ impl<'a> Engine<'a> {
                             .and_then(|ns| ns.instance(i))
                             .cloned()
                             .ok_or_else(|| ApplyError::Corrupt(format!("refresh of unknown instance {n}{i}")))?;
-                    let view = self.instance_view(&inst)?;
+                    let Some(view) = self.instance_view(&inst)? else {
+                        return Err(ApplyError::Corrupt(format!("{n}{i} holds unresolved values")));
+                    };
                     Prepared::Refresh {
                         n: n.clone(),
                         i: i,
@@ -1260,7 +1233,7 @@ impl<'a> Engine<'a> {
         let registry = self.registry;
         let mut jobs: Vec<(Prepared, &dyn ResourceType, OpContext)> = Vec::new();
         for p in prepared {
-            let type_id: &str = match &p {
+            let type_id: &TypeId = match &p {
                 Prepared::Create { def, .. } | Prepared::Update { def, .. } => &def.type_id,
                 Prepared::Delete { inst, .. } | Prepared::Refresh { inst, .. } => &inst.def.type_id,
             };
@@ -1424,7 +1397,7 @@ impl<'a> Engine<'a> {
                 },
                 (Prepared::Update { n, def, .. }, Outcome::Escalate(why)) => {
                     if self.options.protect.contains(&n) {
-                        return Ok(Some(ApplyError::Protected(n.to_string())));
+                        return Ok(Some(ApplyError::Protected(n.clone())));
                     }
                     let w = self.work.get_mut(&n).unwrap();
                     w.plan = Some(Plan::Replace);
@@ -1482,13 +1455,14 @@ impl<'a> Engine<'a> {
                         return Ok(None);
                     };
                     let schema = self.schema_for(&inst.def.type_id).clone();
-                    let inputs = self.strip_expiring_inputs(&inst.def, obs.inputs);
-                    let outputs = schema.strip_expiring(obs.outputs.clone());
+                    let inputs = self.strip_expiring_inputs(&inst.def, Value::from(obs.inputs));
+                    let live = Value::from(obs.outputs);
+                    let outputs = schema.strip_expiring(live.clone());
                     let drifted =
                         self.blank_expiring(&inst.def, inputs.clone()) !=
                             self.blank_expiring(&inst.def, inst.inputs.clone()) ||
                             outputs != inst.outputs;
-                    self.live.insert(i, obs.outputs);
+                    self.live.insert(i, live);
                     let ns = self.state.nodes.get_mut(n).unwrap();
                     let is_current = ns.current.as_ref().is_some_and(|c| c.id == i);
                     if is_current {
@@ -1497,7 +1471,7 @@ impl<'a> Engine<'a> {
                     let stored = ns.instance_mut(i).unwrap();
                     stored.inputs = inputs;
                     stored.outputs = outputs;
-                    stored.provider_state = obs.provider_state;
+                    stored.provider_state = Value::from(obs.provider_state);
                     self.refresh_report.refreshed += 1;
                     if drifted {
                         self.refresh_report.drifted += 1;
@@ -1552,7 +1526,7 @@ impl<'a> Engine<'a> {
                     let t = &self.work[&r.node];
                     let (t_plan, t_acted) = (t.plan, t.acted);
                     let inert = schema.input_policy(&path, &def.overrides) == ChangePolicy::Inert;
-                    let expiring = self.schema_for(&t.def.type_id).output_expiring(&r.path);
+                    let expiring = self.schema_for(&t.def.type_id).target_expiring(&r.target);
                     let Some(t_plan) = t_plan else {
                         out.push(Item::Plan(r.node.clone()));
                         continue;
@@ -1738,61 +1712,68 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn partial(&self, expr: &Expr, prefix: &mut Path, pre: &BTreeMap<Path, Option<Json>>) -> Partial {
-        return match expr {
+    fn partial(
+        &self,
+        expr: &Expr,
+        prefix: &mut Path,
+        pre: &BTreeMap<Path, Option<Value>>,
+    ) -> Result<Partial, ApplyError> {
+        return Ok(match expr {
             Expr::Lit(v) => Partial::Known(v.clone()),
             Expr::List(items) => Partial::List(items.iter().enumerate().map(|(i, e)| {
-                prefix.push(i.to_string());
+                prefix.0.push(Seg::Index(i));
                 let p = self.partial(e, prefix, pre);
-                prefix.pop();
+                prefix.0.pop();
                 return p;
-            }).collect()),
+            }).collect::<Result<_, _>>()?),
             Expr::Map(m) => Partial::Map(m.iter().map(|(k, e)| {
-                prefix.push(k.clone());
+                prefix.0.push(Seg::Key(k.clone()));
                 let p = self.partial(e, prefix, pre);
-                prefix.pop();
-                return (k.clone(), p);
-            }).collect()),
+                prefix.0.pop();
+                return p.map(|p| (k.clone(), p));
+            }).collect::<Result<_, _>>()?),
             Expr::Ref(r) => {
-                match pre.get(prefix.as_slice()) {
-                    Some(Some(v)) => return Partial::Known(v.clone()),
-                    Some(None) => return Partial::Unknown,
+                match pre.get(prefix) {
+                    Some(Some(v)) => return Ok(Partial::Known(v.clone())),
+                    Some(None) => return Ok(Partial::Unknown),
                     None => { },
                 }
                 let Some(w) = self.work.get(&r.node) else {
-                    return Partial::Unknown;
+                    return Ok(Partial::Unknown);
                 };
-                if self.schema_for(&w.def.type_id).output_expiring(&r.path) {
-                    return match w.plan {
+                if self.schema_for(&w.def.type_id).target_expiring(&r.target) {
+                    return Ok(match w.plan {
                         Some(Plan::Fresh { dirty: false }) if !w.acted => Partial::Skip,
                         _ => Partial::Unknown,
-                    };
+                    });
                 }
-                let settled = || {
+                let settled = || -> Result<Partial, ApplyError> {
                     let Some(c) = self.state.current(&r.node) else {
-                        return Partial::Unknown;
+                        return Ok(Partial::Unknown);
                     };
-                    if is_generation_path(&r.path) {
-                        return Partial::Known(Json::from(c.generation));
-                    }
-                    return match marker_on_path(&c.outputs, &r.path) {
-                        Some(m) if is_unknown(m) => Partial::Unknown,
-                        Some(m) if json_get(&c.outputs, &r.path) == Some(m) => {
-                            Partial::Known(m.clone())
+                    let path = match &r.target {
+                        Target::Generation => return Ok(Partial::Known(Value::from(c.generation))),
+                        Target::Output(p) => p,
+                    };
+                    return match c.outputs.marker_on_path(path) {
+                        Some(m) if m.is_unknown() => Ok(Partial::Unknown),
+                        Some(m) if c.outputs.at(path) == Some(m) => Ok(Partial::Known(m.clone())),
+                        Some(_) => Ok(Partial::Unknown),
+                        None => match c.outputs.at(path) {
+                            Some(v) => Ok(Partial::Known(v.clone())),
+                            None => Err(ApplyError::OutputMissing {
+                                node: r.node.clone(),
+                                path: path.clone(),
+                            }),
                         },
-                        Some(_) => Partial::Unknown,
-                        None => json_get(&c.outputs, &r.path)
-                            .cloned()
-                            .map(Partial::Known)
-                            .unwrap_or(Partial::Unknown),
                     };
                 };
                 match w.plan {
                     None => Partial::Unknown,
-                    Some(Plan::Clean) => settled(),
+                    Some(Plan::Clean) => settled()?,
                     Some(Plan::Fresh { dirty }) => {
                         if w.acted {
-                            settled()
+                            settled()?
                         } else if dirty {
                             Partial::Unknown
                         } else {
@@ -1801,21 +1782,21 @@ impl<'a> Engine<'a> {
                     },
                     Some(Plan::Update) | Some(Plan::Replace) => {
                         if w.acted {
-                            settled()
+                            settled()?
                         } else {
                             Partial::Unknown
                         }
                     },
                 }
             },
-        };
+        });
     }
 
     fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
         let schema = self.schema_for(&def.type_id);
         return changed
             .iter()
-            .map(|c| schema.input_policy(&c.field(), &def.overrides))
+            .map(|c| schema.input_policy(&c.path, &def.overrides))
             .filter(|p| *p != ChangePolicy::Inert)
             .max();
     }
@@ -1825,75 +1806,78 @@ impl<'a> Engine<'a> {
             return self
                 .work
                 .get(&r.node)
-                .is_some_and(|w| self.schema_for(&w.def.type_id).output_expiring(&r.path));
+                .is_some_and(|w| self.schema_for(&w.def.type_id).target_expiring(&r.target));
         }).map(|(p, r)| (p, r.clone())).collect();
     }
 
-    fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Json) -> Json {
+    fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
         for (p, _) in self.expiring_refs(def) {
-            let marker = match json_get(&inputs, &p) {
-                Some(v) if is_marker(v) => v.clone(),
-                Some(v) => expired(salted_hash(&self.salt, v)),
-                None => expired(salted_hash(&self.salt, &Json::Null)),
+            let marker = match inputs.at(&p) {
+                Some(v) if v.is_marker() => v.clone(),
+                Some(v) => Value::Expired(salted_hash(&self.salt, v)),
+                None => Value::Expired(salted_hash(&self.salt, &Value::Null)),
             };
-            json_set(&mut inputs, &p, marker);
+            inputs.set(&p, marker);
         }
         return inputs;
     }
 
-    fn blank_expiring(&self, def: &NodeDef, mut inputs: Json) -> Json {
+    fn blank_expiring(&self, def: &NodeDef, mut inputs: Value) -> Value {
         for (p, _) in self.expiring_refs(def) {
-            json_set(&mut inputs, &p, Json::Null);
+            inputs.set(&p, Value::Null);
         }
         return inputs;
     }
 
-    fn resolve_live(&mut self, expr: &Expr) -> Result<Json, ApplyError> {
+    fn resolve_live(&mut self, expr: &Expr) -> Result<Value, ApplyError> {
         return Ok(match expr {
             Expr::Lit(v) => v.clone(),
-            Expr::List(items) => Json::Array(
+            Expr::List(items) => Value::Array(
                 items.iter().map(|e| self.resolve_live(e)).collect::<Result<_, _>>()?,
             ),
             Expr::Map(m) => {
-                let mut out = serde_json::Map::new();
+                let mut out = BTreeMap::new();
                 for (k, e) in m {
                     out.insert(k.clone(), self.resolve_live(e)?);
                 }
-                Json::Object(out)
+                Value::Object(out)
             },
             Expr::Ref(r) => {
                 let t = &r.node;
                 let cur = self.state.current(t).cloned().ok_or_else(|| {
                     return ApplyError::Corrupt(format!("{t} has no current instance to read"));
                 })?;
-                if is_generation_path(&r.path) {
-                    return Ok(Json::from(cur.generation));
-                }
+                let path = match &r.target {
+                    Target::Generation => return Ok(Value::from(cur.generation)),
+                    Target::Output(p) => p,
+                };
                 let outs = match self.live.get(&cur.id) {
                     Some(v) => v.clone(),
                     None => {
                         let expiring = self.schema_for(&cur.def.type_id).has_expiring_outputs();
-                        let v = if expiring && !(self.dry() && contains_marker(&cur.outputs)) {
-                            let view = self.instance_view(&cur)?;
-                            let ty = self.registry.get(&cur.def.type_id)?;
-                            ty.fetch(&self.ctx(t), &view).map_err(|e| self.op_err(t, "fetch", e))?
-                        } else {
-                            cur.outputs.clone()
+                        let v = match self.instance_view(&cur)? {
+                            Some(view) if expiring => {
+                                let ty = self.registry.get(&cur.def.type_id)?;
+                                Value::from(
+                                    ty.fetch(&self.ctx(t), &view).map_err(|e| self.op_err(t, Op::Fetch, e))?,
+                                )
+                            },
+                            _ => cur.outputs.clone(),
                         };
                         self.live.insert(cur.id, v.clone());
                         v
                     },
                 };
-                if self.dry() && marker_on_path(&outs, &r.path).is_some() {
-                    return Ok(unknown());
+                if self.dry() && outs.marker_on_path(path).is_some() {
+                    return Ok(Value::Unknown);
                 }
-                match json_get(&outs, &r.path).cloned() {
+                match outs.at(path).cloned() {
                     Some(v) => v,
-                    None if self.dry() => unknown(),
+                    None if self.dry() => Value::Unknown,
                     None => {
                         return Err(ApplyError::OutputMissing {
-                            node: r.node.to_string(),
-                            path: path_str(&r.path),
+                            node: r.node.clone(),
+                            path: path.clone(),
                         });
                     },
                 }
@@ -1901,18 +1885,23 @@ impl<'a> Engine<'a> {
         });
     }
 
-    fn instance_view(&mut self, inst: &Instance) -> Result<InstanceView, ApplyError> {
+    fn instance_view(&mut self, inst: &Instance) -> Result<Option<InstanceView>, ApplyError> {
         let mut inputs = inst.inputs.clone();
         for (p, r) in self.expiring_refs(&inst.def) {
             let v = self.resolve_live(&Expr::Ref(r))?;
-            json_set(&mut inputs, &p, v);
+            inputs.set(&p, v);
         }
-        return Ok(InstanceView {
-            id: inst.id,
-            inputs: inputs,
-            outputs: inst.outputs.clone(),
-            provider_state: inst.provider_state.clone(),
-        });
+        let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
+        return match view {
+            Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
+                id: inst.id,
+                inputs: inputs,
+                outputs: outputs,
+                provider_state: provider_state,
+            })),
+            None if self.dry() => Ok(None),
+            None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
+        };
     }
 
     fn held_refs(&self, def: &NodeDef) -> Vec<HeldRef> {
@@ -1944,30 +1933,30 @@ impl<'a> Engine<'a> {
         return out;
     }
 
-    fn redact(&self, def: &NodeDef, inputs: &Json) -> Json {
+    fn redact(&self, def: &NodeDef, inputs: &Value) -> Value {
         let mut out = inputs.clone();
-        for (p, v) in json_leaves(inputs) {
-            if self.sensitive_at(def, &p) && !is_marker(&v) {
-                json_set(&mut out, &p, Json::String("<redacted>".into()));
+        for (p, v) in inputs.leaves() {
+            if self.sensitive_at(def, &p) && !v.is_marker() {
+                out.set(&p, Value::String("<redacted>".into()));
             }
         }
         return out;
     }
 
-    fn sensitive_at(&self, def: &NodeDef, p: &[String]) -> bool {
+    fn sensitive_at(&self, def: &NodeDef, p: &Path) -> bool {
         if self.schema_for(&def.type_id).input_sensitive(p, &def.overrides) {
             return true;
         }
         return def.inputs.refs().iter().any(|(rp, r)| {
             return (p.starts_with(rp) || rp.starts_with(p)) && self.work.get(&r.node).is_some_and(|w| {
-                return self.schema_for(&w.def.type_id).output_sensitive(&r.path);
+                return self.schema_for(&w.def.type_id).target_sensitive(&r.target);
             });
         });
     }
 
-    fn op_err(&self, n: &NodeId, action: &'static str, source: crate::error::OpError) -> ApplyError {
+    fn op_err(&self, n: &NodeId, action: Op, source: OpError) -> ApplyError {
         return ApplyError::Op {
-            node: n.to_string(),
+            node: n.clone(),
             descriptor: self.descriptor(n),
             action: action,
             source: source,
@@ -2069,20 +2058,20 @@ enum Prepared {
     Create {
         n: NodeId,
         def: Arc<NodeDef>,
-        inputs: Json,
+        inputs: Value,
     },
     Update {
         n: NodeId,
         def: Arc<NodeDef>,
         cur: Instance,
-        inputs: Json,
-        view: InstanceView,
+        inputs: Value,
+        view: Option<InstanceView>,
     },
     Delete {
         n: NodeId,
         i: InstanceId,
         inst: Instance,
-        params: Json,
+        params: Value,
         view: Option<InstanceView>,
     },
     Refresh {
@@ -2103,12 +2092,12 @@ impl Prepared {
         };
     }
 
-    fn action(&self) -> (&'static str, Option<InstanceId>) {
+    fn action(&self) -> (Op, Option<InstanceId>) {
         return match self {
-            Prepared::Create { .. } => ("create", None),
-            Prepared::Update { cur, .. } => ("update", Some(cur.id)),
-            Prepared::Delete { i, .. } => ("delete", Some(*i)),
-            Prepared::Refresh { i, .. } => ("refresh", Some(*i)),
+            Prepared::Create { .. } => (Op::Create, None),
+            Prepared::Update { cur, .. } => (Op::Update, Some(cur.id)),
+            Prepared::Delete { i, .. } => (Op::Delete, Some(*i)),
+            Prepared::Refresh { i, .. } => (Op::Refresh, Some(*i)),
         };
     }
 }
@@ -2122,46 +2111,45 @@ enum Outcome {
     Refreshed(Option<Observed>),
 }
 
-fn contains_marker(v: &Json) -> bool {
-    if is_marker(v) {
-        return true;
-    }
-    return match v {
-        Json::Object(m) => m.values().any(contains_marker),
-        Json::Array(a) => a.iter().any(contains_marker),
-        _ => false,
-    };
-}
-
-pub fn mirror_outputs(prior: &Json, inputs: &Json) -> Json {
+pub fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
     let mut outs = prior.clone();
-    for (p, v) in json_leaves(inputs) {
-        if json_get(prior, &p).is_some() {
-            json_set(&mut outs, &p, v);
+    for (p, v) in inputs.leaves() {
+        if prior.at(&p).is_some() {
+            outs.set(&p, v);
         }
     }
     return outs;
 }
 
+fn unresolved() -> OpError {
+    return OpError::Failed("inputs hold unresolved values".into());
+}
+
 fn call(p: &Prepared, ty: &dyn ResourceType, ctx: &OpContext, dry: bool) -> Result<Outcome, OpError> {
     return match p {
         Prepared::Create { inputs, .. } => {
-            if dry && contains_marker(inputs) {
-                return Ok(Outcome::Created(Created {
-                    outputs: unknown(),
-                    provider_state: Json::Null,
-                }));
-            }
-            ty.create(ctx, inputs).map(Outcome::Created)
+            let Some(json) = inputs.to_json() else {
+                if dry {
+                    return Ok(Outcome::Created(Created {
+                        outputs: Value::Unknown,
+                        provider_state: Value::Null,
+                    }));
+                }
+                return Err(unresolved());
+            };
+            ty.create(ctx, &json).map(Outcome::Created)
         },
         Prepared::Update { cur, inputs, view, .. } => {
-            if dry && (contains_marker(inputs) || contains_marker(&view.inputs) || contains_marker(&view.outputs)) {
-                return Ok(Outcome::Updated(Created {
-                    outputs: mirror_outputs(&cur.outputs, inputs),
-                    provider_state: cur.provider_state.clone(),
-                }));
-            }
-            match ty.update(ctx, view, inputs) {
+            let (Some(json), Some(view)) = (inputs.to_json(), view) else {
+                if dry {
+                    return Ok(Outcome::Updated(Created {
+                        outputs: mirror_outputs(&cur.outputs, inputs),
+                        provider_state: cur.provider_state.clone(),
+                    }));
+                }
+                return Err(unresolved());
+            };
+            match ty.update(ctx, view, &json) {
                 Ok(c) => Ok(Outcome::Updated(c)),
                 Err(OpError::RequiresReplace(why)) => Ok(Outcome::Escalate(why)),
                 Err(e) => Err(e),
@@ -2169,7 +2157,7 @@ fn call(p: &Prepared, ty: &dyn ResourceType, ctx: &OpContext, dry: bool) -> Resu
         },
         Prepared::Delete { params, view, .. } => {
             if let Some(view) = view {
-                ty.delete(ctx, view, params)?;
+                ty.delete(ctx, view, &params.to_json().ok_or_else(unresolved)?)?;
             }
             Ok(Outcome::Deleted)
         },
@@ -2177,21 +2165,21 @@ fn call(p: &Prepared, ty: &dyn ResourceType, ctx: &OpContext, dry: bool) -> Resu
     };
 }
 
-fn change(path: &[Seg], before: Option<&Json>, after: Option<Json>) -> Change {
+fn change(path: &Path, before: Option<&Value>, after: Option<Value>) -> Change {
     return Change {
-        path: path.to_vec(),
+        path: path.clone(),
         before: before.cloned(),
         after: after,
         sensitive: false,
     };
 }
 
-fn partial_json(p: &Partial) -> Json {
+fn partial_value(p: &Partial) -> Value {
     return match p {
         Partial::Known(v) => v.clone(),
-        Partial::Unknown | Partial::Skip => unknown(),
-        Partial::List(items) => Json::Array(items.iter().map(partial_json).collect()),
-        Partial::Map(m) => Json::Object(m.iter().map(|(k, v)| (k.clone(), partial_json(v))).collect()),
+        Partial::Unknown | Partial::Skip => Value::Unknown,
+        Partial::List(items) => Value::Array(items.iter().map(partial_value).collect()),
+        Partial::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), partial_value(v))).collect()),
     };
 }
 
@@ -2201,16 +2189,16 @@ struct Salts<'a> {
 }
 
 impl Salts<'_> {
-    fn same_expired(&self, marker: &Json, v: &Json) -> bool {
-        let Some(h) = expired_hash(marker) else {
+    fn same_expired(&self, marker: &Value, v: &Value) -> bool {
+        let Some(h) = marker.expired() else {
             return false;
         };
-        return expired_hash(v) == Some(h) || salted_hash(self.salt, v) == h;
+        return v.expired() == Some(h) || salted_hash(self.salt, v) == *h;
     }
 
-    fn same_redacted(&self, marker: &Json, v: &Json) -> bool {
-        if redacted_hash(v).is_some() {
-            return redacted_hash(marker) == redacted_hash(v);
+    fn same_redacted(&self, marker: &Value, v: &Value) -> bool {
+        if v.redacted().is_some() {
+            return marker.redacted() == v.redacted();
         }
         return self.red.is_some_and(|r| r.matches(marker, v));
     }
@@ -2275,18 +2263,18 @@ fn align(n: usize, m: usize, eq: impl Fn(usize, usize) -> bool) -> Vec<Align> {
     return out;
 }
 
-fn diff(salts: &Salts, stored: Option<&Json>, new: &Partial, path: &mut Vec<Seg>, out: &mut Vec<Change>) {
-    if let Some(s) = stored && redacted_hash(s).is_some() {
+fn diff(salts: &Salts, stored: Option<&Value>, new: &Partial, path: &mut Path, out: &mut Vec<Change>) {
+    if let Some(s) = stored && s.redacted().is_some() {
         let same = match fully_known(new) {
             Some(v) => salts.same_redacted(s, &v),
             None => false,
         };
         if !same {
-            out.push(change(path, stored, Some(partial_json(new))));
+            out.push(change(path, stored, Some(partial_value(new))));
         }
         return;
     }
-    if let Some(s) = stored && expired_hash(s).is_some() {
+    if let Some(s) = stored && s.expired().is_some() {
         if matches!(new, Partial::Skip) {
             return;
         }
@@ -2295,140 +2283,140 @@ fn diff(salts: &Salts, stored: Option<&Json>, new: &Partial, path: &mut Vec<Seg>
             None => false,
         };
         if !same {
-            out.push(change(path, stored, Some(partial_json(new))));
+            out.push(change(path, stored, Some(partial_value(new))));
         }
         return;
     }
     match new {
         Partial::Skip => { },
-        Partial::Unknown => out.push(change(path, stored, Some(unknown()))),
+        Partial::Unknown => out.push(change(path, stored, Some(Value::Unknown))),
         Partial::Known(v) => match stored {
             Some(s) => diff_json(salts, s, v, path, out),
             None => out.push(change(path, None, Some(v.clone()))),
         },
         Partial::List(items) => match stored {
-            Some(Json::Array(a)) if a.len() == items.len() => {
+            Some(Value::Array(a)) if a.len() == items.len() => {
                 for (i, item) in items.iter().enumerate() {
-                    path.push(Seg::Index(i));
+                    path.0.push(Seg::Index(i));
                     diff(salts, a.get(i), item, path, out);
-                    path.pop();
+                    path.0.pop();
                 }
             },
-            Some(Json::Array(a)) => {
-                let known: Vec<Option<Json>> = items.iter().map(fully_known).collect();
+            Some(Value::Array(a)) => {
+                let known: Vec<Option<Value>> = items.iter().map(fully_known).collect();
                 for al in align(a.len(), items.len(), |i, j| known[j].as_ref() == Some(&a[i])) {
                     match al {
                         Align::Pair(Some(i), Some(j)) => {
-                            path.push(Seg::Index(j));
+                            path.0.push(Seg::Index(j));
                             diff(salts, Some(&a[i]), &items[j], path, out);
-                            path.pop();
+                            path.0.pop();
                         },
                         Align::Pair(Some(i), None) => {
-                            path.push(Seg::Index(i));
+                            path.0.push(Seg::Index(i));
                             out.push(change(path, Some(&a[i]), None));
-                            path.pop();
+                            path.0.pop();
                         },
                         Align::Pair(None, Some(j)) => {
-                            path.push(Seg::Index(j));
-                            out.push(change(path, None, Some(partial_json(&items[j]))));
-                            path.pop();
+                            path.0.push(Seg::Index(j));
+                            out.push(change(path, None, Some(partial_value(&items[j]))));
+                            path.0.pop();
                         },
                         Align::Pair(None, None) => { },
                     }
                 }
             },
-            _ => out.push(change(path, stored, Some(partial_json(new)))),
+            _ => out.push(change(path, stored, Some(partial_value(new)))),
         },
         Partial::Map(m) => match stored {
-            Some(Json::Object(o)) => {
+            Some(Value::Object(o)) => {
                 for (k, item) in m {
-                    path.push(Seg::Key(k.clone()));
+                    path.0.push(Seg::Key(k.clone()));
                     diff(salts, o.get(k), item, path, out);
-                    path.pop();
+                    path.0.pop();
                 }
                 for (k, v) in o.iter().filter(|(k, _)| !m.contains_key(*k)) {
-                    path.push(Seg::Key(k.clone()));
+                    path.0.push(Seg::Key(k.clone()));
                     out.push(change(path, Some(v), None));
-                    path.pop();
+                    path.0.pop();
                 }
             },
-            _ => out.push(change(path, stored, Some(partial_json(new)))),
+            _ => out.push(change(path, stored, Some(partial_value(new)))),
         },
     }
 }
 
-fn fully_known(p: &Partial) -> Option<Json> {
+fn fully_known(p: &Partial) -> Option<Value> {
     return match p {
         Partial::Known(v) => Some(v.clone()),
         Partial::Unknown | Partial::Skip => None,
-        Partial::List(items) => items.iter().map(fully_known).collect::<Option<Vec<_>>>().map(Json::Array),
+        Partial::List(items) => items.iter().map(fully_known).collect::<Option<Vec<_>>>().map(Value::Array),
         Partial::Map(m) => {
-            let mut out = serde_json::Map::new();
+            let mut out = BTreeMap::new();
             for (k, v) in m {
                 out.insert(k.clone(), fully_known(v)?);
             }
-            Some(Json::Object(out))
+            Some(Value::Object(out))
         },
     };
 }
 
-fn diff_json(salts: &Salts, a: &Json, b: &Json, path: &mut Vec<Seg>, out: &mut Vec<Change>) {
-    if redacted_hash(a).is_some() {
+fn diff_json(salts: &Salts, a: &Value, b: &Value, path: &mut Path, out: &mut Vec<Change>) {
+    if a.redacted().is_some() {
         if !salts.same_redacted(a, b) {
             out.push(change(path, Some(a), Some(b.clone())));
         }
         return;
     }
-    if expired_hash(a).is_some() {
+    if a.expired().is_some() {
         if !salts.same_expired(a, b) {
             out.push(change(path, Some(a), Some(b.clone())));
         }
         return;
     }
-    if is_unknown(b) {
+    if b.is_unknown() {
         out.push(change(path, Some(a), Some(b.clone())));
         return;
     }
     match (a, b) {
-        (Json::Object(x), Json::Object(y)) => {
+        (Value::Object(x), Value::Object(y)) => {
             for (k, vb) in y {
-                path.push(Seg::Key(k.clone()));
+                path.0.push(Seg::Key(k.clone()));
                 match x.get(k) {
                     Some(va) => diff_json(salts, va, vb, path, out),
                     None => out.push(change(path, None, Some(vb.clone()))),
                 }
-                path.pop();
+                path.0.pop();
             }
             for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
-                path.push(Seg::Key(k.clone()));
+                path.0.push(Seg::Key(k.clone()));
                 out.push(change(path, Some(va), None));
-                path.pop();
+                path.0.pop();
             }
         },
-        (Json::Array(x), Json::Array(y)) if x.len() == y.len() => {
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
             for (i, (va, vb)) in x.iter().zip(y).enumerate() {
-                path.push(Seg::Index(i));
+                path.0.push(Seg::Index(i));
                 diff_json(salts, va, vb, path, out);
-                path.pop();
+                path.0.pop();
             }
         },
-        (Json::Array(x), Json::Array(y)) => {
+        (Value::Array(x), Value::Array(y)) => {
             for al in align(x.len(), y.len(), |i, j| x[i] == y[j]) {
                 match al {
                     Align::Pair(Some(i), Some(j)) => {
-                        path.push(Seg::Index(j));
+                        path.0.push(Seg::Index(j));
                         diff_json(salts, &x[i], &y[j], path, out);
-                        path.pop();
+                        path.0.pop();
                     },
                     Align::Pair(Some(i), None) => {
-                        path.push(Seg::Index(i));
+                        path.0.push(Seg::Index(i));
                         out.push(change(path, Some(&x[i]), None));
-                        path.pop();
+                        path.0.pop();
                     },
                     Align::Pair(None, Some(j)) => {
-                        path.push(Seg::Index(j));
+                        path.0.push(Seg::Index(j));
                         out.push(change(path, None, Some(y[j].clone())));
-                        path.pop();
+                        path.0.pop();
                     },
                     Align::Pair(None, None) => { },
                 }

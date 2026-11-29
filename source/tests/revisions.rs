@@ -10,7 +10,7 @@ use common::*;
 use serde_json::json;
 
 fn named_registry(cloud: &Arc<Cloud>) -> Registry {
-    return Registry::new().with("named", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace)));
+    return Registry::new().with("named", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace))).unwrap();
 }
 
 fn net_and_reader(net: &str, vm: &str, image: &str, weak: bool) -> Graph {
@@ -99,7 +99,9 @@ fn type_change_plan_redacts_sensitive_inputs() {
     let reg =
         Registry::new()
             .with("t1", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")))
-            .with("t2", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")));
+            .unwrap()
+            .with("t2", Mock::boxed(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")))
+            .unwrap();
     let mut state = State::new();
     let g1 = Graph::new().root_node(NodeDef::new("db", "t1", Expr::map([("password", Expr::lit("hunter2"))])));
     run(&g1, &mut state, &reg).unwrap();
@@ -202,7 +204,7 @@ fn stateless_helpers_compute_in_plans_and_applies() {
         return Ok(json!({
             "value": parts.join("-")
         }));
-    });
+    }).unwrap();
     let g =
         Graph::new()
             .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])))
@@ -230,8 +232,9 @@ fn stateless_helpers_compute_in_plans_and_applies() {
     assert_eq!(cloud.take_log(), vec![r#"create vm {"name":"vm-prod","size":1}"#]);
     assert!(plan(&g, &state, &reg).unwrap().is_empty());
     let typed =
-        Registry
-        ::new().with("upper", Box::new(Stateless::typed(|s: String| Ok::<_, OpError>(s.to_uppercase()))));
+        Registry::new()
+            .with("upper", Box::new(Stateless::typed(|s: String| Ok::<_, OpError>(s.to_uppercase()))))
+            .unwrap();
     let g = Graph::new().root_node(NodeDef::new("u", "upper", Expr::lit("abc")));
     let mut state = State::new();
     run(&g, &mut state, &typed).unwrap();
@@ -248,7 +251,7 @@ fn protect_refuses_deletes_before_any_provider_call() {
     cloud.take_log();
     let g2 = Graph::new().root_node(NodeDef::new("db", "thing", Expr::map([("image", Expr::lit("b"))])));
     let opts = Options::default().log(Log::silent()).protect("db");
-    assert!(matches!(plan_with(&g2, &state, &reg, &opts), Err(ApplyError::Protected(n)) if n == "db"));
+    assert!(matches!(plan_with(&g2, &state, &reg, &opts), Err(ApplyError::Protected(n)) if n.0 == "db"));
     let before = reload(&state);
     assert!(matches!(apply_with(&g2, &mut state, &reg, &opts), Err(ApplyError::Protected(_))));
     assert!(cloud.take_log().is_empty());
@@ -272,7 +275,11 @@ fn generation_pseudo_output_triggers_replacement_on_any_change() {
                 NodeDef::new(
                     "worker",
                     "thing",
-                    Expr::map([("image", Expr::lit("x")), ("restart_on", Expr::weak("cfg", GENERATION_PATH))]),
+                    Expr::map([("image", Expr::lit("x")), ("restart_on", Expr::Ref(Reference {
+                        node: "cfg".into(),
+                        target: Target::Generation,
+                        weak: true,
+                    }))]),
                 ),
             );
     };
@@ -293,11 +300,17 @@ fn generation_pseudo_output_triggers_replacement_on_any_change() {
 fn list_insertions_report_one_change_at_the_inserted_index() {
     let cloud = Cloud::new();
     let reg =
-        Registry
-        ::new().with(
-            "fw",
-            Mock::boxed(&cloud, Schema::new(ChangePolicy::Update).input("rules/*/port", ChangePolicy::Replace)),
-        );
+        Registry::new()
+            .with(
+                "fw",
+                Mock::boxed(
+                    &cloud,
+                    Schema::new(
+                        ChangePolicy::Update,
+                    ).input(Pattern::from("rules").any().key("port"), ChangePolicy::Replace),
+                ),
+            )
+            .unwrap();
     let mut state = State::new();
     let mk = |rules: serde_json::Value| NodeDef::new("fw", "fw", Expr::map([("rules", Expr::lit(rules))]));
     run(&Graph::new().root_node(mk(json!([{
@@ -316,11 +329,11 @@ fn list_insertions_report_one_change_at_the_inserted_index() {
         panic!("{report}");
     };
     assert_eq!(changes, &vec![Change {
-        path: vec![Seg::Key("rules".into()), Seg::Index(1)],
+        path: Path::from("rules").index(1),
         before: None,
         after: Some(json!({
             "port": 80
-        })),
+        }).into()),
         sensitive: false,
     }]);
     let report = plan(&Graph::new().root_node(mk(json!([{
@@ -330,7 +343,7 @@ fn list_insertions_report_one_change_at_the_inserted_index() {
         panic!("{report}");
     };
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, vec![Seg::Key("rules".into()), Seg::Index(1)]);
+    assert_eq!(changes[0].path, Path::from("rules").index(1));
     assert!(changes[0].after.is_none());
     let report = plan(&Graph::new().root_node(mk(json!([{
         "port": 22
@@ -340,7 +353,7 @@ fn list_insertions_report_one_change_at_the_inserted_index() {
     let Some(Action::Create { changes, .. }) = report.actions.first() else {
         panic!("positional edit of a port replaces: {report}");
     };
-    assert_eq!(changes[0].path, vec![Seg::Key("rules".into()), Seg::Index(1), Seg::Key("port".into())]);
+    assert_eq!(changes[0].path, Path::from("rules").index(1).key("port"));
 }
 
 #[test]
@@ -415,6 +428,6 @@ fn state_version_and_cancellation() {
     cloud.fail_once("update a");
     let g2 = Graph::new().root_node(NodeDef::new("a", "thing", Expr::map([("size", Expr::lit(2))])));
     let (r, events) = run_collect(&g2, &mut state, &reg);
-    assert!(matches!(r, Err(ApplyError::Op { action: "update", .. })));
-    assert!(events.iter().any(|e| matches!(e, Event::Failed { action: "update", .. })));
+    assert!(matches!(r, Err(ApplyError::Op { action: Op::Update, .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Failed { action: Op::Update, .. })));
 }

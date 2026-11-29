@@ -213,10 +213,10 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
     assert!(cred.current.is_none());
     assert_eq!(cred.last_inputs, Some(json!({
         "scope": "gke"
-    })));
+    }).into()));
     let text = serde_json::to_string(&state.to_json()).unwrap();
     assert!(!text.contains("tok-"), "{text}");
-    assert!(state.current(&"vm".into()).unwrap().inputs["token"]["$expired"].is_string());
+    assert!(state.current(&"vm".into()).unwrap().inputs["token"].expired().is_some());
     let created_vm = events.iter().find_map(|e| match e {
         Event::Created { node, inputs, .. } if node.0 == "vm" => Some(inputs.clone()),
         _ => None,
@@ -420,7 +420,7 @@ fn failed_create_leaves_consistent_state_and_resumes() {
     cloud.fail_once("create vm");
     let (r, events) = run_collect(&mk("b"), &mut state, &reg);
     let err = r.unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: "create", .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
     let net = state.node(&"net".into()).unwrap();
     assert_eq!(net.current.as_ref().unwrap().outputs["id"], json!("net-3"));
     assert_eq!(net.previous.len(), 1);

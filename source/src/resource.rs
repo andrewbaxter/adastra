@@ -1,4 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+    HashMap,
+    HashSet,
+};
 use crate::error::{
     ApplyError,
     OpError,
@@ -7,14 +12,16 @@ use crate::node::{
     ChangePolicy,
     FieldOverride,
     NodeId,
+    TypeId,
 };
 use crate::state::InstanceId;
 use crate::value::{
     Json,
+    PatSeg,
     Path,
-    path,
-    path_leads_to,
-    pattern_covers,
+    Pattern,
+    Target,
+    Value,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,8 +39,8 @@ pub struct OutputAttrs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     pub default_policy: ChangePolicy,
-    pub inputs: Vec<(Path, InputAttrs)>,
-    pub outputs: Vec<(Path, OutputAttrs)>,
+    pub inputs: Vec<(Pattern, InputAttrs)>,
+    pub outputs: Vec<(Pattern, OutputAttrs)>,
 }
 
 impl Default for Schema {
@@ -54,32 +61,32 @@ impl Schema {
         };
     }
 
-    pub fn input(mut self, pattern: &str, policy: ChangePolicy) -> Schema {
-        self.inputs.push((path(pattern), InputAttrs {
+    pub fn input(mut self, pattern: impl Into<Pattern>, policy: ChangePolicy) -> Schema {
+        self.inputs.push((pattern.into(), InputAttrs {
             policy: Some(policy),
             sensitive: false,
         }));
         return self;
     }
 
-    pub fn sensitive_input(mut self, pattern: &str) -> Schema {
-        self.inputs.push((path(pattern), InputAttrs {
+    pub fn sensitive_input(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.inputs.push((pattern.into(), InputAttrs {
             policy: None,
             sensitive: true,
         }));
         return self;
     }
 
-    pub fn expiring_output(mut self, pattern: &str) -> Schema {
-        self.outputs.push((path(pattern), OutputAttrs {
+    pub fn expiring_output(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.outputs.push((pattern.into(), OutputAttrs {
             expiring: true,
             sensitive: false,
         }));
         return self;
     }
 
-    pub fn sensitive_output(mut self, pattern: &str) -> Schema {
-        self.outputs.push((path(pattern), OutputAttrs {
+    pub fn sensitive_output(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.outputs.push((pattern.into(), OutputAttrs {
             sensitive: true,
             ..Default::default()
         }));
@@ -90,30 +97,20 @@ impl Schema {
         return self.outputs.iter().any(|(_, a)| a.expiring);
     }
 
-    pub fn output_expiring(&self, path: &[String]) -> bool {
-        return self
-            .outputs
-            .iter()
-            .any(|(p, a)| a.expiring && (pattern_covers(p, path) || path_leads_to(path, p)));
+    pub fn output_expiring(&self, path: &Path) -> bool {
+        return self.outputs.iter().any(|(p, a)| a.expiring && (p.covers(path) || p.reachable_from(path)));
     }
 
-    pub fn output_sensitive(&self, path: &[String]) -> bool {
-        return self
-            .outputs
-            .iter()
-            .any(|(p, a)| a.sensitive && (pattern_covers(p, path) || path_leads_to(path, p)));
+    pub fn output_sensitive(&self, path: &Path) -> bool {
+        return self.outputs.iter().any(|(p, a)| a.sensitive && (p.covers(path) || p.reachable_from(path)));
     }
 
-    pub fn input_policy(
-        &self,
-        path: &[String],
-        overrides: &std::collections::BTreeMap<String, FieldOverride>,
-    ) -> ChangePolicy {
+    pub fn input_policy(&self, path: &Path, overrides: &[FieldOverride]) -> ChangePolicy {
         let user =
             overrides
                 .iter()
-                .filter_map(|(p, o)| o.policy.map(|pol| (crate::value::path(p), pol)))
-                .filter(|(p, _)| pattern_covers(p, path))
+                .filter_map(|o| o.policy.map(|pol| (&o.path, pol)))
+                .filter(|(p, _)| p.covers(path))
                 .max_by_key(|(p, _)| p.len());
         if let Some((_, pol)) = user {
             return pol;
@@ -121,46 +118,118 @@ impl Schema {
         return self
             .inputs
             .iter()
-            .filter(|(p, a)| a.policy.is_some() && pattern_covers(p, path))
+            .filter(|(p, a)| a.policy.is_some() && p.covers(path))
             .max_by_key(|(p, _)| p.len())
             .and_then(|(_, a)| a.policy)
             .unwrap_or(self.default_policy);
     }
 
-    pub fn input_sensitive(
-        &self,
-        path: &[String],
-        overrides: &std::collections::BTreeMap<String, FieldOverride>,
-    ) -> bool {
-        return overrides.iter().any(|(p, o)| {
-            return o.sensitive == Some(true) && pattern_covers(&crate::value::path(p), path);
-        }) || self.inputs.iter().any(|(p, a)| a.sensitive && pattern_covers(p, path));
+    pub fn input_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
+        return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path)) ||
+            self.inputs.iter().any(|(p, a)| a.sensitive && p.covers(path));
     }
 
-    pub fn delete_param_sensitive(
-        &self,
-        path: &[String],
-        overrides: &std::collections::BTreeMap<String, FieldOverride>,
-    ) -> bool {
-        return overrides.iter().any(|(p, o)| {
-            return o.sensitive == Some(true) && pattern_covers(&crate::value::path(p), path);
-        });
+    pub fn delete_param_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
+        return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path));
     }
 
-    pub fn strip_expiring(&self, mut outputs: Json) -> Json {
+    pub fn target_expiring(&self, target: &Target) -> bool {
+        return target.output().is_some_and(|p| self.output_expiring(p));
+    }
+
+    pub fn target_sensitive(&self, target: &Target) -> bool {
+        return target.output().is_some_and(|p| self.output_sensitive(p));
+    }
+
+    pub fn strip_expiring(&self, mut outputs: Value) -> Value {
         for (p, a) in &self.outputs {
             if a.expiring {
-                crate::value::json_remove_pattern(&mut outputs, p);
+                outputs.remove_pattern(&p.0);
             }
         }
         return outputs;
     }
 }
 
+pub trait Shape {
+    fn input_schema(_prefix: &Pattern, _schema: &mut Schema) { }
+
+    fn output_schema(_prefix: &Pattern, _schema: &mut Schema) { }
+}
+
+macro_rules! leaf_shape{
+    ($($t: ty), *) => {
+        $(impl Shape for $t {
+        }) *
+    };
+}
+
+leaf_shape!((), String, bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, Json);
+
+impl<T: Shape> Shape for Option<T> {
+    fn input_schema(prefix: &Pattern, schema: &mut Schema) {
+        T::input_schema(prefix, schema);
+    }
+
+    fn output_schema(prefix: &Pattern, schema: &mut Schema) {
+        T::output_schema(prefix, schema);
+    }
+}
+
+impl<T: Shape> Shape for Box<T> {
+    fn input_schema(prefix: &Pattern, schema: &mut Schema) {
+        T::input_schema(prefix, schema);
+    }
+
+    fn output_schema(prefix: &Pattern, schema: &mut Schema) {
+        T::output_schema(prefix, schema);
+    }
+}
+
+macro_rules! element_shape{
+    ($($t: ty), *) => {
+        $(impl < T: Shape > Shape for $t {
+            fn input_schema(prefix: &Pattern, schema: &mut Schema) {
+                T::input_schema(&prefix.join(PatSeg::Any), schema);
+            }
+
+            fn output_schema(prefix: &Pattern, schema: &mut Schema) {
+                T::output_schema(&prefix.join(PatSeg::Any), schema);
+            }
+        }) *
+    };
+}
+
+element_shape!(Vec < T >, BTreeSet < T >, HashSet < T >, BTreeMap < String, T >, HashMap < String, T >);
+
+macro_rules! tuple_shape{
+    ($(($($t: ident: $i: tt), +)), *) => {
+        $(impl < $($t: Shape), + > Shape for($($t,) +) {
+            fn input_schema(prefix: & Pattern, schema: & mut Schema) {
+                $($t:: input_schema(& prefix.join(PatSeg:: Index($i)), schema);) +
+            }
+            fn output_schema(prefix: & Pattern, schema: & mut Schema) {
+                $($t:: output_schema(& prefix.join(PatSeg:: Index($i)), schema);) +
+            }
+        }) *
+    };
+}
+
+tuple_shape!(
+    (A: 0),
+    (A: 0, B: 1),
+    (A: 0, B: 1, C: 2),
+    (A: 0, B: 1, C: 2, D: 3),
+    (A: 0, B: 1, C: 2, D: 3, E: 4),
+    (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5),
+    (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6),
+    (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7)
+);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Created {
-    pub outputs: Json,
-    pub provider_state: Json,
+    pub outputs: Value,
+    pub provider_state: Value,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -210,7 +279,7 @@ pub trait ResourceType: Send + Sync {
 
 #[derive(Default)]
 pub struct Registry {
-    types: HashMap<String, Box<dyn ResourceType>>,
+    types: HashMap<TypeId, Box<dyn ResourceType>>,
 }
 
 impl Registry {
@@ -218,24 +287,29 @@ impl Registry {
         return Registry::default();
     }
 
-    pub fn register(&mut self, type_id: &str, ty: Box<dyn ResourceType>) {
-        self.types.insert(type_id.to_string(), ty);
+    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<(), ApplyError> {
+        let type_id = type_id.into();
+        if self.types.contains_key(&type_id) {
+            return Err(ApplyError::DuplicateType(type_id));
+        }
+        self.types.insert(type_id, ty);
+        return Ok(());
     }
 
-    pub fn with(mut self, type_id: &str, ty: Box<dyn ResourceType>) -> Registry {
-        self.register(type_id, ty);
-        return self;
+    pub fn with(mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<Registry, ApplyError> {
+        self.register(type_id, ty)?;
+        return Ok(self);
     }
 
-    pub fn get(&self, type_id: &str) -> Result<&dyn ResourceType, ApplyError> {
+    pub fn get(&self, type_id: &TypeId) -> Result<&dyn ResourceType, ApplyError> {
         return self
             .types
             .get(type_id)
             .map(|b| b.as_ref())
-            .ok_or_else(|| ApplyError::UnknownType(type_id.to_string()));
+            .ok_or_else(|| ApplyError::UnknownType(type_id.clone()));
     }
 
-    pub fn contains(&self, type_id: &str) -> bool {
+    pub fn contains(&self, type_id: &TypeId) -> bool {
         return self.types.contains_key(type_id);
     }
 }
