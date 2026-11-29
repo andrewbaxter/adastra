@@ -2,16 +2,15 @@
 name = "adastra"
 version = "0.1.0"
 edition = "2024"
-description = "Graph-based infrastructure applier: one apply function over a node/field graph"
+description = "Space age infrastructure as code"
+repository = "https://github.com/andrewbaxter/adastra"
 license = "MIT"
 
 [lints]
 workspace = true
 
 [features]
-# A command line for running a graph, with local file state storage.
 app = ["dep:aargvark", "dep:tokio"]
-# State storage in S3 or an S3-compatible service such as Google Cloud Storage.
 s3 = ["dep:hmac", "dep:reqwest"]
 
 [dependencies]
@@ -32,6 +31,5 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] 
 [workspace]
 members = ["exterra", "exterra/testgen", "examples/cloud-run-hello", "examples/flatcar-https", "examples/nat-gateways", "examples/nixos-image"]
 
-# rust-ai-lint is the linter; clippy's style rules contradict it.
 [workspace.lints.clippy]
 all = "allow"
