@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "adastra"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aargvark",
  "futures-util",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "cloud-run-hello"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "aargvark",
  "adastra",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "exterra-adastra"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aargvark",
  "adastra",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "exterra-adastra-testgen"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "adastra",
  "exterra-adastra",
@@ -677,7 +677,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flatcar-https"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "aargvark",
  "adastra",
@@ -1408,7 +1408,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "nat-gateways"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "aargvark",
  "adastra",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "nixos-image"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "aargvark",
  "adastra",
