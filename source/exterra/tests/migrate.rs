@@ -1,52 +1,16 @@
-use std::path::Path;
-use adastra_exterra::migrate::{
-    Address,
-    Schemas,
-    Step,
-    generate,
-    providers,
-    read_state,
-    traversal,
+use {
+    adastra_exterra::migrate::{
+        Address,
+        Schemas,
+        Step,
+        generate,
+        providers,
+        read_state,
+        traversal,
+    },
+    serde_json::json,
+    std::path::Path,
 };
-use serde_json::json;
-
-fn schemas() -> Vec<Schemas> {
-    let descs = ["fake_db_instance", "null_resource"].map(|name| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.json"));
-        return serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    }).to_vec();
-    return vec![Schemas {
-        module: "fake".to_string(),
-        descs: descs,
-    }];
-}
-
-#[test]
-fn traversals_and_addresses_parse() {
-    assert_eq!(
-        traversal("a.b[0][\"k.x\"].c"),
-        Some(
-            vec![
-                Step::Name("a".into()),
-                Step::Name("b".into()),
-                Step::Index(json!(0)),
-                Step::Index(json!("k.x")),
-                Step::Name("c".into())
-            ],
-        )
-    );
-    assert_eq!(traversal("upper(a.b)"), None);
-    assert_eq!(traversal("a.b + 1"), None);
-    let a = Address::parse("module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]").unwrap();
-    assert_eq!(a.module, vec![("net".to_string(), Some("\"eu\"".to_string())), ("inner".to_string(), None)]);
-    assert!(a.data);
-    assert_eq!(a.type_key(), "data.fake_db_instance");
-    assert_eq!(a.name, "main");
-    assert_eq!(a.index.as_deref(), Some("2"));
-    assert_eq!(a.to_string(), "module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]");
-    assert!(Address::parse("fake_db_instance").is_err());
-    assert!(Address::parse("fake_db_instance.a.b").is_err());
-}
 
 #[test]
 fn both_state_formats_read_to_the_same_instances() {
@@ -191,51 +155,17 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
 }
 
 #[test]
-fn state_values_become_literals_without_secrets_or_empty_defaults() {
-    let state = read_state(&json!({
-        "version": 4,
-        "resources":[{
-            "mode": "managed",
-            "type": "fake_db_instance",
-            "name": "db",
-            "provider": "provider[\"registry.terraform.io/test/fake\"]",
-            "instances":[{
-                "schema_version": 0,
-                "attributes": {
-                    "id": "db-1",
-                    "name": "main",
-                    "type": "",
-                    "size_gb": 10,
-                    "password": "hunter2",
-                    "labels": {
-                    },
-                    "users":[{
-                        "login": "admin",
-                        "secret": "s3cret"
-                    }],
-                    "endpoint": "db.example"
+fn missing_descriptions_are_an_error() {
+    let config = json!({
+        "resource": {
+            "google_dns_record_set": {
+                "a": {
                 }
-            }]
-        }]
-    })).unwrap();
-    let g = generate(&schemas(), None, Some(&state)).unwrap();
-    let code = &g.code;
-    assert!(!code.contains("hunter2") && !code.contains("s3cret"), "{code}");
-    assert!(
-        code.contains(
-            ".password(::std::env::var(\"FAKE_DB_INSTANCE_DB_PASSWORD\").expect(\"set FAKE_DB_INSTANCE_DB_PASSWORD to the value of fake_db_instance.db.password\"))"
-        ),
-        "{code}"
-    );
-    assert!(code.contains("secret: ::std::env::var(\"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\")"), "{code}");
-    assert!(
-        g.notes.iter().any(|n| n == "fake_db_instance.db.password: read from $FAKE_DB_INSTANCE_DB_PASSWORD"),
-        "{:?}",
-        g.notes
-    );
-    assert!(code.contains(".size_gb(10i64)"), "{code}");
-    assert!(code.contains("FakeDbInstanceProviderFields::new(todo!(\"provider fake.region is required\"))"), "{code}");
-    assert!(!code.contains(".type_(") && !code.contains(".labels(") && !code.contains("db-1"), "{code}");
+            }
+        }
+    });
+    let err = generate(&schemas(), Some(&config), None).unwrap_err();
+    assert_eq!(err.0, "no description for google_dns_record_set");
 }
 
 #[test]
@@ -288,16 +218,88 @@ fn provider_versions_come_from_the_lock_file_or_an_exact_pin() {
     assert!(err.0.contains("no exact version for registry.terraform.io/hashicorp/google"), "{err}");
 }
 
+fn schemas() -> Vec<Schemas> {
+    let descs = ["fake_db_instance", "null_resource"].map(|name| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/{name}.json"));
+        return serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    }).to_vec();
+    return vec![Schemas {
+        module: "fake".to_string(),
+        descs: descs,
+    }];
+}
+
 #[test]
-fn missing_descriptions_are_an_error() {
-    let config = json!({
-        "resource": {
-            "google_dns_record_set": {
-                "a": {
+fn state_values_become_literals_without_secrets_or_empty_defaults() {
+    let state = read_state(&json!({
+        "version": 4,
+        "resources":[{
+            "mode": "managed",
+            "type": "fake_db_instance",
+            "name": "db",
+            "provider": "provider[\"registry.terraform.io/test/fake\"]",
+            "instances":[{
+                "schema_version": 0,
+                "attributes": {
+                    "id": "db-1",
+                    "name": "main",
+                    "type": "",
+                    "size_gb": 10,
+                    "password": "hunter2",
+                    "labels": {
+                    },
+                    "users":[{
+                        "login": "admin",
+                        "secret": "s3cret"
+                    }],
+                    "endpoint": "db.example"
                 }
-            }
-        }
-    });
-    let err = generate(&schemas(), Some(&config), None).unwrap_err();
-    assert_eq!(err.0, "no description for google_dns_record_set");
+            }]
+        }]
+    })).unwrap();
+    let g = generate(&schemas(), None, Some(&state)).unwrap();
+    let code = &g.code;
+    assert!(!code.contains("hunter2") && !code.contains("s3cret"), "{code}");
+    assert!(
+        code.contains(
+            ".password(::std::env::var(\"FAKE_DB_INSTANCE_DB_PASSWORD\").expect(\"set FAKE_DB_INSTANCE_DB_PASSWORD to the value of fake_db_instance.db.password\"))"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("secret: ::std::env::var(\"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\")"), "{code}");
+    assert!(
+        g.notes.iter().any(|n| n == "fake_db_instance.db.password: read from $FAKE_DB_INSTANCE_DB_PASSWORD"),
+        "{:?}",
+        g.notes
+    );
+    assert!(code.contains(".size_gb(10i64)"), "{code}");
+    assert!(code.contains("FakeDbInstanceProviderFields::new(todo!(\"provider fake.region is required\"))"), "{code}");
+    assert!(!code.contains(".type_(") && !code.contains(".labels(") && !code.contains("db-1"), "{code}");
+}
+
+#[test]
+fn traversals_and_addresses_parse() {
+    assert_eq!(
+        traversal("a.b[0][\"k.x\"].c"),
+        Some(
+            vec![
+                Step::Name("a".into()),
+                Step::Name("b".into()),
+                Step::Index(json!(0)),
+                Step::Index(json!("k.x")),
+                Step::Name("c".into())
+            ],
+        )
+    );
+    assert_eq!(traversal("upper(a.b)"), None);
+    assert_eq!(traversal("a.b + 1"), None);
+    let a = Address::parse("module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]").unwrap();
+    assert_eq!(a.module, vec![("net".to_string(), Some("\"eu\"".to_string())), ("inner".to_string(), None)]);
+    assert!(a.data);
+    assert_eq!(a.type_key(), "data.fake_db_instance");
+    assert_eq!(a.name, "main");
+    assert_eq!(a.index.as_deref(), Some("2"));
+    assert_eq!(a.to_string(), "module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]");
+    assert!(Address::parse("fake_db_instance").is_err());
+    assert!(Address::parse("fake_db_instance.a.b").is_err());
 }

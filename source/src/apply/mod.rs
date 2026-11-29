@@ -3,165 +3,46 @@ mod engine;
 mod ready;
 mod resolve;
 
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
-};
-use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use crate::error::ApplyError;
-use crate::graph::{
-    Graph,
-    ValidGraph,
-};
-use crate::node::NodeId;
-use crate::observe::Log;
-use crate::resource::Registry;
-use crate::state::{
-    InstanceId,
-    State,
-};
-use crate::value::{
-    Path,
-    Value,
-};
-use self::engine::Engine;
 pub use self::diff::mirror_outputs;
 pub(crate) use self::ready::Item;
+use {
+    crate::{
+        error::ApplyError,
+        graph::{
+            Graph,
+            ValidGraph,
+        },
+        node::NodeId,
+        observe::Log,
+        resource::Registry,
+        state::{
+            InstanceId,
+            State,
+        },
+        value::{
+            Path,
+            Value,
+        },
+    },
+    self::engine::Engine,
+    std::{
+        collections::{
+            BTreeMap,
+            BTreeSet,
+        },
+        fmt,
+        sync::{
+            Arc,
+            atomic::AtomicBool,
+        },
+    },
+};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Report {
-    pub created: usize,
-    pub updated: usize,
-    pub deleted: usize,
-    pub forgotten: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Closure {
-    Exact,
-    Dependents,
-    Dependencies,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scope {
-    pub nodes: BTreeSet<NodeId>,
-    pub closure: Closure,
-}
-
-impl Scope {
-    pub fn exact<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
-        return Scope {
-            nodes: nodes.into_iter().map(Into::into).collect(),
-            closure: Closure::Exact,
-        };
-    }
-
-    pub fn dependents<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
-        return Scope {
-            closure: Closure::Dependents,
-            ..Scope::exact(nodes)
-        };
-    }
-
-    pub fn dependencies<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
-        return Scope {
-            closure: Closure::Dependencies,
-            ..Scope::exact(nodes)
-        };
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Options {
-    pub parallelism: usize,
-    pub replace: BTreeSet<NodeId>,
-    pub protect: BTreeSet<NodeId>,
-    pub log: Log,
-    pub cancel: Option<Arc<AtomicBool>>,
-    pub scope: Option<Scope>,
-}
-
-impl Options {
-    pub fn log(mut self, log: Log) -> Options {
-        self.log = log;
-        return self;
-    }
-
-    pub fn parallelism(mut self, n: usize) -> Options {
-        self.parallelism = n;
-        return self;
-    }
-
-    pub fn replace(mut self, node: impl Into<NodeId>) -> Options {
-        self.replace.insert(node.into());
-        return self;
-    }
-
-    pub fn protect(mut self, node: impl Into<NodeId>) -> Options {
-        self.protect.insert(node.into());
-        return self;
-    }
-
-    pub fn cancel(mut self, flag: Arc<AtomicBool>) -> Options {
-        self.cancel = Some(flag);
-        return self;
-    }
-
-    pub fn scope(mut self, scope: Scope) -> Options {
-        self.scope = Some(scope);
-        return self;
-    }
-
-    fn validate(&self, graph: Option<&ValidGraph>, state: &State) -> Result<(), ApplyError> {
-        for n in &self.replace {
-            if !graph.is_some_and(|g| g.nodes.contains_key(n)) && !state.nodes.contains_key(n) {
-                return Err(ApplyError::Invalid(format!("replace names {n}, which is in neither graph nor state")));
-            }
-        }
-        for n in &self.protect {
-            if !graph.is_some_and(|g| g.nodes.contains_key(n)) && !state.nodes.contains_key(n) {
-                return Err(ApplyError::Invalid(format!("protect names {n}, which is in neither graph nor state")));
-            }
-        }
-        return Ok(());
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RefreshReport {
-    pub refreshed: usize,
-    pub drifted: usize,
-    pub vanished: usize,
-    pub forgotten: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub path: Path,
-    pub before: Option<Value>,
-    pub after: Option<Value>,
-    pub sensitive: bool,
-}
-
-impl fmt::Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn side(v: &Option<Value>) -> String {
-            return match v {
-                Some(v) => v.to_string(),
-                None => "(none)".to_string(),
-            };
-        }
-
-        if self.path.is_empty() {
-            f.write_str("<root>")?;
-        } else {
-            write!(f, "{}", self.path)?;
-        }
-        return write!(f, ": {} -> {}", side(&self.before), side(&self.after));
-    }
+pub(crate) trait Mode: Sync {
+    fn deletes(&self) -> bool;
+    fn dry(&self) -> bool;
+    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item;
+    fn log(&self, options: &Options) -> Log;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,13 +55,6 @@ pub enum Action {
         replaces: Option<InstanceId>,
         forced: bool,
     },
-    Update {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-        inputs: Value,
-        changes: Vec<Change>,
-    },
     Delete {
         node: NodeId,
         descriptor: String,
@@ -189,6 +63,13 @@ pub enum Action {
     Forget {
         node: NodeId,
         descriptor: String,
+    },
+    Update {
+        node: NodeId,
+        descriptor: String,
+        instance: InstanceId,
+        inputs: Value,
+        changes: Vec<Change>,
     },
 }
 
@@ -233,131 +114,8 @@ impl fmt::Display for Action {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PlanReport {
-    pub actions: Vec<Action>,
-}
-
-impl PlanReport {
-    pub fn is_empty(&self) -> bool {
-        return self.actions.is_empty();
-    }
-}
-
-impl fmt::Display for PlanReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.actions.is_empty() {
-            return f.write_str("no changes");
-        }
-        for a in &self.actions {
-            writeln!(f, "{a}")?;
-        }
-        return Ok(());
-    }
-}
-
-pub(crate) trait Mode: Sync {
-    fn dry(&self) -> bool;
-    fn deletes(&self) -> bool;
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item;
-    fn log(&self, options: &Options) -> Log;
-}
-struct ApplyMode;
-
-impl Mode for ApplyMode {
-    fn dry(&self) -> bool {
-        return false;
-    }
-
-    fn deletes(&self) -> bool {
-        return true;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Delete(node.clone(), instance);
-    }
-
-    fn log(&self, options: &Options) -> Log {
-        return options.log.clone();
-    }
-}
-struct PlanMode;
-
-impl Mode for PlanMode {
-    fn dry(&self) -> bool {
-        return true;
-    }
-
-    fn deletes(&self) -> bool {
-        return true;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Delete(node.clone(), instance);
-    }
-
-    fn log(&self, _options: &Options) -> Log {
-        return Log::silent();
-    }
-}
-struct RefreshMode;
-
-impl Mode for RefreshMode {
-    fn dry(&self) -> bool {
-        return false;
-    }
-
-    fn deletes(&self) -> bool {
-        return false;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Refresh(node.clone(), instance);
-    }
-
-    fn log(&self, options: &Options) -> Log {
-        return options.log.clone();
-    }
-}
-
-#[derive(Debug)]
-pub struct Outcome<R> {
-    pub state: State,
-    pub report: R,
-    pub error: Option<ApplyError>,
-}
-
-impl<R> Outcome<R> {
-    pub fn into_parts(self) -> (State, Result<R, ApplyError>) {
-        return (self.state, match self.error {
-            Some(e) => Err(e),
-            None => Ok(self.report),
-        });
-    }
-
-    pub fn store(self, into: &mut State) -> Result<R, ApplyError> {
-        let (state, result) = self.into_parts();
-        *into = state;
-        return result;
-    }
-}
-
 pub fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<Report> {
     return apply_with(graph, state, registry, &Options::default());
-}
-
-pub fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
-    let valid = match graph.validate(registry) {
-        Ok(v) => v,
-        Err(e) => {
-            return Outcome {
-                state: state,
-                report: Report::default(),
-                error: Some(e),
-            };
-        },
-    };
-    return apply_valid(&valid, state, registry, options);
 }
 
 pub fn apply_valid(graph: &ValidGraph, mut state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
@@ -389,18 +147,152 @@ pub fn apply_valid(graph: &ValidGraph, mut state: State, registry: &Registry, op
     };
 }
 
-pub fn plan(graph: &Graph, state: &State, registry: &Registry) -> Result<PlanReport, ApplyError> {
-    return plan_with(graph, state, registry, &Options::default());
+pub fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
+    let valid = match graph.validate(registry) {
+        Ok(v) => v,
+        Err(e) => {
+            return Outcome {
+                state: state,
+                report: Report::default(),
+                error: Some(e),
+            };
+        },
+    };
+    return apply_valid(&valid, state, registry, options);
+}
+struct ApplyMode;
+
+impl Mode for ApplyMode {
+    fn deletes(&self) -> bool {
+        return true;
+    }
+
+    fn dry(&self) -> bool {
+        return false;
+    }
+
+    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+        return Item::Delete(node.clone(), instance);
+    }
+
+    fn log(&self, options: &Options) -> Log {
+        return options.log.clone();
+    }
 }
 
-pub fn plan_with(
-    graph: &Graph,
-    state: &State,
-    registry: &Registry,
-    options: &Options,
-) -> Result<PlanReport, ApplyError> {
-    let valid = graph.validate(registry)?;
-    return plan_valid(&valid, state, registry, options);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub after: Option<Value>,
+    pub before: Option<Value>,
+    pub path: Path,
+    pub sensitive: bool,
+}
+
+impl fmt::Display for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn side(v: &Option<Value>) -> String {
+            return match v {
+                Some(v) => v.to_string(),
+                None => "(none)".to_string(),
+            };
+        }
+
+        if self.path.is_empty() {
+            f.write_str("<root>")?;
+        } else {
+            write!(f, "{}", self.path)?;
+        }
+        return write!(f, ": {} -> {}", side(&self.before), side(&self.after));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closure {
+    Dependencies,
+    Dependents,
+    Exact,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub log: Log,
+    pub parallelism: usize,
+    pub protect: BTreeSet<NodeId>,
+    pub replace: BTreeSet<NodeId>,
+    pub scope: Option<Scope>,
+}
+
+impl Options {
+    pub fn cancel(mut self, flag: Arc<AtomicBool>) -> Options {
+        self.cancel = Some(flag);
+        return self;
+    }
+
+    pub fn log(mut self, log: Log) -> Options {
+        self.log = log;
+        return self;
+    }
+
+    pub fn parallelism(mut self, n: usize) -> Options {
+        self.parallelism = n;
+        return self;
+    }
+
+    pub fn protect(mut self, node: impl Into<NodeId>) -> Options {
+        self.protect.insert(node.into());
+        return self;
+    }
+
+    pub fn replace(mut self, node: impl Into<NodeId>) -> Options {
+        self.replace.insert(node.into());
+        return self;
+    }
+
+    pub fn scope(mut self, scope: Scope) -> Options {
+        self.scope = Some(scope);
+        return self;
+    }
+
+    fn validate(&self, graph: Option<&ValidGraph>, state: &State) -> Result<(), ApplyError> {
+        for n in &self.replace {
+            if !graph.is_some_and(|g| g.nodes.contains_key(n)) && !state.nodes.contains_key(n) {
+                return Err(ApplyError::Invalid(format!("replace names {n}, which is in neither graph nor state")));
+            }
+        }
+        for n in &self.protect {
+            if !graph.is_some_and(|g| g.nodes.contains_key(n)) && !state.nodes.contains_key(n) {
+                return Err(ApplyError::Invalid(format!("protect names {n}, which is in neither graph nor state")));
+            }
+        }
+        return Ok(());
+    }
+}
+
+#[derive(Debug)]
+pub struct Outcome<R> {
+    pub error: Option<ApplyError>,
+    pub report: R,
+    pub state: State,
+}
+
+impl<R> Outcome<R> {
+    pub fn into_parts(self) -> (State, Result<R, ApplyError>) {
+        return (self.state, match self.error {
+            Some(e) => Err(e),
+            None => Ok(self.report),
+        });
+    }
+
+    pub fn store(self, into: &mut State) -> Result<R, ApplyError> {
+        let (state, result) = self.into_parts();
+        *into = state;
+        return result;
+    }
+}
+
+pub fn plan(graph: &Graph, state: &State, registry: &Registry) -> Result<PlanReport, ApplyError> {
+    return plan_with(graph, state, registry, &Options::default());
 }
 
 pub fn plan_valid(
@@ -415,6 +307,58 @@ pub fn plan_valid(
     engine.run()?;
     engine.finalize()?;
     return Ok(PlanReport { actions: engine.actions });
+}
+
+pub fn plan_with(
+    graph: &Graph,
+    state: &State,
+    registry: &Registry,
+    options: &Options,
+) -> Result<PlanReport, ApplyError> {
+    let valid = graph.validate(registry)?;
+    return plan_valid(&valid, state, registry, options);
+}
+struct PlanMode;
+
+impl Mode for PlanMode {
+    fn deletes(&self) -> bool {
+        return true;
+    }
+
+    fn dry(&self) -> bool {
+        return true;
+    }
+
+    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+        return Item::Delete(node.clone(), instance);
+    }
+
+    fn log(&self, _options: &Options) -> Log {
+        return Log::silent();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanReport {
+    pub actions: Vec<Action>,
+}
+
+impl PlanReport {
+    pub fn is_empty(&self) -> bool {
+        return self.actions.is_empty();
+    }
+}
+
+impl fmt::Display for PlanReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.actions.is_empty() {
+            return f.write_str("no changes");
+        }
+        for a in &self.actions {
+            writeln!(f, "{a}")?;
+        }
+        return Ok(());
+    }
 }
 
 pub fn refresh(state: State, registry: &Registry) -> Outcome<RefreshReport> {
@@ -510,4 +454,68 @@ pub fn refresh_with(mut state: State, registry: &Registry, options: &Options) ->
         report: report,
         error: error,
     };
+}
+struct RefreshMode;
+
+impl Mode for RefreshMode {
+    fn deletes(&self) -> bool {
+        return false;
+    }
+
+    fn dry(&self) -> bool {
+        return false;
+    }
+
+    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+        return Item::Refresh(node.clone(), instance);
+    }
+
+    fn log(&self, options: &Options) -> Log {
+        return options.log.clone();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    pub drifted: usize,
+    pub forgotten: usize,
+    pub refreshed: usize,
+    pub vanished: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub created: usize,
+    pub deleted: usize,
+    pub forgotten: usize,
+    pub updated: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub closure: Closure,
+    pub nodes: BTreeSet<NodeId>,
+}
+
+impl Scope {
+    pub fn dependencies<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+        return Scope {
+            closure: Closure::Dependencies,
+            ..Scope::exact(nodes)
+        };
+    }
+
+    pub fn dependents<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+        return Scope {
+            closure: Closure::Dependents,
+            ..Scope::exact(nodes)
+        };
+    }
+
+    pub fn exact<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+        return Scope {
+            nodes: nodes.into_iter().map(Into::into).collect(),
+            closure: Closure::Exact,
+        };
+    }
 }

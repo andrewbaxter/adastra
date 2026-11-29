@@ -1,92 +1,178 @@
-use std::path::Path;
-use adastra::{
-    Field,
-    Graph,
-    OpContext,
-    OpError,
-    Pure,
-    Registry,
-    State,
-    inputs,
-    outputs,
-};
-use adastra_exterra::Host;
-use serde::Serialize;
-use sha2::{
-    Digest,
-    Sha256,
-};
-use crate::google::GoogleProviderFields;
-use crate::google::google_certificate_manager_certificate::{
-    GoogleCertificateManagerCertificate,
-    GoogleCertificateManagerCertificateInputsManagedInputFields,
-};
-use crate::google::google_certificate_manager_certificate_map::GoogleCertificateManagerCertificateMap;
-use crate::google::google_certificate_manager_certificate_map_entry::GoogleCertificateManagerCertificateMapEntry;
-use crate::google::google_certificate_manager_dns_authorization::GoogleCertificateManagerDnsAuthorization;
-use crate::google::google_compute_backend_service::{
-    GoogleComputeBackendService,
-    GoogleComputeBackendServiceInputsBackendInputFields,
-};
-use crate::google::google_compute_firewall::{
-    GoogleComputeFirewall,
-    GoogleComputeFirewallInputsAllowInputFields,
-};
-use crate::google::google_compute_global_address::GoogleComputeGlobalAddress;
-use crate::google::google_compute_global_forwarding_rule::GoogleComputeGlobalForwardingRule;
-use crate::google::google_compute_health_check::{
-    GoogleComputeHealthCheck,
-    GoogleComputeHealthCheckInputsHttpHealthCheckInputFields,
-};
-use crate::google::google_compute_instance::{
-    GoogleComputeInstance,
-    GoogleComputeInstanceInputsBootDiskInputFields,
-    GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
-    GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
-    GoogleComputeInstanceInputsNetworkInterfaceInputFields,
-};
-use crate::google::google_compute_instance_group::{
-    GoogleComputeInstanceGroup,
-    GoogleComputeInstanceGroupInputsNamedPortInputFields,
-};
-use crate::google::google_compute_target_https_proxy::GoogleComputeTargetHttpsProxy;
-use crate::google::google_compute_url_map::GoogleComputeUrlMap;
-use crate::google::google_dns_record_set::GoogleDnsRecordSet;
-use crate::google::google_project_service::GoogleProjectService;
-
 mod google {
     include!(concat!(env!("OUT_DIR"), "/google.rs"));
 }
 
-const PROJECT: &str = "my-project";
-const ZONE: &str = "us-central1-a";
-const DOMAIN: &str = "hello.example.com";
-const DNS_PROJECT: &str = "my-project";
-const DNS_ZONE: &str = "my-zone";
-const STATE: &str = "state.json";
+#[cfg(test)]
+mod tests {
+    use {
+        adastra::{
+            ChangePolicy,
+            Created,
+            Graph,
+            InstanceView,
+            Json,
+            Log,
+            OpContext,
+            OpError,
+            Options,
+            Registry,
+            ResourceType,
+            Schema,
+            State,
+            Value,
+        },
+        serde_json::json,
+        std::sync::{
+            Arc,
+            Mutex,
+        },
+        super::CertificateMapUri,
+    };
 
-#[derive(Serialize)]
-struct Ignition {
-    ignition: IgnitionVersion,
-    systemd: Systemd,
+    #[test]
+    fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let graph = super::graph("flatcar-a").unwrap();
+        let mut registry = Registry::new().with_pure(CertificateMapUri).unwrap();
+        for def in &graph.nodes {
+            if def.type_id.0.starts_with("exterra:") && !registry.contains(&def.type_id) {
+                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+            }
+        }
+        let options = Options {
+            log: Log::silent(),
+            ..Options::default()
+        };
+        let take = || std::mem::take(&mut *log.lock().unwrap());
+        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
+        result.unwrap();
+        take();
+        let (state, result) =
+            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).into_parts();
+        result.unwrap();
+        let replaced = take();
+        assert_eq!(replaced.len(), 3, "{replaced:?}");
+        assert!(replaced[0].starts_with("create instance"), "{replaced:?}");
+        assert_eq!(replaced[1], "update instance_group", "{replaced:?}");
+        assert!(replaced[2].starts_with("delete instance instance-"), "{replaced:?}");
+        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        result.unwrap();
+        assert!(state.nodes.is_empty());
+    }
+
+    struct Mock {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ResourceType for Mock {
+        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+            let mut log = self.log.lock().unwrap();
+            log.push(format!("create {}", ctx.node));
+            let id = format!("{}-{}", ctx.node, log.len());
+            let mut outputs = inputs.clone();
+            outputs["id"] = json!(id);
+            outputs["self_link"] = json!(id);
+            outputs["address"] = json!(format!("203.0.113.{}", log.len()));
+            outputs["dns_resource_record"] = json!([{
+                "name": "_acme-challenge.hello.example.com.",
+                "type": "CNAME",
+                "data": "x.authorize.goog."
+            }]);
+            return Ok(Created {
+                outputs: Value::from(outputs),
+                provider_state: Value::Null,
+            });
+        }
+
+        fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+            self
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("delete {} {}", ctx.node, instance.outputs["id"].as_str().unwrap()));
+            return Ok(());
+        }
+
+        fn schema(&self) -> Schema {
+            return Schema::new(ChangePolicy::Update);
+        }
+
+        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+            if instance.inputs.get("name") != inputs.get("name") {
+                return Err(OpError::RequiresReplace("name".into()));
+            }
+            self.log.lock().unwrap().push(format!("update {}", ctx.node));
+            let mut outputs = instance.outputs.clone();
+            for (k, v) in inputs.as_object().unwrap() {
+                outputs[k] = v.clone();
+            }
+            return Ok(Created {
+                outputs: Value::from(outputs),
+                provider_state: Value::Null,
+            });
+        }
+    }
 }
 
-#[derive(Serialize)]
-struct IgnitionVersion {
-    version: &'static str,
-}
-
-#[derive(Serialize)]
-struct Systemd {
-    units: Vec<Unit>,
-}
-
-#[derive(Serialize)]
-struct Unit {
-    name: &'static str,
-    enabled: bool,
-    contents: String,
-}
+use {
+    adastra::{
+        Field,
+        Graph,
+        OpContext,
+        OpError,
+        Pure,
+        Registry,
+        State,
+        inputs,
+        outputs,
+    },
+    adastra_exterra::Host,
+    crate::google::{
+        GoogleProviderFields,
+        google_certificate_manager_certificate::{
+            GoogleCertificateManagerCertificate,
+            GoogleCertificateManagerCertificateInputsManagedInputFields,
+        },
+        google_certificate_manager_certificate_map::GoogleCertificateManagerCertificateMap,
+        google_certificate_manager_certificate_map_entry::GoogleCertificateManagerCertificateMapEntry,
+        google_certificate_manager_dns_authorization::GoogleCertificateManagerDnsAuthorization,
+        google_compute_backend_service::{
+            GoogleComputeBackendService,
+            GoogleComputeBackendServiceInputsBackendInputFields,
+        },
+        google_compute_firewall::{
+            GoogleComputeFirewall,
+            GoogleComputeFirewallInputsAllowInputFields,
+        },
+        google_compute_global_address::GoogleComputeGlobalAddress,
+        google_compute_global_forwarding_rule::GoogleComputeGlobalForwardingRule,
+        google_compute_health_check::{
+            GoogleComputeHealthCheck,
+            GoogleComputeHealthCheckInputsHttpHealthCheckInputFields,
+        },
+        google_compute_instance::{
+            GoogleComputeInstance,
+            GoogleComputeInstanceInputsBootDiskInputFields,
+            GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
+            GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
+            GoogleComputeInstanceInputsNetworkInterfaceInputFields,
+        },
+        google_compute_instance_group::{
+            GoogleComputeInstanceGroup,
+            GoogleComputeInstanceGroupInputsNamedPortInputFields,
+        },
+        google_compute_target_https_proxy::GoogleComputeTargetHttpsProxy,
+        google_compute_url_map::GoogleComputeUrlMap,
+        google_dns_record_set::GoogleDnsRecordSet,
+        google_project_service::GoogleProjectService,
+    },
+    serde::Serialize,
+    sha2::{
+        Digest,
+        Sha256,
+    },
+    std::path::Path,
+};
 
 inputs!{
     #[derive(Clone, Debug)] struct CertificateMapUriInputs => CertificateMapUriFields {
@@ -99,6 +185,14 @@ outputs!{
         uri: String,
     }
 }
+
+const DNS_PROJECT: &str = "my-project";
+const DNS_ZONE: &str = "my-zone";
+const DOMAIN: &str = "hello.example.com";
+const PROJECT: &str = "my-project";
+const STATE: &str = "state.json";
+const ZONE: &str = "us-central1-a";
+
 struct CertificateMapUri;
 
 impl Pure for CertificateMapUri {
@@ -319,6 +413,17 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     return Ok(graph);
 }
 
+#[derive(Serialize)]
+struct Ignition {
+    ignition: IgnitionVersion,
+    systemd: Systemd,
+}
+
+#[derive(Serialize)]
+struct IgnitionVersion {
+    version: &'static str,
+}
+
 fn main() -> Result<(), anyhow::Error> {
     let command = std::env::args().nth(1).unwrap_or_default();
     let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
@@ -354,112 +459,14 @@ fn main() -> Result<(), anyhow::Error> {
     return Ok(());
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::{
-        Arc,
-        Mutex,
-    };
-    use adastra::{
-        ChangePolicy,
-        Created,
-        Graph,
-        InstanceView,
-        Json,
-        Log,
-        OpContext,
-        OpError,
-        Options,
-        Registry,
-        ResourceType,
-        Schema,
-        State,
-        Value,
-    };
-    use serde_json::json;
-    use super::CertificateMapUri;
+#[derive(Serialize)]
+struct Systemd {
+    units: Vec<Unit>,
+}
 
-    struct Mock {
-        log: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl ResourceType for Mock {
-        fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
-        }
-
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-            let mut log = self.log.lock().unwrap();
-            log.push(format!("create {}", ctx.node));
-            let id = format!("{}-{}", ctx.node, log.len());
-            let mut outputs = inputs.clone();
-            outputs["id"] = json!(id);
-            outputs["self_link"] = json!(id);
-            outputs["address"] = json!(format!("203.0.113.{}", log.len()));
-            outputs["dns_resource_record"] = json!([{
-                "name": "_acme-challenge.hello.example.com.",
-                "type": "CNAME",
-                "data": "x.authorize.goog."
-            }]);
-            return Ok(Created {
-                outputs: Value::from(outputs),
-                provider_state: Value::Null,
-            });
-        }
-
-        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-            if instance.inputs.get("name") != inputs.get("name") {
-                return Err(OpError::RequiresReplace("name".into()));
-            }
-            self.log.lock().unwrap().push(format!("update {}", ctx.node));
-            let mut outputs = instance.outputs.clone();
-            for (k, v) in inputs.as_object().unwrap() {
-                outputs[k] = v.clone();
-            }
-            return Ok(Created {
-                outputs: Value::from(outputs),
-                provider_state: Value::Null,
-            });
-        }
-
-        fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
-            self
-                .log
-                .lock()
-                .unwrap()
-                .push(format!("delete {} {}", ctx.node, instance.outputs["id"].as_str().unwrap()));
-            return Ok(());
-        }
-    }
-
-    #[test]
-    fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let graph = super::graph("flatcar-a").unwrap();
-        let mut registry = Registry::new().with_pure(CertificateMapUri).unwrap();
-        for def in &graph.nodes {
-            if def.type_id.0.starts_with("exterra:") && !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
-            }
-        }
-        let options = Options {
-            log: Log::silent(),
-            ..Options::default()
-        };
-        let take = || std::mem::take(&mut *log.lock().unwrap());
-        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
-        result.unwrap();
-        take();
-        let (state, result) =
-            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).into_parts();
-        result.unwrap();
-        let replaced = take();
-        assert_eq!(replaced.len(), 3, "{replaced:?}");
-        assert!(replaced[0].starts_with("create instance"), "{replaced:?}");
-        assert_eq!(replaced[1], "update instance_group", "{replaced:?}");
-        assert!(replaced[2].starts_with("delete instance instance-"), "{replaced:?}");
-        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
-        result.unwrap();
-        assert!(state.nodes.is_empty());
-    }
+#[derive(Serialize)]
+struct Unit {
+    contents: String,
+    enabled: bool,
+    name: &'static str,
 }

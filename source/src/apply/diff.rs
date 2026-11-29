@@ -1,69 +1,16 @@
-use std::collections::BTreeMap;
-use crate::sanitize::salted_hash;
-use crate::state::Redaction;
-use crate::value::{
-    Path,
-    Seg,
-    Value,
+use {
+    crate::{
+        sanitize::salted_hash,
+        state::Redaction,
+        value::{
+            Path,
+            Seg,
+            Value,
+        },
+    },
+    std::collections::BTreeMap,
+    super::Change,
 };
-use super::Change;
-
-pub(super) enum Partial {
-    Known(Value),
-    Unknown,
-    Skip,
-    List(Vec<Partial>),
-    Map(BTreeMap<String, Partial>),
-}
-
-pub fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
-    let mut outs = prior.clone();
-    for (p, v) in inputs.leaves() {
-        if prior.at(&p).is_some() {
-            outs.set(&p, v);
-        }
-    }
-    return outs;
-}
-
-fn change(path: &Path, before: Option<&Value>, after: Option<Value>) -> Change {
-    return Change {
-        path: path.clone(),
-        before: before.cloned(),
-        after: after,
-        sensitive: false,
-    };
-}
-
-pub(super) fn partial_value(p: &Partial) -> Value {
-    return match p {
-        Partial::Known(v) => v.clone(),
-        Partial::Unknown | Partial::Skip => Value::Unknown,
-        Partial::List(items) => Value::Array(items.iter().map(partial_value).collect()),
-        Partial::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), partial_value(v))).collect()),
-    };
-}
-
-pub(super) struct Salts<'a> {
-    pub red: Option<&'a Redaction>,
-    pub salt: &'a str,
-}
-
-impl Salts<'_> {
-    fn same_expired(&self, marker: &Value, v: &Value) -> bool {
-        let Some(h) = marker.expired() else {
-            return false;
-        };
-        return v.expired() == Some(h) || salted_hash(self.salt, v) == *h;
-    }
-
-    fn same_redacted(&self, marker: &Value, v: &Value) -> bool {
-        if v.redacted().is_some() {
-            return marker.redacted() == v.redacted();
-        }
-        return self.red.is_some_and(|r| r.matches(marker, v));
-    }
-}
 
 struct Align(Option<usize>, Option<usize>);
 
@@ -120,6 +67,15 @@ fn align(n: usize, m: usize, eq: impl Fn(usize, usize) -> bool) -> Vec<Align> {
     inserted.extend(j .. m);
     flush(&mut removed, &mut inserted, &mut out);
     return out;
+}
+
+fn change(path: &Path, before: Option<&Value>, after: Option<Value>) -> Change {
+    return Change {
+        path: path.clone(),
+        before: before.cloned(),
+        after: after,
+        sensitive: false,
+    };
 }
 
 pub(super) fn diff(salts: &Salts, stored: Option<&Value>, new: &Partial, path: &mut Path, out: &mut Vec<Change>) {
@@ -204,21 +160,6 @@ pub(super) fn diff(salts: &Salts, stored: Option<&Value>, new: &Partial, path: &
     }
 }
 
-fn fully_known(p: &Partial) -> Option<Value> {
-    return match p {
-        Partial::Known(v) => Some(v.clone()),
-        Partial::Unknown | Partial::Skip => None,
-        Partial::List(items) => items.iter().map(fully_known).collect::<Option<Vec<_>>>().map(Value::Array),
-        Partial::Map(m) => {
-            let mut out = BTreeMap::new();
-            for (k, v) in m {
-                out.insert(k.clone(), fully_known(v)?);
-            }
-            Some(Value::Object(out))
-        },
-    };
-}
-
 fn diff_json(salts: &Salts, a: &Value, b: &Value, path: &mut Path, out: &mut Vec<Change>) {
     if a.redacted().is_some() {
         if !salts.same_redacted(a, b) {
@@ -286,5 +227,68 @@ fn diff_json(salts: &Salts, a: &Value, b: &Value, path: &mut Path, out: &mut Vec
                 out.push(change(path, Some(a), Some(b.clone())));
             }
         },
+    }
+}
+
+fn fully_known(p: &Partial) -> Option<Value> {
+    return match p {
+        Partial::Known(v) => Some(v.clone()),
+        Partial::Unknown | Partial::Skip => None,
+        Partial::List(items) => items.iter().map(fully_known).collect::<Option<Vec<_>>>().map(Value::Array),
+        Partial::Map(m) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in m {
+                out.insert(k.clone(), fully_known(v)?);
+            }
+            Some(Value::Object(out))
+        },
+    };
+}
+
+pub fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
+    let mut outs = prior.clone();
+    for (p, v) in inputs.leaves() {
+        if prior.at(&p).is_some() {
+            outs.set(&p, v);
+        }
+    }
+    return outs;
+}
+
+pub(super) enum Partial {
+    Known(Value),
+    List(Vec<Partial>),
+    Map(BTreeMap<String, Partial>),
+    Skip,
+    Unknown,
+}
+
+pub(super) fn partial_value(p: &Partial) -> Value {
+    return match p {
+        Partial::Known(v) => v.clone(),
+        Partial::Unknown | Partial::Skip => Value::Unknown,
+        Partial::List(items) => Value::Array(items.iter().map(partial_value).collect()),
+        Partial::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), partial_value(v))).collect()),
+    };
+}
+
+pub(super) struct Salts<'a> {
+    pub red: Option<&'a Redaction>,
+    pub salt: &'a str,
+}
+
+impl Salts<'_> {
+    fn same_expired(&self, marker: &Value, v: &Value) -> bool {
+        let Some(h) = marker.expired() else {
+            return false;
+        };
+        return v.expired() == Some(h) || salted_hash(self.salt, v) == *h;
+    }
+
+    fn same_redacted(&self, marker: &Value, v: &Value) -> bool {
+        if v.redacted().is_some() {
+            return marker.redacted() == v.redacted();
+        }
+        return self.red.is_some_and(|r| r.matches(marker, v));
     }
 }

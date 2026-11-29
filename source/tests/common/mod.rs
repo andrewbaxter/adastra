@@ -1,50 +1,38 @@
-use std::sync::atomic::{
-    AtomicBool,
-    AtomicU64,
-    AtomicUsize,
-    Ordering,
+use {
+    adastra::*,
+    serde_json::json,
+    std::{
+        sync::{
+            Arc,
+            Mutex,
+            atomic::{
+                AtomicBool,
+                AtomicU64,
+                AtomicUsize,
+                Ordering,
+            },
+        },
+        time::Duration,
+    },
 };
-use std::sync::{
-    Arc,
-    Mutex,
-};
-use std::time::Duration;
-use adastra::*;
-use serde_json::json;
 
 #[derive(Default)]
 pub struct Cloud {
-    pub log: Mutex<Vec<String>>,
-    pub plans: Mutex<Vec<String>>,
     pub counter: AtomicU64,
-    pub fetches: AtomicU64,
+    pub drift: Mutex<Vec<(String, Json)>>,
     pub fail: Mutex<Vec<String>>,
+    pub fetches: AtomicU64,
     pub force_replace: Mutex<Vec<String>>,
     pub gone: Mutex<Vec<String>>,
-    pub drift: Mutex<Vec<(String, Json)>>,
-    pub latency: Mutex<Duration>,
-    pub in_flight: AtomicUsize,
-    pub max_in_flight: AtomicUsize,
     pub hold: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    pub in_flight: AtomicUsize,
+    pub latency: Mutex<Duration>,
+    pub log: Mutex<Vec<String>>,
+    pub max_in_flight: AtomicUsize,
+    pub plans: Mutex<Vec<String>>,
 }
 
 impl Cloud {
-    pub fn new() -> Arc<Cloud> {
-        return Arc::new(Cloud::default());
-    }
-
-    pub fn take_log(&self) -> Vec<String> {
-        return std::mem::take(&mut *self.log.lock().unwrap());
-    }
-
-    pub fn take_plans(&self) -> Vec<String> {
-        return std::mem::take(&mut *self.plans.lock().unwrap());
-    }
-
-    pub fn fail_once(&self, action_node: &str) {
-        self.fail.lock().unwrap().push(action_node.to_string());
-    }
-
     fn check_fail(&self, action: &str, node: &NodeId) -> Result<(), OpError> {
         let key = format!("{action} {node}");
         let mut f = self.fail.lock().unwrap();
@@ -63,6 +51,26 @@ impl Cloud {
             return true;
         }
         return false;
+    }
+
+    pub fn fail_once(&self, action_node: &str) {
+        self.fail.lock().unwrap().push(action_node.to_string());
+    }
+
+    fn log(&self, line: String) {
+        self.log.lock().unwrap().push(line);
+    }
+
+    pub fn new() -> Arc<Cloud> {
+        return Arc::new(Cloud::default());
+    }
+
+    pub fn take_log(&self) -> Vec<String> {
+        return std::mem::take(&mut *self.log.lock().unwrap());
+    }
+
+    pub fn take_plans(&self) -> Vec<String> {
+        return std::mem::take(&mut *self.plans.lock().unwrap());
     }
 
     fn work(&self, node: &NodeId) {
@@ -84,10 +92,6 @@ impl Cloud {
         }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
-
-    fn log(&self, line: String) {
-        self.log.lock().unwrap().push(line);
-    }
 }
 
 pub struct Mock {
@@ -105,10 +109,6 @@ impl Mock {
 }
 
 impl ResourceType for Mock {
-    fn schema(&self) -> Schema {
-        return self.schema.clone();
-    }
-
     fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-create {} {}", ctx.node, inputs));
@@ -151,6 +151,74 @@ impl ResourceType for Mock {
         return Ok(created);
     }
 
+    fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+        self.cloud.check_fail("delete", &ctx.node)?;
+        self.cloud.work(&ctx.node);
+        let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
+        let shown = if params.as_object().is_some_and(|m| m.is_empty()) {
+            String::new()
+        } else {
+            format!(" {params}")
+        };
+        self.cloud.log(format!("delete {id}{shown}"));
+        return Ok(());
+    }
+
+    fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+        let n = self.cloud.fetches.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cloud.log(format!("fetch {}", ctx.node));
+        let mut outputs = instance.outputs.clone();
+        outputs["token"] = json!(format!("tok-refetched-{n}"));
+        return Ok(outputs);
+    }
+
+    fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+        self.cloud.log(format!("import {} {id}", ctx.node));
+        let id = id.as_str().ok_or("import id must be a string")?;
+        let mut inputs = json!({ });
+        for (gid, attrs) in self.cloud.drift.lock().unwrap().iter() {
+            if gid == id {
+                inputs = attrs.clone();
+            }
+        }
+        let mut outputs = inputs.clone();
+        outputs["id"] = json!(id);
+        return Ok(Observed {
+            inputs: inputs,
+            outputs: outputs,
+            provider_state: json!({
+                "serial": 0
+            }),
+        });
+    }
+
+    fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+        let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
+        self.cloud.log(format!("refresh {} {}", ctx.node, instance.inputs));
+        if self.cloud.gone.lock().unwrap().contains(&id) {
+            return Ok(None);
+        }
+        let mut inputs = instance.inputs.clone();
+        let mut outputs = instance.outputs.clone();
+        for (gid, attrs) in self.cloud.drift.lock().unwrap().iter() {
+            if *gid == id {
+                for (k, v) in attrs.as_object().unwrap() {
+                    inputs[k] = v.clone();
+                    outputs[k] = v.clone();
+                }
+            }
+        }
+        return Ok(Some(Observed {
+            inputs: inputs,
+            outputs: outputs,
+            provider_state: instance.provider_state.clone(),
+        }));
+    }
+
+    fn schema(&self) -> Schema {
+        return self.schema.clone();
+    }
+
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-update {} {}", ctx.node, inputs));
@@ -191,70 +259,6 @@ impl ResourceType for Mock {
         }
         return Ok(created);
     }
-
-    fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
-        self.cloud.check_fail("delete", &ctx.node)?;
-        self.cloud.work(&ctx.node);
-        let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
-        let shown = if params.as_object().is_some_and(|m| m.is_empty()) {
-            String::new()
-        } else {
-            format!(" {params}")
-        };
-        self.cloud.log(format!("delete {id}{shown}"));
-        return Ok(());
-    }
-
-    fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
-        let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
-        self.cloud.log(format!("refresh {} {}", ctx.node, instance.inputs));
-        if self.cloud.gone.lock().unwrap().contains(&id) {
-            return Ok(None);
-        }
-        let mut inputs = instance.inputs.clone();
-        let mut outputs = instance.outputs.clone();
-        for (gid, attrs) in self.cloud.drift.lock().unwrap().iter() {
-            if *gid == id {
-                for (k, v) in attrs.as_object().unwrap() {
-                    inputs[k] = v.clone();
-                    outputs[k] = v.clone();
-                }
-            }
-        }
-        return Ok(Some(Observed {
-            inputs: inputs,
-            outputs: outputs,
-            provider_state: instance.provider_state.clone(),
-        }));
-    }
-
-    fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
-        self.cloud.log(format!("import {} {id}", ctx.node));
-        let id = id.as_str().ok_or("import id must be a string")?;
-        let mut inputs = json!({ });
-        for (gid, attrs) in self.cloud.drift.lock().unwrap().iter() {
-            if gid == id {
-                inputs = attrs.clone();
-            }
-        }
-        let mut outputs = inputs.clone();
-        outputs["id"] = json!(id);
-        return Ok(Observed {
-            inputs: inputs,
-            outputs: outputs,
-            provider_state: json!({
-                "serial": 0
-            }),
-        });
-    }
-
-    fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        let n = self.cloud.fetches.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cloud.log(format!("fetch {}", ctx.node));
-        let mut outputs = instance.outputs.clone();
-        outputs["token"] = json!(format!("tok-refetched-{n}"));
-        return Ok(outputs);
-    }
 }
 
 pub fn registry(cloud: &Arc<Cloud>) -> Registry {
@@ -271,6 +275,11 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
         .unwrap();
 }
 
+pub fn reload(state: &State) -> State {
+    let text = serde_json::to_string_pretty(&state.to_json()).unwrap();
+    return State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
+}
+
 pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
     return apply(graph, std::mem::take(state), reg).store(state);
 }
@@ -279,9 +288,4 @@ pub fn run_collect(graph: &Graph, state: &mut State, reg: &Registry) -> (Result<
     let c = Collect::default();
     let r = apply_with(graph, std::mem::take(state), reg, &Options::default().log(c.log())).store(state);
     return (r, c.events());
-}
-
-pub fn reload(state: &State) -> State {
-    let text = serde_json::to_string_pretty(&state.to_json()).unwrap();
-    return State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
 }

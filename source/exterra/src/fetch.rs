@@ -1,10 +1,14 @@
-use std::io::Read;
-use std::path::PathBuf;
-use serde_json::Value;
-use sha2::Digest;
-use crate::schema::{
-    ProviderSource,
-    ResourceDescription,
+use {
+    crate::schema::{
+        ProviderSource,
+        ResourceDescription,
+    },
+    serde_json::Value,
+    sha2::Digest,
+    std::{
+        io::Read,
+        path::PathBuf,
+    },
 };
 
 pub fn describe(
@@ -18,37 +22,6 @@ pub fn describe(
 }
 
 impl ProviderSource {
-    pub fn cache_root() -> Result<PathBuf, anyhow::Error> {
-        if let Some(d) = std::env::var_os("ADASTRA_PROVIDER_CACHE") {
-            return Ok(PathBuf::from(d));
-        }
-        if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
-            return Ok(PathBuf::from(d).join("adastra/providers"));
-        }
-        let Some(home) = std::env::var_os("HOME") else {
-            anyhow::bail!("no provider cache directory: set ADASTRA_PROVIDER_CACHE, XDG_CACHE_HOME or HOME");
-        };
-        return Ok(PathBuf::from(home).join(".cache/adastra/providers"));
-    }
-
-    pub fn platform() -> Result<(&'static str, &'static str), anyhow::Error> {
-        let os = match std::env::consts::OS {
-            "linux" => "linux",
-            "macos" => "darwin",
-            "windows" => "windows",
-            "freebsd" => "freebsd",
-            other => anyhow::bail!("no provider builds are published for OS {other}"),
-        };
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            "x86" => "386",
-            "arm" => "arm",
-            other => anyhow::bail!("no provider builds are published for architecture {other}"),
-        };
-        return Ok((os, arch));
-    }
-
     pub fn binary(&self) -> Result<PathBuf, anyhow::Error> {
         let (os, arch) = Self::platform()?;
         let dir =
@@ -112,5 +85,36 @@ impl ProviderSource {
             std::fs::rename(&tmp, &binary)?;
         }
         return Ok(binary);
+    }
+
+    pub fn cache_root() -> Result<PathBuf, anyhow::Error> {
+        if let Some(d) = std::env::var_os("ADASTRA_PROVIDER_CACHE") {
+            return Ok(PathBuf::from(d));
+        }
+        if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
+            return Ok(PathBuf::from(d).join("adastra/providers"));
+        }
+        let Some(home) = std::env::var_os("HOME") else {
+            anyhow::bail!("no provider cache directory: set ADASTRA_PROVIDER_CACHE, XDG_CACHE_HOME or HOME");
+        };
+        return Ok(PathBuf::from(home).join(".cache/adastra/providers"));
+    }
+
+    pub fn platform() -> Result<(&'static str, &'static str), anyhow::Error> {
+        let os = match std::env::consts::OS {
+            "linux" => "linux",
+            "macos" => "darwin",
+            "windows" => "windows",
+            "freebsd" => "freebsd",
+            other => anyhow::bail!("no provider builds are published for OS {other}"),
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            "x86" => "386",
+            "arm" => "arm",
+            other => anyhow::bail!("no provider builds are published for architecture {other}"),
+        };
+        return Ok((os, arch));
     }
 }

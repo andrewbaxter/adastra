@@ -1,237 +1,83 @@
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
-    HashMap,
-};
-use std::fmt;
-use std::panic::{
-    self,
-    AssertUnwindSafe,
-};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use crate::error::{
-    ApplyError,
-    Op,
-    OpError,
-};
-use crate::graph::ValidGraph;
-use crate::node::{
-    ChangePolicy,
-    Edge,
-    EventRef,
-    NodeDef,
-    NodeId,
-    TypeId,
-};
-use crate::observe::{
-    Event,
-    Log,
-};
-use crate::resource::{
-    Created,
-    InstanceView,
-    Kind,
-    Observed,
-    OpContext,
-    Registry,
-    ResourceType,
-    Schema,
-};
-use crate::state::{
-    Expanded,
-    Instance,
-    InstanceId,
-    NodeState,
-    Redaction,
-    State,
-};
-use crate::value::{
-    Expr,
-    Path,
-    Pattern,
-    Value,
-};
-use super::diff::{
-    Salts,
-    diff,
-    mirror_outputs,
-    partial_value,
-};
-use super::ready::Item;
-use super::{
-    Action,
-    Change,
-    Mode,
-    Options,
-    RefreshReport,
-    Report,
+use {
+    crate::{
+        error::{
+            ApplyError,
+            Op,
+            OpError,
+        },
+        graph::ValidGraph,
+        node::{
+            ChangePolicy,
+            Edge,
+            EventRef,
+            NodeDef,
+            NodeId,
+            TypeId,
+        },
+        observe::{
+            Event,
+            Log,
+        },
+        resource::{
+            Created,
+            InstanceView,
+            Kind,
+            Observed,
+            OpContext,
+            Registry,
+            ResourceType,
+            Schema,
+        },
+        state::{
+            Expanded,
+            Instance,
+            InstanceId,
+            NodeState,
+            Redaction,
+            State,
+        },
+        value::{
+            Expr,
+            Path,
+            Pattern,
+            Value,
+        },
+    },
+    std::{
+        collections::{
+            BTreeMap,
+            BTreeSet,
+            HashMap,
+        },
+        fmt,
+        panic::{
+            AssertUnwindSafe,
+            self,
+        },
+        sync::{
+            Arc,
+            atomic::Ordering,
+            mpsc,
+        },
+    },
+    super::{
+        Action,
+        Change,
+        Mode,
+        Options,
+        RefreshReport,
+        Report,
+        diff::{
+            Salts,
+            diff,
+            mirror_outputs,
+            partial_value,
+        },
+        ready::Item,
+    },
 };
 
 const MAX_CREATIONS: u32 = 8;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Plan {
-    Fresh {
-        dirty: bool,
-    },
-    Clean,
-    Update,
-    Replace,
-    Expand,
-}
-
-impl Plan {
-    pub(super) fn acts(&self) -> bool {
-        return !matches!(self, Plan::Clean | Plan::Fresh { dirty: false });
-    }
-}
-
-impl fmt::Display for Plan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return match self {
-            Plan::Fresh { dirty: true } => f.write_str("fresh"),
-            Plan::Fresh { dirty: false } => f.write_str("fresh, unchanged"),
-            Plan::Clean => f.write_str("clean"),
-            Plan::Update => f.write_str("update"),
-            Plan::Replace => f.write_str("replace"),
-            Plan::Expand => f.write_str("expand"),
-        };
-    }
-}
-
-pub(super) struct Work {
-    pub def: Arc<NodeDef>,
-    pub code: bool,
-    pub owner: Option<NodeId>,
-    pub wanted: bool,
-    pub demanded: bool,
-    pub plan: Option<Plan>,
-    pub changed: Vec<Change>,
-    pub forced: bool,
-    pub start_current: Option<InstanceId>,
-    pub deposed_now: Option<InstanceId>,
-    pub acted: bool,
-    pub creations: u32,
-    pub expansion: Option<Expanded>,
-}
-
-impl Work {
-    pub(super) fn active(&self) -> bool {
-        return self.wanted || self.demanded;
-    }
-
-    fn new(def: NodeDef, code: bool, current: Option<InstanceId>) -> Work {
-        return Work {
-            def: Arc::new(def),
-            code: code,
-            owner: None,
-            wanted: false,
-            demanded: false,
-            plan: None,
-            changed: Vec::new(),
-            forced: false,
-            start_current: current,
-            deposed_now: None,
-            acted: false,
-            creations: 0,
-            expansion: None,
-        };
-    }
-}
-
-pub(super) struct Engine<'a> {
-    pub mode: &'a dyn Mode,
-    pub options: &'a Options,
-    log: Log,
-    pub graph: &'a ValidGraph,
-    pub state: &'a mut State,
-    pub registry: &'a Registry,
-    in_progress: usize,
-    schemas: HashMap<TypeId, Schema>,
-    pub work: BTreeMap<NodeId, Work>,
-    pub live: HashMap<InstanceId, Value>,
-    pub demands: u64,
-    redaction: Option<Redaction>,
-    pub salt: String,
-    pub refreshed: BTreeSet<InstanceId>,
-    pub report: Report,
-    pub refresh_report: RefreshReport,
-    pub actions: Vec<Action>,
-    pub held: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>>,
-    ready: BTreeMap<(NodeId, u8, u64), Item>,
-    waiters: HashMap<NodeId, BTreeSet<Item>>,
-    dirty: BTreeSet<Item>,
-}
-
-enum Scan {
-    Run(Vec<Item>),
-    Rescan,
-    Nothing,
-}
-
-#[allow(clippy::large_enum_variant)]
-enum Prepared {
-    Create {
-        n: NodeId,
-        def: Arc<NodeDef>,
-        inputs: Value,
-    },
-    Update {
-        n: NodeId,
-        def: Arc<NodeDef>,
-        cur: Instance,
-        inputs: Value,
-        view: Option<InstanceView>,
-    },
-    Delete {
-        n: NodeId,
-        i: InstanceId,
-        inst: Instance,
-        params: Value,
-        view: Option<InstanceView>,
-    },
-    Refresh {
-        n: NodeId,
-        i: InstanceId,
-        inst: Instance,
-        view: InstanceView,
-    },
-}
-
-impl Prepared {
-    fn node(&self) -> &NodeId {
-        return match self {
-            Prepared::Create { n, .. } |
-            Prepared::Update { n, .. } |
-            Prepared::Delete { n, .. } |
-            Prepared::Refresh { n, .. } => n,
-        };
-    }
-
-    fn action(&self) -> (Op, Option<InstanceId>) {
-        return match self {
-            Prepared::Create { .. } => (Op::Create, None),
-            Prepared::Update { cur, .. } => (Op::Update, Some(cur.id)),
-            Prepared::Delete { i, .. } => (Op::Delete, Some(*i)),
-            Prepared::Refresh { i, .. } => (Op::Refresh, Some(*i)),
-        };
-    }
-}
-
-#[derive(Debug)]
-enum Outcome {
-    Created(Created),
-    Updated(Created),
-    Escalate(String),
-    Deleted,
-    Refreshed(Option<Observed>),
-}
-
-fn unresolved() -> OpError {
-    return OpError::Failed("inputs hold unresolved values".into());
-}
 
 fn call(p: &Prepared, ty: Option<&dyn ResourceType>, ctx: &OpContext) -> Result<Outcome, OpError> {
     let dry = ctx.dry;
@@ -275,7 +121,433 @@ fn call(p: &Prepared, ty: Option<&dyn ResourceType>, ctx: &OpContext) -> Result<
     };
 }
 
+pub(super) struct Engine<'a> {
+    pub actions: Vec<Action>,
+    pub demands: u64,
+    dirty: BTreeSet<Item>,
+    pub graph: &'a ValidGraph,
+    pub held: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>>,
+    in_progress: usize,
+    pub live: HashMap<InstanceId, Value>,
+    log: Log,
+    pub mode: &'a dyn Mode,
+    pub options: &'a Options,
+    ready: BTreeMap<(NodeId, u8, u64), Item>,
+    redaction: Option<Redaction>,
+    pub refresh_report: RefreshReport,
+    pub refreshed: BTreeSet<InstanceId>,
+    pub registry: &'a Registry,
+    pub report: Report,
+    pub salt: String,
+    schemas: HashMap<TypeId, Schema>,
+    pub state: &'a mut State,
+    waiters: HashMap<NodeId, BTreeSet<Item>>,
+    pub work: BTreeMap<NodeId, Work>,
+}
+
 impl<'a> Engine<'a> {
+    fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
+        let id = self.state.alloc();
+        let stored_inputs = self.strip_expiring_inputs(def, inputs.clone());
+        let refs = self.held_refs(def, None);
+        let outputs = self.schema_for(&def.type_id).strip_expiring(created.outputs.clone());
+        let inst = Instance {
+            id: id,
+            def: (**def).clone(),
+            inputs: stored_inputs.clone(),
+            outputs: outputs,
+            provider_state: created.provider_state,
+            refs: refs,
+            generation: 1,
+            partial: partial,
+            expansion: None,
+        };
+        self.live.insert(id, created.outputs);
+        self.index(n, &inst, true);
+        let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
+        ns.def = (**def).clone();
+        ns.last_inputs = Some(stored_inputs);
+        if let Some(stale) = ns.current.take() {
+            ns.previous.push(stale);
+        }
+        ns.current = Some(inst);
+        let w = self.work.get_mut(n).unwrap();
+        w.acted = true;
+        w.creations += 1;
+        let changes = w.changed.clone();
+        let replaces = w.deposed_now;
+        let forced = w.forced;
+        self.report.created += 1;
+        let shown = self.redact(def, &inputs);
+        self.actions.push(Action::Create {
+            node: n.clone(),
+            descriptor: def.descriptor.clone(),
+            inputs: shown.clone(),
+            changes: changes,
+            replaces: replaces,
+            forced: forced,
+        });
+        self.log(Event::Created {
+            node: n.clone(),
+            descriptor: def.descriptor.clone(),
+            instance: id,
+            inputs: shown,
+        });
+        self.touch(n);
+    }
+
+    fn commit_expander(
+        &mut self,
+        n: &NodeId,
+        def: &Arc<NodeDef>,
+        inputs: Value,
+        outputs: Value,
+        expansion: Option<Expanded>,
+    ) -> Result<(), ApplyError> {
+        let stored_inputs = self.strip_expiring_inputs(def, inputs);
+        let refs = self.held_refs(def, expansion.as_ref());
+        let live = outputs.clone();
+        let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
+        ns.def = (**def).clone();
+        ns.last_inputs = Some(stored_inputs.clone());
+        let (id, generation, old) = match ns.current.take() {
+            Some(cur) => (cur.id, cur.generation + 1, Some(cur)),
+            None => (self.state.alloc(), 1, None),
+        };
+        let ns = self.state.nodes.get_mut(n).unwrap();
+        ns.current = Some(Instance {
+            id: id,
+            def: (**def).clone(),
+            inputs: stored_inputs,
+            outputs: Value::Null,
+            provider_state: Value::Null,
+            refs: refs,
+            generation: generation,
+            partial: false,
+            expansion: expansion,
+        });
+        let node = n;
+        let stored_outputs = 'stripped: {
+            let Some(x) = self.expansion_of(node) else {
+                break 'stripped self.schema_for(&self.work[node].def.type_id).strip_expiring(outputs);
+            };
+            let mut out = outputs;
+            for (p, r) in x.outputs.refs() {
+                if self.target_expiring(&r.node, &r.target) {
+                    out.remove_pattern(&Pattern::from(p).0);
+                }
+            }
+            out
+        };
+        let ns = self.state.nodes.get_mut(n).unwrap();
+        ns.current.as_mut().unwrap().outputs = stored_outputs;
+        let inst = ns.current.clone().unwrap();
+        if let Some(old) = old {
+            self.index(n, &old, false);
+        }
+        self.index(n, &inst, true);
+        self.live.insert(id, live);
+        let w = self.work.get_mut(n).unwrap();
+        w.acted = true;
+        self.touch(n);
+        return Ok(());
+    }
+
+    fn commit_update(
+        &mut self,
+        n: &NodeId,
+        def: &Arc<NodeDef>,
+        cur: &Instance,
+        inputs: Value,
+        created: Created,
+        partial: bool,
+    ) {
+        let schema = self.schema_for(&def.type_id).clone();
+        let stored_inputs = if partial {
+            cur.inputs.clone()
+        } else {
+            self.strip_expiring_inputs(def, inputs.clone())
+        };
+        let refs = self.held_refs(def, None);
+        let outputs = schema.strip_expiring(created.outputs.clone());
+        self.live.insert(cur.id, created.outputs);
+        self.index(n, cur, false);
+        let ns = self.state.nodes.get_mut(n).unwrap();
+        if !partial {
+            ns.def = (**def).clone();
+            ns.last_inputs = Some(stored_inputs.clone());
+        }
+        let inst = ns.current.as_mut().unwrap();
+        if !partial {
+            inst.def = (**def).clone();
+            inst.refs = refs;
+        }
+        inst.inputs = stored_inputs;
+        inst.outputs = outputs;
+        inst.provider_state = created.provider_state;
+        inst.generation += 1;
+        let updated = inst.clone();
+        self.index(n, &updated, true);
+        let w = self.work.get_mut(n).unwrap();
+        w.acted = true;
+        let changes = w.changed.clone();
+        self.report.updated += 1;
+        let shown = self.redact(def, &inputs);
+        self.actions.push(Action::Update {
+            node: n.clone(),
+            descriptor: def.descriptor.clone(),
+            instance: cur.id,
+            inputs: shown.clone(),
+            changes: changes,
+        });
+        self.log(Event::Updated {
+            node: n.clone(),
+            descriptor: def.descriptor.clone(),
+            instance: cur.id,
+            inputs: shown,
+        });
+        self.touch(n);
+    }
+
+    fn complete(&mut self, p: Prepared, r: Result<Outcome, OpError>) -> Result<Option<ApplyError>, ApplyError> {
+        self.in_progress -= 1;
+        let fail = |engine: &Self, p: &Prepared, e: OpError| -> ApplyError {
+            let (action, instance) = p.action();
+            let n = p.node().clone();
+            engine.log(Event::Failed {
+                node: n.clone(),
+                descriptor: engine.descriptor(&n),
+                action: action,
+                instance: instance,
+                error: e.to_string(),
+            });
+            return engine.op_err(&n, action, e);
+        };
+        match r {
+            Ok(o) => match (p, o) {
+                (Prepared::Create { n, def, inputs }, Outcome::Created(created)) => {
+                    self.commit_create(&n, &def, inputs, created, false);
+                },
+                (Prepared::Update { n, def, cur, inputs, .. }, Outcome::Updated(created)) => {
+                    self.commit_update(&n, &def, &cur, inputs, created, false);
+                },
+                (Prepared::Update { n, def, .. }, Outcome::Escalate(why)) => {
+                    if self.options.protect.contains(&n) {
+                        return Ok(Some(ApplyError::Protected(n.clone())));
+                    }
+                    let w = self.work.get_mut(&n).unwrap();
+                    w.plan = Some(Plan::Replace);
+                    self.log(Event::Planned {
+                        node: n.clone(),
+                        descriptor: def.descriptor.clone(),
+                        plan: format!("replace (provider: {why})"),
+                    });
+                    self.ensure_deposed(&n);
+                    self.touch(&n);
+                },
+                (Prepared::Delete { n, i, inst, .. }, Outcome::Deleted) => {
+                    let n = &n;
+                    self.index(n, &inst, false);
+                    let ns = self.state.nodes.get_mut(n).unwrap();
+                    let was_current = ns.current.as_ref().is_some_and(|c| c.id == i);
+                    ns.take_instance(i);
+                    self.live.remove(&i);
+                    let w = self.work.get_mut(n).unwrap();
+                    if was_current && w.demanded && !w.wanted {
+                        w.plan = None;
+                        w.acted = false;
+                        w.demanded = false;
+                    }
+                    let d = self.descriptor(n);
+                    if inst.expansion.is_none() {
+                        self.report.deleted += 1;
+                        self.actions.push(Action::Delete {
+                            node: n.clone(),
+                            descriptor: d.clone(),
+                            instance: i,
+                        });
+                    }
+                    self.log(Event::Deleted {
+                        node: n.clone(),
+                        descriptor: d,
+                        instance: i,
+                    });
+                    self.touch(n);
+                },
+                (Prepared::Refresh { n, i, inst, .. }, Outcome::Refreshed(observed)) => {
+                    let n = &n;
+                    self.refreshed.insert(i);
+                    let d = self.descriptor(n);
+                    let Some(obs) = observed else {
+                        self.index(n, &inst, false);
+                        self.state.nodes.get_mut(n).unwrap().take_instance(i);
+                        self.refresh_report.vanished += 1;
+                        self.log(Event::Vanished {
+                            node: n.clone(),
+                            descriptor: d,
+                            instance: i,
+                        });
+                        self.touch(n);
+                        return Ok(None);
+                    };
+                    let schema = self.schema_for(&inst.def.type_id).clone();
+                    let inputs = self.strip_expiring_inputs(&inst.def, Value::from(obs.inputs));
+                    let live = Value::from(obs.outputs);
+                    let outputs = schema.strip_expiring(live.clone());
+                    let drifted =
+                        self.blank_expiring(&inst.def, inputs.clone()) !=
+                            self.blank_expiring(&inst.def, inst.inputs.clone()) ||
+                            outputs != inst.outputs;
+                    self.live.insert(i, live);
+                    let ns = self.state.nodes.get_mut(n).unwrap();
+                    let is_current = ns.current.as_ref().is_some_and(|c| c.id == i);
+                    if is_current {
+                        ns.last_inputs = Some(inputs.clone());
+                    }
+                    let stored = ns.instance_mut(i).unwrap();
+                    stored.inputs = inputs;
+                    stored.outputs = outputs;
+                    stored.provider_state = Value::from(obs.provider_state);
+                    self.refresh_report.refreshed += 1;
+                    if drifted {
+                        self.refresh_report.drifted += 1;
+                    }
+                    self.log(Event::Refreshed {
+                        node: n.clone(),
+                        descriptor: d,
+                        instance: i,
+                        drifted: drifted,
+                    });
+                    self.touch(n);
+                },
+                (p, o) => {
+                    return Err(
+                        ApplyError::Corrupt(format!("{} returned an outcome of another kind: {o:?}", p.node())),
+                    );
+                },
+            },
+            Err(OpError::Partial(result, error)) if !self.dry() => {
+                let e = fail(self, &p, OpError::Failed(error));
+                match p {
+                    Prepared::Create { n, def, inputs } => self.commit_create(&n, &def, inputs, *result, true),
+                    Prepared::Update { n, def, cur, inputs, .. } => {
+                        self.commit_update(&n, &def, &cur, inputs, *result, true);
+                    },
+                    other => {
+                        return Err(
+                            ApplyError::Corrupt(
+                                format!("{} returned a partial result from a {}", other.node(), other.action().0),
+                            ),
+                        );
+                    },
+                }
+                return Ok(Some(e));
+            },
+            Err(OpError::Partial(_, error)) => {
+                return Ok(Some(fail(self, &p, OpError::Failed(error))));
+            },
+            Err(e) => {
+                return Ok(Some(fail(self, &p, e)));
+            },
+        }
+        return Ok(None);
+    }
+
+    pub(super) fn ctx(&self, n: &NodeId) -> OpContext {
+        return OpContext {
+            node: n.clone(),
+            descriptor: self.descriptor(n),
+            dry: self.dry(),
+        };
+    }
+
+    pub(super) fn descriptor(&self, n: &NodeId) -> String {
+        return self.work.get(n).map(|w| w.def.descriptor.clone()).unwrap_or_default();
+    }
+
+    pub(super) fn dry(&self) -> bool {
+        return self.mode.dry();
+    }
+
+    pub(super) fn finalize(&mut self) -> Result<(), ApplyError> {
+        let code: Vec<(NodeId, Arc<NodeDef>, Option<Plan>)> =
+            self
+                .work
+                .iter()
+                .filter(|(_, w)| w.code)
+                .map(|(id, w)| (id.clone(), w.def.clone(), w.plan))
+                .collect();
+        for (id, def, plan) in code {
+            let refs = self.held_refs(&def, None);
+            if let Some(ns) = self.state.nodes.get_mut(&id) {
+                ns.def = (*def).clone();
+                if plan == Some(Plan::Clean) && let Some(cur) = ns.current.as_mut() && cur.expansion.is_none() {
+                    cur.def = (*def).clone();
+                    cur.refs = refs;
+                }
+            }
+        }
+        let code: BTreeSet<NodeId> =
+            self.work.iter().filter(|(_, w)| w.code).map(|(id, _)| id.clone()).collect();
+        let mut live: BTreeSet<NodeId> =
+            self
+                .state
+                .nodes
+                .iter()
+                .filter(|(id, ns)| ns.has_instances() || code.contains(*id))
+                .map(|(id, _)| id.clone())
+                .collect();
+        let mut stack: Vec<NodeId> = live.iter().cloned().collect();
+        while let Some(id) = stack.pop() {
+            let Some(ns) = self.state.nodes.get(&id) else {
+                continue;
+            };
+            for t in ns.ref_nodes() {
+                if live.insert(t.clone()) {
+                    stack.push(t);
+                }
+            }
+        }
+        let dead: Vec<NodeId> = self.state.nodes.keys().filter(|id| !live.contains(id)).cloned().collect();
+        for id in dead {
+            let ns = self.state.nodes.remove(&id).unwrap();
+            self.report.forgotten += 1;
+            self.actions.push(Action::Forget {
+                node: id.clone(),
+                descriptor: ns.def.descriptor.clone(),
+            });
+            self.log(Event::Forgot {
+                node: id,
+                descriptor: ns.def.descriptor,
+            });
+        }
+        return Ok(());
+    }
+
+    fn index(&mut self, n: &NodeId, inst: &Instance, add: bool) {
+        for r in &inst.refs {
+            if !r.strong {
+                continue;
+            }
+            let Some(i) = r.instance else {
+                continue;
+            };
+            let key = (r.node.clone(), i);
+            if add {
+                self.held.entry(key).or_default().insert((n.clone(), inst.id));
+            } else if let Some(set) = self.held.get_mut(&key) {
+                set.remove(&(n.clone(), inst.id));
+                if set.is_empty() {
+                    self.held.remove(&key);
+                }
+            }
+        }
+    }
+
+    pub(super) fn log(&self, event: Event) {
+        self.log.event(&event, self.in_progress);
+    }
+
     pub(super) fn new(
         mode: &'a dyn Mode,
         graph: &'a ValidGraph,
@@ -362,6 +634,24 @@ impl<'a> Engine<'a> {
         return Ok(engine);
     }
 
+    pub(super) fn op_err(&self, n: &NodeId, action: Op, source: OpError) -> ApplyError {
+        return ApplyError::Op {
+            node: n.clone(),
+            descriptor: self.descriptor(n),
+            action: action,
+            source: source,
+        };
+    }
+
+    fn park(&mut self, item: Item, blockers: Vec<Item>) {
+        for x in blockers {
+            let n = match &x {
+                Item::Plan(n) | Item::Act(n) | Item::Delete(n, _) | Item::Refresh(n, _) => n.clone(),
+            };
+            self.waiters.entry(n).or_default().insert(item.clone());
+        }
+    }
+
     fn recompute_wanted(&mut self) {
         let mut wanted: BTreeSet<NodeId> = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.graph.root.to_vec();
@@ -413,69 +703,31 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub(super) fn schema_for(&self, type_id: &TypeId) -> &Schema {
-        return self.schemas.get(type_id).expect("schemas are collected at start");
-    }
-
-    pub(super) fn descriptor(&self, n: &NodeId) -> String {
-        return self.work.get(n).map(|w| w.def.descriptor.clone()).unwrap_or_default();
-    }
-
-    pub(super) fn ctx(&self, n: &NodeId) -> OpContext {
-        return OpContext {
-            node: n.clone(),
-            descriptor: self.descriptor(n),
-            dry: self.dry(),
-        };
-    }
-
-    pub(super) fn log(&self, event: Event) {
-        self.log.event(&event, self.in_progress);
-    }
-
-    pub(super) fn dry(&self) -> bool {
-        return self.mode.dry();
-    }
-
-    fn index(&mut self, n: &NodeId, inst: &Instance, add: bool) {
-        for r in &inst.refs {
-            if !r.strong {
-                continue;
-            }
-            let Some(i) = r.instance else {
+    pub(super) fn rollback_deposed(&mut self) {
+        let candidates: Vec<(NodeId, InstanceId)> =
+            self
+                .work
+                .iter()
+                .filter(|(_, w)| !w.acted)
+                .filter_map(|(n, w)| w.deposed_now.map(|i| (n.clone(), i)))
+                .collect();
+        for (n, i) in candidates {
+            let Some(ns) = self.state.nodes.get_mut(&n) else {
                 continue;
             };
-            let key = (r.node.clone(), i);
-            if add {
-                self.held.entry(key).or_default().insert((n.clone(), inst.id));
-            } else if let Some(set) = self.held.get_mut(&key) {
-                set.remove(&(n.clone(), inst.id));
-                if set.is_empty() {
-                    self.held.remove(&key);
-                }
+            if ns.current.is_some() {
+                continue;
             }
-        }
-    }
-
-    pub(super) fn touch(&mut self, n: &NodeId) {
-        self.dirty.insert(Item::Plan(n.clone()));
-        self.dirty.insert(Item::Act(n.clone()));
-        if let Some(ns) = self.state.nodes.get(n) {
-            for i in ns.instances() {
-                self.dirty.insert(self.mode.instance_item(n, i.id));
+            if let Some(inst) = ns.take_instance(i) {
+                ns.current = Some(inst);
+                self.work.get_mut(&n).unwrap().deposed_now = None;
+                let d = self.descriptor(&n);
+                self.log(Event::Restored {
+                    node: n,
+                    descriptor: d,
+                    instance: i,
+                });
             }
-        }
-        if let Some(ws) = self.waiters.remove(n) {
-            self.dirty.extend(ws);
-        }
-    }
-
-    fn park(&mut self, item: Item, blockers: Vec<Item>) {
-        for x in blockers {
-            let n = match &x {
-                Item::Plan(n) | Item::Act(n) | Item::Delete(n, _) | Item::Refresh(n, _) => n.clone(),
-            };
-            self.waiters.entry(n).or_default().insert(item.clone());
         }
     }
 
@@ -592,63 +844,6 @@ impl<'a> Engine<'a> {
                 None => Ok(()),
             };
         }
-    }
-
-    fn commit_expander(
-        &mut self,
-        n: &NodeId,
-        def: &Arc<NodeDef>,
-        inputs: Value,
-        outputs: Value,
-        expansion: Option<Expanded>,
-    ) -> Result<(), ApplyError> {
-        let stored_inputs = self.strip_expiring_inputs(def, inputs);
-        let refs = self.held_refs(def, expansion.as_ref());
-        let live = outputs.clone();
-        let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
-        ns.def = (**def).clone();
-        ns.last_inputs = Some(stored_inputs.clone());
-        let (id, generation, old) = match ns.current.take() {
-            Some(cur) => (cur.id, cur.generation + 1, Some(cur)),
-            None => (self.state.alloc(), 1, None),
-        };
-        let ns = self.state.nodes.get_mut(n).unwrap();
-        ns.current = Some(Instance {
-            id: id,
-            def: (**def).clone(),
-            inputs: stored_inputs,
-            outputs: Value::Null,
-            provider_state: Value::Null,
-            refs: refs,
-            generation: generation,
-            partial: false,
-            expansion: expansion,
-        });
-        let node = n;
-        let stored_outputs = 'stripped: {
-            let Some(x) = self.expansion_of(node) else {
-                break 'stripped self.schema_for(&self.work[node].def.type_id).strip_expiring(outputs);
-            };
-            let mut out = outputs;
-            for (p, r) in x.outputs.refs() {
-                if self.target_expiring(&r.node, &r.target) {
-                    out.remove_pattern(&Pattern::from(p).0);
-                }
-            }
-            out
-        };
-        let ns = self.state.nodes.get_mut(n).unwrap();
-        ns.current.as_mut().unwrap().outputs = stored_outputs;
-        let inst = ns.current.clone().unwrap();
-        if let Some(old) = old {
-            self.index(n, &old, false);
-        }
-        self.index(n, &inst, true);
-        self.live.insert(id, live);
-        let w = self.work.get_mut(n).unwrap();
-        w.acted = true;
-        self.touch(n);
-        return Ok(());
     }
 
     fn run_batch(&mut self, items: &[Item]) -> Result<(), ApplyError> {
@@ -1086,345 +1281,158 @@ impl<'a> Engine<'a> {
         };
     }
 
-    fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
-        let id = self.state.alloc();
-        let stored_inputs = self.strip_expiring_inputs(def, inputs.clone());
-        let refs = self.held_refs(def, None);
-        let outputs = self.schema_for(&def.type_id).strip_expiring(created.outputs.clone());
-        let inst = Instance {
-            id: id,
-            def: (**def).clone(),
-            inputs: stored_inputs.clone(),
-            outputs: outputs,
-            provider_state: created.provider_state,
-            refs: refs,
-            generation: 1,
-            partial: partial,
+    pub(super) fn schema_for(&self, type_id: &TypeId) -> &Schema {
+        return self.schemas.get(type_id).expect("schemas are collected at start");
+    }
+
+    pub(super) fn touch(&mut self, n: &NodeId) {
+        self.dirty.insert(Item::Plan(n.clone()));
+        self.dirty.insert(Item::Act(n.clone()));
+        if let Some(ns) = self.state.nodes.get(n) {
+            for i in ns.instances() {
+                self.dirty.insert(self.mode.instance_item(n, i.id));
+            }
+        }
+        if let Some(ws) = self.waiters.remove(n) {
+            self.dirty.extend(ws);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Outcome {
+    Created(Created),
+    Deleted,
+    Escalate(String),
+    Refreshed(Option<Observed>),
+    Updated(Created),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Plan {
+    Clean,
+    Expand,
+    Fresh {
+        dirty: bool,
+    },
+    Replace,
+    Update,
+}
+
+impl Plan {
+    pub(super) fn acts(&self) -> bool {
+        return !matches!(self, Plan::Clean | Plan::Fresh { dirty: false });
+    }
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return match self {
+            Plan::Fresh { dirty: true } => f.write_str("fresh"),
+            Plan::Fresh { dirty: false } => f.write_str("fresh, unchanged"),
+            Plan::Clean => f.write_str("clean"),
+            Plan::Update => f.write_str("update"),
+            Plan::Replace => f.write_str("replace"),
+            Plan::Expand => f.write_str("expand"),
+        };
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Prepared {
+    Create {
+        n: NodeId,
+        def: Arc<NodeDef>,
+        inputs: Value,
+    },
+    Delete {
+        n: NodeId,
+        i: InstanceId,
+        inst: Instance,
+        params: Value,
+        view: Option<InstanceView>,
+    },
+    Refresh {
+        n: NodeId,
+        i: InstanceId,
+        inst: Instance,
+        view: InstanceView,
+    },
+    Update {
+        n: NodeId,
+        def: Arc<NodeDef>,
+        cur: Instance,
+        inputs: Value,
+        view: Option<InstanceView>,
+    },
+}
+
+impl Prepared {
+    fn action(&self) -> (Op, Option<InstanceId>) {
+        return match self {
+            Prepared::Create { .. } => (Op::Create, None),
+            Prepared::Update { cur, .. } => (Op::Update, Some(cur.id)),
+            Prepared::Delete { i, .. } => (Op::Delete, Some(*i)),
+            Prepared::Refresh { i, .. } => (Op::Refresh, Some(*i)),
+        };
+    }
+
+    fn node(&self) -> &NodeId {
+        return match self {
+            Prepared::Create { n, .. } |
+            Prepared::Update { n, .. } |
+            Prepared::Delete { n, .. } |
+            Prepared::Refresh { n, .. } => n,
+        };
+    }
+}
+
+enum Scan {
+    Nothing,
+    Rescan,
+    Run(Vec<Item>),
+}
+
+fn unresolved() -> OpError {
+    return OpError::Failed("inputs hold unresolved values".into());
+}
+
+pub(super) struct Work {
+    pub acted: bool,
+    pub changed: Vec<Change>,
+    pub code: bool,
+    pub creations: u32,
+    pub def: Arc<NodeDef>,
+    pub demanded: bool,
+    pub deposed_now: Option<InstanceId>,
+    pub expansion: Option<Expanded>,
+    pub forced: bool,
+    pub owner: Option<NodeId>,
+    pub plan: Option<Plan>,
+    pub start_current: Option<InstanceId>,
+    pub wanted: bool,
+}
+
+impl Work {
+    pub(super) fn active(&self) -> bool {
+        return self.wanted || self.demanded;
+    }
+
+    fn new(def: NodeDef, code: bool, current: Option<InstanceId>) -> Work {
+        return Work {
+            def: Arc::new(def),
+            code: code,
+            owner: None,
+            wanted: false,
+            demanded: false,
+            plan: None,
+            changed: Vec::new(),
+            forced: false,
+            start_current: current,
+            deposed_now: None,
+            acted: false,
+            creations: 0,
             expansion: None,
         };
-        self.live.insert(id, created.outputs);
-        self.index(n, &inst, true);
-        let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
-        ns.def = (**def).clone();
-        ns.last_inputs = Some(stored_inputs);
-        if let Some(stale) = ns.current.take() {
-            ns.previous.push(stale);
-        }
-        ns.current = Some(inst);
-        let w = self.work.get_mut(n).unwrap();
-        w.acted = true;
-        w.creations += 1;
-        let changes = w.changed.clone();
-        let replaces = w.deposed_now;
-        let forced = w.forced;
-        self.report.created += 1;
-        let shown = self.redact(def, &inputs);
-        self.actions.push(Action::Create {
-            node: n.clone(),
-            descriptor: def.descriptor.clone(),
-            inputs: shown.clone(),
-            changes: changes,
-            replaces: replaces,
-            forced: forced,
-        });
-        self.log(Event::Created {
-            node: n.clone(),
-            descriptor: def.descriptor.clone(),
-            instance: id,
-            inputs: shown,
-        });
-        self.touch(n);
-    }
-
-    fn commit_update(
-        &mut self,
-        n: &NodeId,
-        def: &Arc<NodeDef>,
-        cur: &Instance,
-        inputs: Value,
-        created: Created,
-        partial: bool,
-    ) {
-        let schema = self.schema_for(&def.type_id).clone();
-        let stored_inputs = if partial {
-            cur.inputs.clone()
-        } else {
-            self.strip_expiring_inputs(def, inputs.clone())
-        };
-        let refs = self.held_refs(def, None);
-        let outputs = schema.strip_expiring(created.outputs.clone());
-        self.live.insert(cur.id, created.outputs);
-        self.index(n, cur, false);
-        let ns = self.state.nodes.get_mut(n).unwrap();
-        if !partial {
-            ns.def = (**def).clone();
-            ns.last_inputs = Some(stored_inputs.clone());
-        }
-        let inst = ns.current.as_mut().unwrap();
-        if !partial {
-            inst.def = (**def).clone();
-            inst.refs = refs;
-        }
-        inst.inputs = stored_inputs;
-        inst.outputs = outputs;
-        inst.provider_state = created.provider_state;
-        inst.generation += 1;
-        let updated = inst.clone();
-        self.index(n, &updated, true);
-        let w = self.work.get_mut(n).unwrap();
-        w.acted = true;
-        let changes = w.changed.clone();
-        self.report.updated += 1;
-        let shown = self.redact(def, &inputs);
-        self.actions.push(Action::Update {
-            node: n.clone(),
-            descriptor: def.descriptor.clone(),
-            instance: cur.id,
-            inputs: shown.clone(),
-            changes: changes,
-        });
-        self.log(Event::Updated {
-            node: n.clone(),
-            descriptor: def.descriptor.clone(),
-            instance: cur.id,
-            inputs: shown,
-        });
-        self.touch(n);
-    }
-
-    fn complete(&mut self, p: Prepared, r: Result<Outcome, OpError>) -> Result<Option<ApplyError>, ApplyError> {
-        self.in_progress -= 1;
-        let fail = |engine: &Self, p: &Prepared, e: OpError| -> ApplyError {
-            let (action, instance) = p.action();
-            let n = p.node().clone();
-            engine.log(Event::Failed {
-                node: n.clone(),
-                descriptor: engine.descriptor(&n),
-                action: action,
-                instance: instance,
-                error: e.to_string(),
-            });
-            return engine.op_err(&n, action, e);
-        };
-        match r {
-            Ok(o) => match (p, o) {
-                (Prepared::Create { n, def, inputs }, Outcome::Created(created)) => {
-                    self.commit_create(&n, &def, inputs, created, false);
-                },
-                (Prepared::Update { n, def, cur, inputs, .. }, Outcome::Updated(created)) => {
-                    self.commit_update(&n, &def, &cur, inputs, created, false);
-                },
-                (Prepared::Update { n, def, .. }, Outcome::Escalate(why)) => {
-                    if self.options.protect.contains(&n) {
-                        return Ok(Some(ApplyError::Protected(n.clone())));
-                    }
-                    let w = self.work.get_mut(&n).unwrap();
-                    w.plan = Some(Plan::Replace);
-                    self.log(Event::Planned {
-                        node: n.clone(),
-                        descriptor: def.descriptor.clone(),
-                        plan: format!("replace (provider: {why})"),
-                    });
-                    self.ensure_deposed(&n);
-                    self.touch(&n);
-                },
-                (Prepared::Delete { n, i, inst, .. }, Outcome::Deleted) => {
-                    let n = &n;
-                    self.index(n, &inst, false);
-                    let ns = self.state.nodes.get_mut(n).unwrap();
-                    let was_current = ns.current.as_ref().is_some_and(|c| c.id == i);
-                    ns.take_instance(i);
-                    self.live.remove(&i);
-                    let w = self.work.get_mut(n).unwrap();
-                    if was_current && w.demanded && !w.wanted {
-                        w.plan = None;
-                        w.acted = false;
-                        w.demanded = false;
-                    }
-                    let d = self.descriptor(n);
-                    if inst.expansion.is_none() {
-                        self.report.deleted += 1;
-                        self.actions.push(Action::Delete {
-                            node: n.clone(),
-                            descriptor: d.clone(),
-                            instance: i,
-                        });
-                    }
-                    self.log(Event::Deleted {
-                        node: n.clone(),
-                        descriptor: d,
-                        instance: i,
-                    });
-                    self.touch(n);
-                },
-                (Prepared::Refresh { n, i, inst, .. }, Outcome::Refreshed(observed)) => {
-                    let n = &n;
-                    self.refreshed.insert(i);
-                    let d = self.descriptor(n);
-                    let Some(obs) = observed else {
-                        self.index(n, &inst, false);
-                        self.state.nodes.get_mut(n).unwrap().take_instance(i);
-                        self.refresh_report.vanished += 1;
-                        self.log(Event::Vanished {
-                            node: n.clone(),
-                            descriptor: d,
-                            instance: i,
-                        });
-                        self.touch(n);
-                        return Ok(None);
-                    };
-                    let schema = self.schema_for(&inst.def.type_id).clone();
-                    let inputs = self.strip_expiring_inputs(&inst.def, Value::from(obs.inputs));
-                    let live = Value::from(obs.outputs);
-                    let outputs = schema.strip_expiring(live.clone());
-                    let drifted =
-                        self.blank_expiring(&inst.def, inputs.clone()) !=
-                            self.blank_expiring(&inst.def, inst.inputs.clone()) ||
-                            outputs != inst.outputs;
-                    self.live.insert(i, live);
-                    let ns = self.state.nodes.get_mut(n).unwrap();
-                    let is_current = ns.current.as_ref().is_some_and(|c| c.id == i);
-                    if is_current {
-                        ns.last_inputs = Some(inputs.clone());
-                    }
-                    let stored = ns.instance_mut(i).unwrap();
-                    stored.inputs = inputs;
-                    stored.outputs = outputs;
-                    stored.provider_state = Value::from(obs.provider_state);
-                    self.refresh_report.refreshed += 1;
-                    if drifted {
-                        self.refresh_report.drifted += 1;
-                    }
-                    self.log(Event::Refreshed {
-                        node: n.clone(),
-                        descriptor: d,
-                        instance: i,
-                        drifted: drifted,
-                    });
-                    self.touch(n);
-                },
-                (p, o) => {
-                    return Err(
-                        ApplyError::Corrupt(format!("{} returned an outcome of another kind: {o:?}", p.node())),
-                    );
-                },
-            },
-            Err(OpError::Partial(result, error)) if !self.dry() => {
-                let e = fail(self, &p, OpError::Failed(error));
-                match p {
-                    Prepared::Create { n, def, inputs } => self.commit_create(&n, &def, inputs, *result, true),
-                    Prepared::Update { n, def, cur, inputs, .. } => {
-                        self.commit_update(&n, &def, &cur, inputs, *result, true);
-                    },
-                    other => {
-                        return Err(
-                            ApplyError::Corrupt(
-                                format!("{} returned a partial result from a {}", other.node(), other.action().0),
-                            ),
-                        );
-                    },
-                }
-                return Ok(Some(e));
-            },
-            Err(OpError::Partial(_, error)) => {
-                return Ok(Some(fail(self, &p, OpError::Failed(error))));
-            },
-            Err(e) => {
-                return Ok(Some(fail(self, &p, e)));
-            },
-        }
-        return Ok(None);
-    }
-
-    pub(super) fn op_err(&self, n: &NodeId, action: Op, source: OpError) -> ApplyError {
-        return ApplyError::Op {
-            node: n.clone(),
-            descriptor: self.descriptor(n),
-            action: action,
-            source: source,
-        };
-    }
-
-    pub(super) fn rollback_deposed(&mut self) {
-        let candidates: Vec<(NodeId, InstanceId)> =
-            self
-                .work
-                .iter()
-                .filter(|(_, w)| !w.acted)
-                .filter_map(|(n, w)| w.deposed_now.map(|i| (n.clone(), i)))
-                .collect();
-        for (n, i) in candidates {
-            let Some(ns) = self.state.nodes.get_mut(&n) else {
-                continue;
-            };
-            if ns.current.is_some() {
-                continue;
-            }
-            if let Some(inst) = ns.take_instance(i) {
-                ns.current = Some(inst);
-                self.work.get_mut(&n).unwrap().deposed_now = None;
-                let d = self.descriptor(&n);
-                self.log(Event::Restored {
-                    node: n,
-                    descriptor: d,
-                    instance: i,
-                });
-            }
-        }
-    }
-
-    pub(super) fn finalize(&mut self) -> Result<(), ApplyError> {
-        let code: Vec<(NodeId, Arc<NodeDef>, Option<Plan>)> =
-            self
-                .work
-                .iter()
-                .filter(|(_, w)| w.code)
-                .map(|(id, w)| (id.clone(), w.def.clone(), w.plan))
-                .collect();
-        for (id, def, plan) in code {
-            let refs = self.held_refs(&def, None);
-            if let Some(ns) = self.state.nodes.get_mut(&id) {
-                ns.def = (*def).clone();
-                if plan == Some(Plan::Clean) && let Some(cur) = ns.current.as_mut() && cur.expansion.is_none() {
-                    cur.def = (*def).clone();
-                    cur.refs = refs;
-                }
-            }
-        }
-        let code: BTreeSet<NodeId> =
-            self.work.iter().filter(|(_, w)| w.code).map(|(id, _)| id.clone()).collect();
-        let mut live: BTreeSet<NodeId> =
-            self
-                .state
-                .nodes
-                .iter()
-                .filter(|(id, ns)| ns.has_instances() || code.contains(*id))
-                .map(|(id, _)| id.clone())
-                .collect();
-        let mut stack: Vec<NodeId> = live.iter().cloned().collect();
-        while let Some(id) = stack.pop() {
-            let Some(ns) = self.state.nodes.get(&id) else {
-                continue;
-            };
-            for t in ns.ref_nodes() {
-                if live.insert(t.clone()) {
-                    stack.push(t);
-                }
-            }
-        }
-        let dead: Vec<NodeId> = self.state.nodes.keys().filter(|id| !live.contains(id)).cloned().collect();
-        for id in dead {
-            let ns = self.state.nodes.remove(&id).unwrap();
-            self.report.forgotten += 1;
-            self.actions.push(Action::Forget {
-                node: id.clone(),
-                descriptor: ns.def.descriptor.clone(),
-            });
-            self.log(Event::Forgot {
-                node: id,
-                descriptor: ns.def.descriptor,
-            });
-        }
-        return Ok(());
     }
 }

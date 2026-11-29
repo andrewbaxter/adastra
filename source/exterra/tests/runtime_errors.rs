@@ -1,25 +1,20 @@
 #![cfg(feature = "runtime")]
 
-use std::path::Path;
-use adastra::{
-    InstanceId,
-    InstanceView,
-    OpContext,
-    ResourceType,
+use {
+    adastra::{
+        InstanceId,
+        InstanceView,
+        OpContext,
+        ResourceType,
+    },
+    adastra_exterra::{
+        ExterraType,
+        Host,
+        ResourceDescription,
+    },
+    serde_json::json,
+    std::path::Path,
 };
-use adastra_exterra::{
-    ExterraType,
-    Host,
-    ResourceDescription,
-};
-use serde_json::json;
-
-fn fake_db() -> ExterraType {
-    let text =
-        std::fs::read_to_string(format!("{}/fixtures/fake_db_instance.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let desc: ResourceDescription = serde_json::from_str(&text).unwrap();
-    return ExterraType::new(Host::new(None).unwrap(), Path::new("/nonexistent/provider"), desc).unwrap();
-}
 
 fn ctx(dry: bool) -> OpContext {
     return OpContext {
@@ -27,6 +22,13 @@ fn ctx(dry: bool) -> OpContext {
         descriptor: String::new(),
         dry: dry,
     };
+}
+
+fn fake_db() -> ExterraType {
+    let text =
+        std::fs::read_to_string(format!("{}/fixtures/fake_db_instance.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let desc: ResourceDescription = serde_json::from_str(&text).unwrap();
+    return ExterraType::new(Host::new(None).unwrap(), Path::new("/nonexistent/provider"), desc).unwrap();
 }
 
 #[test]

@@ -1,28 +1,30 @@
-use crate::error::{
-    ApplyError,
-    Op,
-};
-use crate::graph::Graph;
-use crate::node::NodeId;
-use crate::apply::{
-    Options,
-    Outcome,
-};
-use crate::observe::Event;
-use crate::resource::{
-    OpContext,
-    Registry,
-};
-use crate::state::{
-    HeldRef,
-    Instance,
-    InstanceId,
-    NodeState,
-    State,
-};
-use crate::value::{
-    Json,
-    Value,
+use crate::{
+    apply::{
+        Options,
+        Outcome,
+    },
+    error::{
+        ApplyError,
+        Op,
+    },
+    graph::Graph,
+    node::NodeId,
+    observe::Event,
+    resource::{
+        OpContext,
+        Registry,
+    },
+    state::{
+        HeldRef,
+        Instance,
+        InstanceId,
+        NodeState,
+        State,
+    },
+    value::{
+        Json,
+        Value,
+    },
 };
 
 pub fn import(

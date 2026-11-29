@@ -1,14 +1,18 @@
-use adastra::*;
-use adastra_exterra_testgen::fake_db_instance::{
-    FakeDbInstance,
-    FakeDbInstanceInputsUsersInputFields,
-    FakeDbInstanceOutputs,
-    FakeDbInstanceProviderFields,
-    FakeDbInstanceRefs,
-};
-use adastra_exterra_testgen::null_resource::{
-    NullResource,
-    NullResourceProviderFields,
+use {
+    adastra::*,
+    adastra_exterra_testgen::{
+        fake_db_instance::{
+            FakeDbInstance,
+            FakeDbInstanceInputsUsersInputFields,
+            FakeDbInstanceOutputs,
+            FakeDbInstanceProviderFields,
+            FakeDbInstanceRefs,
+        },
+        null_resource::{
+            NullResource,
+            NullResourceProviderFields,
+        },
+    },
 };
 
 #[test]

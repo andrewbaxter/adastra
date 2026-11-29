@@ -1,11 +1,15 @@
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use adastra::*;
-use serde::{
-    Deserialize,
-    Serialize,
+use {
+    adastra::*,
+    serde::{
+        Deserialize,
+        Serialize,
+    },
+    serde_json::json,
+    std::{
+        collections::BTreeMap,
+        sync::Mutex,
+    },
 };
-use serde_json::json;
 
 inputs!{
     #[derive(Clone, Debug, PartialEq)] struct BucketInputs => BucketFields {
@@ -13,6 +17,26 @@ inputs!{
         region: String,
         #[serde(default)] tags: BTreeMap < String,
         String > [update],
+    }
+}
+
+inputs!{
+    #[derive(Debug)] struct BucketDelete => BucketDeleteFields {
+        #[serde(default)] force: bool,
+    }
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct ObjectInputs => ObjectFields {
+        bucket: String,
+        token: String,
+        body: String,
+    }
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct Secret => SecretFields {
+        value: String[sensitive],
     }
 }
 
@@ -26,24 +50,29 @@ outputs!{
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-struct BucketState {
-    generation: u32,
-}
-
-inputs!{
-    #[derive(Debug)] struct BucketDelete => BucketDeleteFields {
-        #[serde(default)] force: bool,
+outputs!{
+    #[derive(Clone, Debug)] struct ObjectOutputs => ObjectRefs {
+        key: String,
     }
 }
 
-type Tags = BTreeMap<String, String>;
+fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+}
+
+fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketFields {
+    return BucketFields {
+        name: name.into(),
+        region: Field::strong("cfg", "region"),
+        tags: Field::map(tags.iter().map(|(k, v)| (*k, *v))),
+    };
+}
 
 #[derive(Default)]
 struct Buckets {
-    log: Mutex<Vec<String>>,
-    live: Mutex<BTreeMap<String, (String, Tags)>>,
     fetches: Mutex<u32>,
+    live: Mutex<BTreeMap<String, (String, Tags)>>,
+    log: Mutex<Vec<String>>,
 }
 
 impl Buckets {
@@ -54,20 +83,10 @@ impl Buckets {
 
 impl Resource for Buckets {
     const TYPE_ID: &'static str = "example:bucket";
+    type DeleteParams = BucketDelete;
     type Inputs = BucketInputs;
     type Outputs = BucketOutputs;
     type ProviderState = BucketState;
-    type DeleteParams = BucketDelete;
-
-    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Value, OpError> {
-        let mut outputs = Value::from(json!({
-            "name": inputs.name,
-            "tags": inputs.tags,
-        }));
-        outputs["arn"] = Value::Unknown;
-        outputs["token"] = Value::Unknown;
-        return Ok(outputs);
-    }
 
     fn create(&self, ctx: &OpContext, inputs: &BucketInputs) -> Result<TypedCreated<Self>, OpError> {
         let n = self.live.lock().unwrap().len() + 1;
@@ -81,6 +100,66 @@ impl Resource for Buckets {
             tags: tags,
             token: Some("tok-0".into()),
         }, BucketState { generation: 1 }));
+    }
+
+    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Value, OpError> {
+        let mut outputs = Value::from(json!({
+            "name": inputs.name,
+            "tags": inputs.tags,
+        }));
+        outputs["arn"] = Value::Unknown;
+        outputs["token"] = Value::Unknown;
+        return Ok(outputs);
+    }
+
+    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, params: &BucketDelete) -> Result<(), OpError> {
+        let removed = self.live.lock().unwrap().remove(&instance.outputs.arn).is_some();
+        if !removed && !params.force {
+            return Err(OpError::failed("bucket already gone; pass force"));
+        }
+        self.log(format!("delete {} {} force={}", ctx.node, instance.outputs.arn, params.force));
+        return Ok(());
+    }
+
+    fn fetch(&self, _ctx: &OpContext, instance: &TypedInstance<Self>) -> Result<BucketOutputs, OpError> {
+        *self.fetches.lock().unwrap() += 1;
+        return Ok(BucketOutputs {
+            token: Some("tok-fresh".into()),
+            ..instance.outputs.clone()
+        });
+    }
+
+    fn import(&self, _ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
+        let arn = id.as_str().ok_or("import id must be an arn string")?;
+        let live = self.live.lock().unwrap();
+        let (region, tags) = live.get(arn).ok_or("no such bucket")?;
+        let name = arn.rsplit(':').nth(1).unwrap_or("").to_string();
+        return Ok(TypedObserved::new(BucketInputs {
+            name: name.clone(),
+            region: region.clone(),
+            tags: tags.clone(),
+        }, BucketOutputs {
+            name: name,
+            arn: arn.to_string(),
+            tags: tags.clone(),
+            token: None,
+        }));
+    }
+
+    fn refresh(
+        &self,
+        ctx: &OpContext,
+        instance: &TypedInstance<Self>,
+    ) -> Result<Option<TypedObserved<Self>>, OpError> {
+        self.log(format!("refresh {}", ctx.node));
+        let live = self.live.lock().unwrap();
+        let Some((_, tags)) = live.get(&instance.outputs.arn) else {
+            return Ok(None);
+        };
+        let mut obs = instance.observed();
+        obs.inputs.tags = tags.clone();
+        obs.outputs.tags = tags.clone();
+        return Ok(Some(obs));
     }
 
     fn update(
@@ -103,224 +182,11 @@ impl Resource for Buckets {
             ..instance.outputs.clone()
         }, BucketState { generation: instance.provider_state.generation + 1 }));
     }
-
-    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, params: &BucketDelete) -> Result<(), OpError> {
-        let removed = self.live.lock().unwrap().remove(&instance.outputs.arn).is_some();
-        if !removed && !params.force {
-            return Err(OpError::failed("bucket already gone; pass force"));
-        }
-        self.log(format!("delete {} {} force={}", ctx.node, instance.outputs.arn, params.force));
-        return Ok(());
-    }
-
-    fn refresh(
-        &self,
-        ctx: &OpContext,
-        instance: &TypedInstance<Self>,
-    ) -> Result<Option<TypedObserved<Self>>, OpError> {
-        self.log(format!("refresh {}", ctx.node));
-        let live = self.live.lock().unwrap();
-        let Some((_, tags)) = live.get(&instance.outputs.arn) else {
-            return Ok(None);
-        };
-        let mut obs = instance.observed();
-        obs.inputs.tags = tags.clone();
-        obs.outputs.tags = tags.clone();
-        return Ok(Some(obs));
-    }
-
-    fn import(&self, _ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
-        let arn = id.as_str().ok_or("import id must be an arn string")?;
-        let live = self.live.lock().unwrap();
-        let (region, tags) = live.get(arn).ok_or("no such bucket")?;
-        let name = arn.rsplit(':').nth(1).unwrap_or("").to_string();
-        return Ok(TypedObserved::new(BucketInputs {
-            name: name.clone(),
-            region: region.clone(),
-            tags: tags.clone(),
-        }, BucketOutputs {
-            name: name,
-            arn: arn.to_string(),
-            tags: tags.clone(),
-            token: None,
-        }));
-    }
-
-    fn fetch(&self, _ctx: &OpContext, instance: &TypedInstance<Self>) -> Result<BucketOutputs, OpError> {
-        *self.fetches.lock().unwrap() += 1;
-        return Ok(BucketOutputs {
-            token: Some("tok-fresh".into()),
-            ..instance.outputs.clone()
-        });
-    }
 }
 
-inputs!{
-    #[derive(Clone, Debug)] struct ObjectInputs => ObjectFields {
-        bucket: String,
-        token: String,
-        body: String,
-    }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct ObjectOutputs => ObjectRefs {
-        key: String,
-    }
-}
-
-#[derive(Default)]
-struct Objects {
-    log: Mutex<Vec<String>>,
-}
-
-impl Resource for Objects {
-    const TYPE_ID: &'static str = "example:object";
-    type Inputs = ObjectInputs;
-    type Outputs = ObjectOutputs;
-    type ProviderState = Empty;
-    type DeleteParams = Empty;
-
-    fn create(&self, ctx: &OpContext, inputs: &ObjectInputs) -> Result<TypedCreated<Self>, OpError> {
-        self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
-        return Ok(TypedCreated::new(ObjectOutputs { key: format!("{}/{}", inputs.bucket, ctx.node) }));
-    }
-
-    fn update(
-        &self,
-        _: &OpContext,
-        _: &TypedInstance<Self>,
-        _: &ObjectInputs,
-    ) -> Result<TypedCreated<Self>, OpError> {
-        unreachable!("objects always replace")
-    }
-
-    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
-        self.log.lock().unwrap().push(format!("delete {} {}", ctx.node, instance.outputs.key));
-        return Ok(());
-    }
-}
-
-fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketFields {
-    return BucketFields {
-        name: name.into(),
-        region: Field::strong("cfg", "region"),
-        tags: Field::map(tags.iter().map(|(k, v)| (*k, *v))),
-    };
-}
-
-fn graph(tags: &[(&str, &str)]) -> Graph {
-    return Graph::new()
-        .node(NodeDef::new("cfg", "example:config", Expr::map([("region", Expr::lit("eu"))])))
-        .node(Buckets::node("logs", bucket("logs", tags)))
-        .root_node(Objects::node("readme", ObjectFields {
-            bucket: BucketRefs::of("logs").arn(),
-            token: BucketRefs::of("logs").token().required().inert(),
-            body: "hello".into(),
-        }).delete_params(Expr::default()));
-}
-struct Config;
-
-impl Resource for Config {
-    const TYPE_ID: &'static str = "example:config";
-    type Inputs = Json;
-    type Outputs = Json;
-    type ProviderState = Empty;
-    type DeleteParams = Empty;
-
-    fn create(&self, _: &OpContext, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
-        return Ok(TypedCreated::new(inputs.clone()));
-    }
-
-    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Value, OpError> {
-        return Ok(inputs.clone().into());
-    }
-
-    fn update(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
-        return Ok(TypedCreated::new(inputs.clone()));
-    }
-
-    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Value, OpError> {
-        return Ok(inputs.clone().into());
-    }
-
-    fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
-        return Ok(());
-    }
-}
-
-fn registry() -> (Registry, std::sync::Arc<Buckets>, std::sync::Arc<Objects>) {
-    let buckets = std::sync::Arc::new(Buckets::default());
-    let objects = std::sync::Arc::new(Objects::default());
-    let reg =
-        Registry::new()
-            .with_resource(Config)
-            .unwrap()
-            .with_resource(Shared(buckets.clone()))
-            .unwrap()
-            .with_resource(Shared(objects.clone()))
-            .unwrap();
-    return (reg, buckets, objects);
-}
-
-struct Shared<R>(std::sync::Arc<R>);
-
-impl<R: Resource> Resource for Shared<R> {
-    const TYPE_ID: &'static str = R::TYPE_ID;
-    type Inputs = R::Inputs;
-    type Outputs = R::Outputs;
-    type ProviderState = R::ProviderState;
-    type DeleteParams = R::DeleteParams;
-
-    fn schema(&self) -> Schema {
-        return self.0.schema();
-    }
-
-    fn create(&self, ctx: &OpContext, inputs: &R::Inputs) -> Result<TypedCreated<Self>, OpError> {
-        return self.0.create(ctx, inputs).map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
-    }
-
-    fn update(
-        &self,
-        ctx: &OpContext,
-        i: &TypedInstance<Self>,
-        inputs: &R::Inputs,
-    ) -> Result<TypedCreated<Self>, OpError> {
-        return self
-            .0
-            .update(ctx, &inner(i), inputs)
-            .map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
-    }
-
-    fn delete(&self, ctx: &OpContext, i: &TypedInstance<Self>, params: &R::DeleteParams) -> Result<(), OpError> {
-        return self.0.delete(ctx, &inner(i), params);
-    }
-
-    fn refresh(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<Option<TypedObserved<Self>>, OpError> {
-        return Ok(
-            self
-                .0
-                .refresh(ctx, &inner(i))?
-                .map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state)),
-        );
-    }
-
-    fn import(&self, ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
-        return self.0.import(ctx, id).map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state));
-    }
-
-    fn fetch(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<R::Outputs, OpError> {
-        return self.0.fetch(ctx, &inner(i));
-    }
-}
-
-fn inner<R: Resource>(i: &TypedInstance<Shared<R>>) -> TypedInstance<R> {
-    return TypedInstance {
-        id: i.id,
-        inputs: i.inputs.clone(),
-        outputs: i.outputs.clone(),
-        provider_state: i.provider_state.clone(),
-    };
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+struct BucketState {
+    generation: u32,
 }
 
 #[test]
@@ -339,21 +205,34 @@ fn build_adds_a_root_and_returns_typed_references() {
     assert_eq!(logs.all().expr, Expr::strong("logs", Path::root()));
     assert_eq!(*logs.node(), NodeId::from("logs"));
 }
+struct Config;
 
-#[test]
-fn typed_node_inputs_resolve_references() {
-    let def = Buckets::node("logs", bucket("logs", &[("env", "prod")]));
-    assert_eq!(def.type_id, Buckets::type_id());
-    assert_eq!(
-        def.inputs,
-        Expr::map(
-            [
-                ("name", Expr::lit("logs")),
-                ("region", Expr::strong("cfg", "region")),
-                ("tags", Expr::map([("env", Expr::lit("prod"))])),
-            ]
-        )
-    );
+impl Resource for Config {
+    const TYPE_ID: &'static str = "example:config";
+    type DeleteParams = Empty;
+    type Inputs = Json;
+    type Outputs = Json;
+    type ProviderState = Empty;
+
+    fn create(&self, _: &OpContext, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
+        return Ok(TypedCreated::new(inputs.clone()));
+    }
+
+    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Value, OpError> {
+        return Ok(inputs.clone().into());
+    }
+
+    fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
+        return Ok(());
+    }
+
+    fn update(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
+        return Ok(TypedCreated::new(inputs.clone()));
+    }
+
+    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Value, OpError> {
+        return Ok(inputs.clone().into());
+    }
 }
 
 #[test]
@@ -417,26 +296,6 @@ fn create_update_replace_and_delete_through_typed_calls() {
 }
 
 #[test]
-fn provider_veto_escalates_to_replacement() {
-    let (reg, buckets, _) = registry();
-    let mut state = State::new();
-    let mk = |tags: &[(&str, &str)]| {
-        return Graph::new().node(Config::node("cfg", json!({
-            "region": "eu"
-        }))).root_node(Buckets::node("logs", bucket("logs", tags)));
-    };
-    apply(&mk(&[]), &mut state, &reg).unwrap();
-    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).unwrap();
-    assert_eq!((report.created, report.deleted), (1, 1), "{report:?}");
-    let log = buckets.log.lock().unwrap().clone();
-    assert_eq!(
-        log,
-        vec!["create logs arn:eu:logs:1", "create logs arn:eu:logs:2", "delete logs arn:eu:logs:1 force=false"]
-    );
-    assert_eq!(state.current(&"logs".into()).unwrap().outputs["arn"], json!("arn:eu:logs:2"));
-}
-
-#[test]
 fn delete_parameters_are_typed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
@@ -468,6 +327,36 @@ fn delete_parameters_are_typed() {
     assert!(state.current(&"logs".into()).is_some());
 }
 
+fn graph(tags: &[(&str, &str)]) -> Graph {
+    return Graph::new()
+        .node(NodeDef::new("cfg", "example:config", Expr::map([("region", Expr::lit("eu"))])))
+        .node(Buckets::node("logs", bucket("logs", tags)))
+        .root_node(Objects::node("readme", ObjectFields {
+            bucket: BucketRefs::of("logs").arn(),
+            token: BucketRefs::of("logs").token().required().inert(),
+            body: "hello".into(),
+        }).delete_params(Expr::default()));
+}
+
+fn import(
+    graph: &Graph,
+    state: &mut State,
+    reg: &Registry,
+    node: &NodeId,
+    id: &Json,
+) -> Result<InstanceId, ApplyError> {
+    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
+}
+
+fn inner<R: Resource>(i: &TypedInstance<Shared<R>>) -> TypedInstance<R> {
+    return TypedInstance {
+        id: i.id,
+        inputs: i.inputs.clone(),
+        outputs: i.outputs.clone(),
+        provider_state: i.provider_state.clone(),
+    };
+}
+
 #[test]
 fn inputs_that_do_not_fit_the_type_fail_the_operation() {
     let (reg, _, _) = registry();
@@ -481,6 +370,62 @@ fn inputs_that_do_not_fit_the_type_fail_the_operation() {
         other => panic!("{other}"),
     }
     assert!(state.node(&"logs".into()).is_none());
+}
+
+#[derive(Default)]
+struct Objects {
+    log: Mutex<Vec<String>>,
+}
+
+impl Resource for Objects {
+    const TYPE_ID: &'static str = "example:object";
+    type DeleteParams = Empty;
+    type Inputs = ObjectInputs;
+    type Outputs = ObjectOutputs;
+    type ProviderState = Empty;
+
+    fn create(&self, ctx: &OpContext, inputs: &ObjectInputs) -> Result<TypedCreated<Self>, OpError> {
+        self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
+        return Ok(TypedCreated::new(ObjectOutputs { key: format!("{}/{}", inputs.bucket, ctx.node) }));
+    }
+
+    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
+        self.log.lock().unwrap().push(format!("delete {} {}", ctx.node, instance.outputs.key));
+        return Ok(());
+    }
+
+    fn update(
+        &self,
+        _: &OpContext,
+        _: &TypedInstance<Self>,
+        _: &ObjectInputs,
+    ) -> Result<TypedCreated<Self>, OpError> {
+        unreachable!("objects always replace")
+    }
+}
+
+#[test]
+fn provider_veto_escalates_to_replacement() {
+    let (reg, buckets, _) = registry();
+    let mut state = State::new();
+    let mk = |tags: &[(&str, &str)]| {
+        return Graph::new().node(Config::node("cfg", json!({
+            "region": "eu"
+        }))).root_node(Buckets::node("logs", bucket("logs", tags)));
+    };
+    apply(&mk(&[]), &mut state, &reg).unwrap();
+    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).unwrap();
+    assert_eq!((report.created, report.deleted), (1, 1), "{report:?}");
+    let log = buckets.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        vec!["create logs arn:eu:logs:1", "create logs arn:eu:logs:2", "delete logs arn:eu:logs:1 force=false"]
+    );
+    assert_eq!(state.current(&"logs".into()).unwrap().outputs["arn"], json!("arn:eu:logs:2"));
+}
+
+fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).store(state);
 }
 
 #[test]
@@ -519,16 +464,77 @@ fn refresh_and_import_go_through_typed_observed() {
     assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
 }
 
+fn registry() -> (Registry, std::sync::Arc<Buckets>, std::sync::Arc<Objects>) {
+    let buckets = std::sync::Arc::new(Buckets::default());
+    let objects = std::sync::Arc::new(Objects::default());
+    let reg =
+        Registry::new()
+            .with_resource(Config)
+            .unwrap()
+            .with_resource(Shared(buckets.clone()))
+            .unwrap()
+            .with_resource(Shared(objects.clone()))
+            .unwrap();
+    return (reg, buckets, objects);
+}
+
 fn reload(state: &State) -> State {
     let text = serde_json::to_string_pretty(&state.to_json()).unwrap();
     return State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
 }
 
-inputs!{
-    #[derive(Clone, Debug)] struct Secret => SecretFields {
-        value: String[sensitive],
+struct Shared<R>(std::sync::Arc<R>);
+
+impl<R: Resource> Resource for Shared<R> {
+    const TYPE_ID: &'static str = R::TYPE_ID;
+    type DeleteParams = R::DeleteParams;
+    type Inputs = R::Inputs;
+    type Outputs = R::Outputs;
+    type ProviderState = R::ProviderState;
+
+    fn create(&self, ctx: &OpContext, inputs: &R::Inputs) -> Result<TypedCreated<Self>, OpError> {
+        return self.0.create(ctx, inputs).map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
+    }
+
+    fn delete(&self, ctx: &OpContext, i: &TypedInstance<Self>, params: &R::DeleteParams) -> Result<(), OpError> {
+        return self.0.delete(ctx, &inner(i), params);
+    }
+
+    fn fetch(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<R::Outputs, OpError> {
+        return self.0.fetch(ctx, &inner(i));
+    }
+
+    fn import(&self, ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
+        return self.0.import(ctx, id).map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state));
+    }
+
+    fn refresh(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<Option<TypedObserved<Self>>, OpError> {
+        return Ok(
+            self
+                .0
+                .refresh(ctx, &inner(i))?
+                .map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state)),
+        );
+    }
+
+    fn schema(&self) -> Schema {
+        return self.0.schema();
+    }
+
+    fn update(
+        &self,
+        ctx: &OpContext,
+        i: &TypedInstance<Self>,
+        inputs: &R::Inputs,
+    ) -> Result<TypedCreated<Self>, OpError> {
+        return self
+            .0
+            .update(ctx, &inner(i), inputs)
+            .map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
     }
 }
+
+type Tags = BTreeMap<String, String>;
 
 #[test]
 fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
@@ -543,20 +549,18 @@ fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
     assert!(serde_json::from_value::<Empty>(json!(null)).is_err());
 }
 
-fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return adastra::apply(graph, std::mem::take(state), reg).store(state);
-}
-
-fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
-    return adastra::refresh(std::mem::take(state), reg).store(state);
-}
-
-fn import(
-    graph: &Graph,
-    state: &mut State,
-    reg: &Registry,
-    node: &NodeId,
-    id: &Json,
-) -> Result<InstanceId, ApplyError> {
-    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
+#[test]
+fn typed_node_inputs_resolve_references() {
+    let def = Buckets::node("logs", bucket("logs", &[("env", "prod")]));
+    assert_eq!(def.type_id, Buckets::type_id());
+    assert_eq!(
+        def.inputs,
+        Expr::map(
+            [
+                ("name", Expr::lit("logs")),
+                ("region", Expr::strong("cfg", "region")),
+                ("tags", Expr::map([("env", Expr::lit("prod"))])),
+            ]
+        )
+    );
 }

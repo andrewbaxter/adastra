@@ -1,0 +1,12 @@
+{
+	"import_normalization": "combine",
+	"declaration_normalization": "auto",
+	"external_formatters": {
+		"sql-formatter-sqlite": {
+			"commandline": ["sql-formatter", "--language", "sqlite"]
+		},
+		"sql-formatter-pg": {
+			"commandline": ["sql-formatter", "--language", "postgresql"]
+		}
+	}
+}

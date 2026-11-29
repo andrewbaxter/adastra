@@ -1,39 +1,61 @@
-use std::collections::BTreeMap;
-use crate::error::{
-    ApplyError,
-    Op,
-};
-use crate::node::{
-    ChangePolicy,
-    NodeDef,
-    NodeId,
-};
-use crate::resource::{
-    InstanceView,
-    Kind,
-};
-use crate::sanitize::salted_hash;
-use crate::state::{
-    Expanded,
-    HeldRef,
-    Instance,
-};
-use crate::value::{
-    Expr,
-    Path,
-    Reference,
-    Seg,
-    Target,
-    Value,
-};
-use super::Change;
-use super::diff::Partial;
-use super::engine::{
-    Engine,
-    Plan,
+use {
+    crate::{
+        error::{
+            ApplyError,
+            Op,
+        },
+        node::{
+            ChangePolicy,
+            NodeDef,
+            NodeId,
+        },
+        resource::{
+            InstanceView,
+            Kind,
+        },
+        sanitize::salted_hash,
+        state::{
+            Expanded,
+            HeldRef,
+            Instance,
+        },
+        value::{
+            Expr,
+            Path,
+            Reference,
+            Seg,
+            Target,
+            Value,
+        },
+    },
+    std::collections::BTreeMap,
+    super::{
+        Change,
+        diff::Partial,
+        engine::{
+            Engine,
+            Plan,
+        },
+    },
 };
 
 impl Engine<'_> {
+    pub(super) fn blank_expiring(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        for (p, _) in self.expiring_refs(def) {
+            inputs.set(&p, Value::Null);
+        }
+        return inputs;
+    }
+
+    pub(super) fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
+        let schema = self.schema_for(&def.type_id);
+        return changed
+            .iter()
+            .map(|c| schema.input_policy(&c.path, &def.overrides))
+            .filter(|p| *p != ChangePolicy::Inert)
+            .max();
+    }
+
     pub(super) fn expansion_of(&self, n: &NodeId) -> Option<&Expanded> {
         if let Some(x) = self.work.get(n).and_then(|w| w.expansion.as_ref()) {
             return Some(x);
@@ -41,47 +63,78 @@ impl Engine<'_> {
         return self.state.current(n).and_then(|c| c.expansion.as_ref());
     }
 
-    pub(super) fn target_expiring(&self, node: &NodeId, target: &Target) -> bool {
-        let Some(w) = self.work.get(node) else {
-            return false;
-        };
-        if let Some(x) = self.expansion_of(node) {
-            let Target::Output(path) = target else {
-                return false;
-            };
-            let expr = &x.outputs;
-            let mut cur = expr;
-            for (i, seg) in path.0.iter().enumerate() {
-                match (cur, seg) {
-                    (Expr::Ref(r), _) => {
-                        let Target::Output(p) = &r.target else {
-                            return false;
-                        };
-                        let mut full = p.clone();
-                        full.0.extend(path.0[i..].iter().cloned());
-                        return self.target_expiring(&r.node, &Target::Output(full));
-                    },
-                    (Expr::Map(m), Seg::Key(k)) => match m.get(k) {
-                        Some(e) => cur = e,
-                        None => return false,
-                    },
-                    (Expr::List(items), Seg::Index(ix)) => match items.get(*ix) {
-                        Some(e) => cur = e,
-                        None => return false,
-                    },
-                    _ => return false,
-                }
-            }
-            return cur.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
-        }
-        return self.schema_for(&w.def.type_id).target_expiring(target);
+    pub(super) fn expiring_refs(&self, def: &NodeDef) -> Vec<(Path, Reference)> {
+        return def
+            .inputs
+            .refs()
+            .into_iter()
+            .filter(|(_, r)| self.target_expiring(&r.node, &r.target))
+            .map(|(p, r)| (p, r.clone()))
+            .collect();
     }
 
-    pub(super) fn node_has_expiring(&self, node: &NodeId) -> bool {
-        if let Some(x) = self.expansion_of(node) {
-            return x.outputs.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+    pub(super) fn held_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<HeldRef> {
+        let mut out: Vec<HeldRef> = Vec::new();
+        let mut push = |h: HeldRef| {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        };
+        for (_, r) in def.inputs.refs() {
+            push(HeldRef {
+                node: r.node.clone(),
+                instance: self.state.current(&r.node).map(|c| c.id),
+                strong: !r.weak,
+            });
         }
-        return self.work.get(node).is_some_and(|w| self.schema_for(&w.def.type_id).has_expiring_outputs());
+        for (_, r) in def.delete_params.refs() {
+            let instance = if r.weak {
+                None
+            } else {
+                self.state.current(&r.node).map(|c| c.id)
+            };
+            push(HeldRef {
+                node: r.node.clone(),
+                instance: instance,
+                strong: !r.weak,
+            });
+        }
+        if let Some(x) = expansion {
+            for root in &x.roots {
+                push(HeldRef {
+                    node: root.clone(),
+                    instance: self.state.current(root).map(|c| c.id),
+                    strong: true,
+                });
+            }
+            for (_, r) in x.outputs.refs() {
+                push(HeldRef {
+                    node: r.node.clone(),
+                    instance: self.state.current(&r.node).map(|c| c.id),
+                    strong: !r.weak,
+                });
+            }
+        }
+        return out;
+    }
+
+    pub(super) fn instance_view(&mut self, inst: &Instance) -> Result<Option<InstanceView>, ApplyError> {
+        let mut inputs = inst.inputs.clone();
+        for (p, r) in self.expiring_refs(&inst.def) {
+            let v = self.resolve_live(&Expr::Ref(r))?;
+            inputs.set(&p, v);
+        }
+        let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
+        return match view {
+            Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
+                id: inst.id,
+                inputs: inputs,
+                outputs: outputs,
+                provider_state: provider_state,
+            })),
+            None if self.dry() => Ok(None),
+            None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
+        };
     }
 
     pub(super) fn is_expander(&self, n: &NodeId) -> bool {
@@ -89,6 +142,13 @@ impl Engine<'_> {
             return false;
         };
         return matches!(self.registry.kind(&w.def.type_id), Ok(Kind::Expander(_)));
+    }
+
+    pub(super) fn node_has_expiring(&self, node: &NodeId) -> bool {
+        if let Some(x) = self.expansion_of(node) {
+            return x.outputs.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+        }
+        return self.work.get(node).is_some_and(|w| self.schema_for(&w.def.type_id).has_expiring_outputs());
     }
 
     pub(super) fn partial(
@@ -171,42 +231,14 @@ impl Engine<'_> {
         });
     }
 
-    pub(super) fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
-        let schema = self.schema_for(&def.type_id);
-        return changed
-            .iter()
-            .map(|c| schema.input_policy(&c.path, &def.overrides))
-            .filter(|p| *p != ChangePolicy::Inert)
-            .max();
-    }
-
-    pub(super) fn expiring_refs(&self, def: &NodeDef) -> Vec<(Path, Reference)> {
-        return def
-            .inputs
-            .refs()
-            .into_iter()
-            .filter(|(_, r)| self.target_expiring(&r.node, &r.target))
-            .map(|(p, r)| (p, r.clone()))
-            .collect();
-    }
-
-    pub(super) fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
-        for (p, _) in self.expiring_refs(def) {
-            let marker = match inputs.at(&p) {
-                Some(v) if v.is_marker() => v.clone(),
-                Some(v) => Value::Expired(salted_hash(&self.salt, v)),
-                None => Value::Expired(salted_hash(&self.salt, &Value::Null)),
-            };
-            inputs.set(&p, marker);
+    pub(super) fn redact(&self, def: &NodeDef, inputs: &Value) -> Value {
+        let mut out = inputs.clone();
+        for (p, v) in inputs.leaves() {
+            if self.sensitive_at(def, &p) && !v.is_marker() {
+                out.set(&p, Value::String("<redacted>".into()));
+            }
         }
-        return inputs;
-    }
-
-    pub(super) fn blank_expiring(&self, def: &NodeDef, mut inputs: Value) -> Value {
-        for (p, _) in self.expiring_refs(def) {
-            inputs.set(&p, Value::Null);
-        }
-        return inputs;
+        return out;
     }
 
     pub(super) fn resolve_live(&mut self, expr: &Expr) -> Result<Value, ApplyError> {
@@ -274,80 +306,6 @@ impl Engine<'_> {
         });
     }
 
-    pub(super) fn instance_view(&mut self, inst: &Instance) -> Result<Option<InstanceView>, ApplyError> {
-        let mut inputs = inst.inputs.clone();
-        for (p, r) in self.expiring_refs(&inst.def) {
-            let v = self.resolve_live(&Expr::Ref(r))?;
-            inputs.set(&p, v);
-        }
-        let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
-        return match view {
-            Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
-                id: inst.id,
-                inputs: inputs,
-                outputs: outputs,
-                provider_state: provider_state,
-            })),
-            None if self.dry() => Ok(None),
-            None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
-        };
-    }
-
-    pub(super) fn held_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<HeldRef> {
-        let mut out: Vec<HeldRef> = Vec::new();
-        let mut push = |h: HeldRef| {
-            if !out.contains(&h) {
-                out.push(h);
-            }
-        };
-        for (_, r) in def.inputs.refs() {
-            push(HeldRef {
-                node: r.node.clone(),
-                instance: self.state.current(&r.node).map(|c| c.id),
-                strong: !r.weak,
-            });
-        }
-        for (_, r) in def.delete_params.refs() {
-            let instance = if r.weak {
-                None
-            } else {
-                self.state.current(&r.node).map(|c| c.id)
-            };
-            push(HeldRef {
-                node: r.node.clone(),
-                instance: instance,
-                strong: !r.weak,
-            });
-        }
-        if let Some(x) = expansion {
-            for root in &x.roots {
-                push(HeldRef {
-                    node: root.clone(),
-                    instance: self.state.current(root).map(|c| c.id),
-                    strong: true,
-                });
-            }
-            for (_, r) in x.outputs.refs() {
-                push(HeldRef {
-                    node: r.node.clone(),
-                    instance: self.state.current(&r.node).map(|c| c.id),
-                    strong: !r.weak,
-                });
-            }
-        }
-        return out;
-    }
-
-    pub(super) fn redact(&self, def: &NodeDef, inputs: &Value) -> Value {
-        let mut out = inputs.clone();
-        for (p, v) in inputs.leaves() {
-            if self.sensitive_at(def, &p) && !v.is_marker() {
-                out.set(&p, Value::String("<redacted>".into()));
-            }
-        }
-        return out;
-    }
-
     pub(super) fn sensitive_at(&self, def: &NodeDef, p: &Path) -> bool {
         if self.schema_for(&def.type_id).input_sensitive(p, &def.overrides) {
             return true;
@@ -357,5 +315,53 @@ impl Engine<'_> {
                 return self.schema_for(&w.def.type_id).target_sensitive(&r.target);
             });
         });
+    }
+
+    pub(super) fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        for (p, _) in self.expiring_refs(def) {
+            let marker = match inputs.at(&p) {
+                Some(v) if v.is_marker() => v.clone(),
+                Some(v) => Value::Expired(salted_hash(&self.salt, v)),
+                None => Value::Expired(salted_hash(&self.salt, &Value::Null)),
+            };
+            inputs.set(&p, marker);
+        }
+        return inputs;
+    }
+
+    pub(super) fn target_expiring(&self, node: &NodeId, target: &Target) -> bool {
+        let Some(w) = self.work.get(node) else {
+            return false;
+        };
+        if let Some(x) = self.expansion_of(node) {
+            let Target::Output(path) = target else {
+                return false;
+            };
+            let expr = &x.outputs;
+            let mut cur = expr;
+            for (i, seg) in path.0.iter().enumerate() {
+                match (cur, seg) {
+                    (Expr::Ref(r), _) => {
+                        let Target::Output(p) = &r.target else {
+                            return false;
+                        };
+                        let mut full = p.clone();
+                        full.0.extend(path.0[i..].iter().cloned());
+                        return self.target_expiring(&r.node, &Target::Output(full));
+                    },
+                    (Expr::Map(m), Seg::Key(k)) => match m.get(k) {
+                        Some(e) => cur = e,
+                        None => return false,
+                    },
+                    (Expr::List(items), Seg::Index(ix)) => match items.get(*ix) {
+                        Some(e) => cur = e,
+                        None => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            return cur.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+        }
+        return self.schema_for(&w.def.type_id).target_expiring(target);
     }
 }

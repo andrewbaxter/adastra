@@ -1,17 +1,23 @@
 #![cfg(feature = "runtime")]
 
-use adastra::*;
-use adastra_exterra::{
-    Host,
-    ProviderSource,
+use {
+    adastra::*,
+    adastra_exterra::{
+        Host,
+        ProviderSource,
+    },
+    serde_json::json,
+    std::path::PathBuf,
 };
-use serde_json::json;
-use std::path::PathBuf;
 
 const NULL_TYPE: &str = "exterra:hashicorp/null:null_resource";
 
-fn source() -> ProviderSource {
-    return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
+fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+}
+
+fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
+    return adastra::apply_with(graph, std::mem::take(state), reg, opts).store(state);
 }
 
 fn binary() -> PathBuf {
@@ -19,6 +25,16 @@ fn binary() -> PathBuf {
         std::env::set_var("TF_LOG", "off")
     };
     return source().binary().unwrap();
+}
+
+fn import(
+    graph: &Graph,
+    state: &mut State,
+    reg: &Registry,
+    node: &NodeId,
+    id: &Json,
+) -> Result<InstanceId, ApplyError> {
+    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
 }
 
 fn null_node(triggers: serde_json::Value) -> NodeDef {
@@ -146,18 +162,12 @@ fn operations_on_one_provider_run_concurrently() {
     assert_eq!(report.deleted, 8);
 }
 
-#[test]
-fn verified_registration_checks_the_binary_schema() {
-    let bin = binary();
-    let host = Host::new(None).unwrap();
-    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap();
-    let mut reg = Registry::new();
-    let ids = host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
-    assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
-    let mut other = Registry::new();
-    let err = host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
-    assert!(err.to_string().contains("different shape"), "{err}");
-    assert!(!other.contains(&TypeId::from(NULL_TYPE)));
+fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).store(state);
+}
+
+fn source() -> ProviderSource {
+    return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
 }
 
 #[test]
@@ -243,24 +253,16 @@ fn terraform_state_is_adopted_without_changes() {
     assert!(err.to_string().contains("null_resource.child"), "{err}");
 }
 
-fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return adastra::apply(graph, std::mem::take(state), reg).store(state);
-}
-
-fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
-    return adastra::apply_with(graph, std::mem::take(state), reg, opts).store(state);
-}
-
-fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
-    return adastra::refresh(std::mem::take(state), reg).store(state);
-}
-
-fn import(
-    graph: &Graph,
-    state: &mut State,
-    reg: &Registry,
-    node: &NodeId,
-    id: &Json,
-) -> Result<InstanceId, ApplyError> {
-    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
+#[test]
+fn verified_registration_checks_the_binary_schema() {
+    let bin = binary();
+    let host = Host::new(None).unwrap();
+    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap();
+    let mut reg = Registry::new();
+    let ids = host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
+    assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
+    let mut other = Registry::new();
+    let err = host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
+    assert!(err.to_string().contains("different shape"), "{err}");
+    assert!(!other.contains(&TypeId::from(NULL_TYPE)));
 }

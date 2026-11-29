@@ -1,31 +1,29 @@
-use std::path::{
-    Path,
-    PathBuf,
-};
-use aargvark::{
-    Aargvark,
-    vark,
-};
-use adastra_exterra::migrate::{
-    Schemas,
-    generate,
-    providers,
-    read_state,
-};
-use serde_json::{
-    Value,
-    json,
+use {
+    aargvark::{
+        Aargvark,
+        vark,
+    },
+    adastra_exterra::migrate::{
+        Schemas,
+        generate,
+        providers,
+        read_state,
+    },
+    serde_json::{
+        Value,
+        json,
+    },
+    std::path::{
+        Path,
+        PathBuf,
+    },
 };
 
 #[derive(Aargvark)]
 struct Args {
-    terraform_dir: PathBuf,
+    #[vark(flag = "--out")]
     out_dir: PathBuf,
-}
-
-fn read(p: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    return serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()));
+    terraform_dir: PathBuf,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -121,4 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     );
     return Ok(());
+}
+
+fn read(p: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    return serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()));
 }

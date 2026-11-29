@@ -1,54 +1,40 @@
-use std::fmt;
-use std::sync::{
-    Arc,
-    Mutex,
+use {
+    crate::{
+        error::Op,
+        node::NodeId,
+        state::InstanceId,
+        value::Value,
+    },
+    std::{
+        fmt,
+        sync::{
+            Arc,
+            Mutex,
+        },
+    },
 };
-use crate::error::Op;
-use crate::node::NodeId;
-use crate::state::InstanceId;
-use crate::value::Value;
+
+#[derive(Clone, Default, Debug)]
+pub struct Collect(Arc<Mutex<Vec<(Event, usize)>>>);
+
+impl Collect {
+    pub fn entries(&self) -> Vec<(Event, usize)> {
+        return self.0.lock().unwrap().clone();
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        return self.entries().into_iter().map(|(e, _)| e).collect();
+    }
+
+    pub fn log(&self) -> Log {
+        let sink = self.0.clone();
+        return Log::new(move |event, in_progress| sink.lock().unwrap().push((event.clone(), in_progress)));
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Planned {
-        node: NodeId,
-        descriptor: String,
-        plan: String,
-    },
-    Started {
-        node: NodeId,
-        descriptor: String,
-        action: Op,
-        instance: Option<InstanceId>,
-    },
-    Failed {
-        node: NodeId,
-        descriptor: String,
-        action: Op,
-        instance: Option<InstanceId>,
-        error: String,
-    },
-    Demanded {
-        node: NodeId,
-        descriptor: String,
-    },
-    Deposed {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-    },
-    Restored {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-    },
     Created {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-        inputs: Value,
-    },
-    Updated {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
@@ -59,9 +45,35 @@ pub enum Event {
         descriptor: String,
         instance: InstanceId,
     },
+    Demanded {
+        node: NodeId,
+        descriptor: String,
+    },
+    Deposed {
+        node: NodeId,
+        descriptor: String,
+        instance: InstanceId,
+    },
+    Failed {
+        node: NodeId,
+        descriptor: String,
+        action: Op,
+        instance: Option<InstanceId>,
+        error: String,
+    },
     Forgot {
         node: NodeId,
         descriptor: String,
+    },
+    Imported {
+        node: NodeId,
+        descriptor: String,
+        instance: InstanceId,
+    },
+    Planned {
+        node: NodeId,
+        descriptor: String,
+        plan: String,
     },
     Refreshed {
         node: NodeId,
@@ -69,12 +81,24 @@ pub enum Event {
         instance: InstanceId,
         drifted: bool,
     },
-    Vanished {
+    Restored {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
     },
-    Imported {
+    Started {
+        node: NodeId,
+        descriptor: String,
+        action: Op,
+        instance: Option<InstanceId>,
+    },
+    Updated {
+        node: NodeId,
+        descriptor: String,
+        instance: InstanceId,
+        inputs: Value,
+    },
+    Vanished {
         node: NodeId,
         descriptor: String,
         instance: InstanceId,
@@ -162,8 +186,16 @@ impl std::fmt::Display for Event {
 pub struct Log(Arc<dyn Fn(&Event, usize) + Send + Sync>);
 
 impl Log {
+    pub fn event(&self, event: &Event, in_progress: usize) {
+        (self.0)(event, in_progress);
+    }
+
     pub fn new(f: impl Fn(&Event, usize) + Send + Sync + 'static) -> Log {
         return Log(Arc::new(f));
+    }
+
+    pub fn silent() -> Log {
+        return Log::new(|_, _| { });
     }
 
     pub fn stderr() -> Log {
@@ -174,14 +206,6 @@ impl Log {
                 eprintln!("[{in_progress} in progress] {event}");
             }
         });
-    }
-
-    pub fn silent() -> Log {
-        return Log::new(|_, _| { });
-    }
-
-    pub fn event(&self, event: &Event, in_progress: usize) {
-        (self.0)(event, in_progress);
     }
 }
 
@@ -194,23 +218,5 @@ impl Default for Log {
 impl fmt::Debug for Log {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return f.write_str("Log");
-    }
-}
-
-#[derive(Clone, Default, Debug)]
-pub struct Collect(Arc<Mutex<Vec<(Event, usize)>>>);
-
-impl Collect {
-    pub fn log(&self) -> Log {
-        let sink = self.0.clone();
-        return Log::new(move |event, in_progress| sink.lock().unwrap().push((event.clone(), in_progress)));
-    }
-
-    pub fn entries(&self) -> Vec<(Event, usize)> {
-        return self.0.lock().unwrap().clone();
-    }
-
-    pub fn events(&self) -> Vec<Event> {
-        return self.entries().into_iter().map(|(e, _)| e).collect();
     }
 }
