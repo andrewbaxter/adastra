@@ -21,12 +21,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: source/examples/providers
-          key: providers-${{ runner.os }}-hashicorp-google-8.12.0
-      # The examples' build scripts generate code from this binary.
+          key: providers-${{ runner.os }}-${{ hashFiles('source/examples/download-providers.sh') }}
+      # The examples' build scripts generate code from these binaries.
       - name: Download providers
-        if: steps.providers.outputs.cache-hit != 'true'
-        working-directory: source
-        run: cargo run -p exterra-adastra --bin exterra-adastra-download -- --out examples/providers/google hashicorp/google@8.12.0
+        run: source/examples/download-providers.sh
       - name: Test
         working-directory: source
         env:
