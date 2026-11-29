@@ -26,10 +26,11 @@ jobs:
           restore-keys: rust-ai-lint-
       - uses: actions/cache@v4
         with:
-          # The examples' build scripts describe providers from their binaries
-          path: ~/.cache/adastra/providers
-          key: providers-${{ hashFiles('source/examples/*/build.rs') }}
-          restore-keys: providers-
+          path: source/examples/providers
+          key: providers-${{ runner.os }}-${{ hashFiles('source/examples/download-providers.sh') }}
+      # Linting compiles the workspace, and the examples' build scripts generate code from these binaries.
+      - name: Download providers
+        run: source/examples/download-providers.sh
       - name: Lint
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
