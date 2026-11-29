@@ -3,6 +3,7 @@ name = "exterra-adastra"
 version = "0.1.0"
 edition = "2024"
 description = "Ex-Terra integration for Ad-Astra"
+repository = "https://github.com/andrewbaxter/adastra"
 license = "MIT"
 
 [lints]
