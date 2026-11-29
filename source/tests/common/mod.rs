@@ -19,6 +19,7 @@ use {
 #[derive(Default)]
 pub struct Cloud {
     pub counter: AtomicU64,
+    pub diffs: Mutex<Vec<String>>,
     pub drift: Mutex<Vec<(String, Json)>>,
     pub fail: Mutex<Vec<String>>,
     pub fetches: AtomicU64,
@@ -29,7 +30,6 @@ pub struct Cloud {
     pub latency: Mutex<Duration>,
     pub log: Mutex<Vec<String>>,
     pub max_in_flight: AtomicUsize,
-    pub plans: Mutex<Vec<String>>,
 }
 
 impl Cloud {
@@ -65,12 +65,12 @@ impl Cloud {
         return Arc::new(Cloud::default());
     }
 
-    pub fn take_log(&self) -> Vec<String> {
-        return std::mem::take(&mut *self.log.lock().unwrap());
+    pub fn take_diffs(&self) -> Vec<String> {
+        return std::mem::take(&mut *self.diffs.lock().unwrap());
     }
 
-    pub fn take_plans(&self) -> Vec<String> {
-        return std::mem::take(&mut *self.plans.lock().unwrap());
+    pub fn take_log(&self) -> Vec<String> {
+        return std::mem::take(&mut *self.log.lock().unwrap());
     }
 
     async fn work(&self, node: &NodeId) {
@@ -111,7 +111,7 @@ impl Mock {
 impl ResourceType for Mock {
     async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
-            self.cloud.plans.lock().unwrap().push(format!("plan-create {} {}", ctx.node, inputs));
+            self.cloud.diffs.lock().unwrap().push(format!("diff-create {} {}", ctx.node, inputs));
             let mut outputs = Value::from(inputs.clone());
             if outputs.as_object().is_none() {
                 outputs = Value::object();
@@ -221,7 +221,7 @@ impl ResourceType for Mock {
 
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
-            self.cloud.plans.lock().unwrap().push(format!("plan-update {} {}", ctx.node, inputs));
+            self.cloud.diffs.lock().unwrap().push(format!("diff-update {} {}", ctx.node, inputs));
             if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.to_string()) {
                 return Err(OpError::RequiresReplace("provider says so".into()));
             }

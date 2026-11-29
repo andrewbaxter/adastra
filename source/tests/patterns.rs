@@ -268,7 +268,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
     assert_eq!(run(&pool(&["a", "b"], 1), &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
     let lines: Vec<String> =
-        plan(&pool(&["a", "b", "c"], 1), &state, &reg)
+        diff(&pool(&["a", "b", "c"], 1), &state, &reg)
             .await
             .unwrap()
             .actions
@@ -310,7 +310,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
 }
 
 #[tokio::test]
-async fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
+async fn expander_with_unknown_inputs_leaves_children_alone_in_diffs() {
     let cloud = Cloud::new();
     let reg = registry(&cloud).with_expand(Fanout { net: None }).unwrap();
     let mut state = State::new();
@@ -325,7 +325,7 @@ async fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
     run(&mk("a"), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create net {"image":"a"}"#, r#"create pool/net-1 {"size":1}"#]);
     let lines: Vec<String> =
-        plan(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+        diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert_eq!(lines.len(), 2, "replace net and delete the old one; children unknown: {lines:?}");
     assert!(lines.iter().all(|l| !l.contains("pool/")), "{lines:?}");
     let report = run(&mk("b"), &mut state, &reg).await.unwrap();
@@ -549,7 +549,7 @@ async fn reference_cycles_are_rejected_before_anything_runs() {
     let err = run(&graph, &mut State::new(), &reg).await.unwrap_err();
     assert!(matches!(err, ApplyError::ReferenceCycle(_)), "{err}");
     assert!(cloud.take_log().is_empty());
-    assert!(cloud.take_plans().is_empty());
+    assert!(cloud.take_diffs().is_empty());
 }
 
 #[tokio::test]

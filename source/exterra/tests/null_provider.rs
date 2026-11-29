@@ -78,7 +78,7 @@ async fn null_resource_lifecycle_through_exterra() {
     }));
     assert!(matches!(first.provider_state["schema_version"], Value::Number(_)));
     assert_eq!(apply(&g1, &mut state, &reg).await.unwrap(), Report::default());
-    assert!(plan(&g1, &state, &reg).await.unwrap().is_empty());
+    assert!(diff(&g1, &state, &reg).await.unwrap().is_empty());
     let r = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(r, RefreshReport {
         refreshed: 1,
@@ -89,11 +89,11 @@ async fn null_resource_lifecycle_through_exterra() {
         "a": "2"
     })));
     let lines: Vec<String> =
-        plan(&g2, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+        diff(&g2, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines[0].starts_with("replace n#1"), "{lines:?}");
     assert!(lines[0].contains("changed: triggers/a"), "{lines:?}");
     assert_eq!(lines.len(), 2, "{lines:?}");
-    let forced = plan_with(&g1, &state, &reg, &Options::default().replace("n")).await.unwrap();
+    let forced = diff_with(&g1, &state, &reg, &Options::default().replace("n")).await.unwrap();
     assert!(forced.actions[0].to_string().ends_with("(forced)"), "{forced}");
     let events = Collect::default();
     let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).await.unwrap();
@@ -244,7 +244,7 @@ async fn terraform_state_is_adopted_without_changes() {
         instance: Some(base.id),
         strong: true,
     }]);
-    let plan = adastra::plan(&graph, &state, &reg).await.unwrap();
+    let plan = adastra::diff(&graph, &state, &reg).await.unwrap();
     assert!(plan.is_empty(), "{plan}");
     let again =
         adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)

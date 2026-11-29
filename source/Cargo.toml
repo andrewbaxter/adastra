@@ -24,7 +24,7 @@ serde_json = "1"
 thiserror = "2"
 sha2 = "0.10"
 getrandom = "0.3"
-tokio = { version = "1", optional = true, features = ["fs", "rt", "signal"] }
+tokio = { version = "1", optional = true, features = ["fs", "rt", "signal", "sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

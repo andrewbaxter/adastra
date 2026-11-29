@@ -282,7 +282,7 @@ async fn create_update_replace_and_delete_through_typed_calls() {
         "generation": 2
     }));
     let before = buckets.log.lock().unwrap().len();
-    assert!(plan(&graph(&[("env", "prod")]), &state, &reg).await.unwrap().is_empty());
+    assert!(diff(&graph(&[("env", "prod")]), &state, &reg).await.unwrap().is_empty());
     assert_eq!(buckets.log.lock().unwrap().len(), before);
     let g = Graph {
         nodes: graph(&[("env", "prod")]).nodes.into_iter().map(|mut n| {
@@ -453,7 +453,7 @@ async fn refresh_and_import_go_through_typed_observed() {
     assert_eq!(state.current(&"logs".into()).unwrap().inputs["tags"], json!({
         "env": "prod"
     }));
-    let actions = plan(&g, &state, &reg).await.unwrap();
+    let actions = diff(&g, &state, &reg).await.unwrap();
     assert_eq!(actions.actions.len(), 1, "{actions:?}");
     assert!(actions.actions[0].to_string().contains("update"), "{actions:?}");
     buckets.live.lock().unwrap().clear();

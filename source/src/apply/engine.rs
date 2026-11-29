@@ -106,6 +106,12 @@ pub(super) struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
+    fn checkpoint(&self) {
+        if let Some(c) = &self.options.checkpoint && !self.dry() {
+            c.record(self.state);
+        }
+    }
+
     fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
         let id = self.state.alloc();
         let stored_inputs = self.strip_expiring_inputs(def, inputs.clone());
@@ -210,6 +216,7 @@ impl<'a> Engine<'a> {
         let w = self.work.get_mut(n).unwrap();
         w.acted = true;
         self.touch(n);
+        self.checkpoint();
         return Ok(());
     }
 
@@ -1253,8 +1260,12 @@ impl<'a> Engine<'a> {
         while let Some((i, p, r)) = running.next().await {
             if dry {
                 held.push((i, p, r));
-            } else if let Some(e) = self.complete(p, r)? {
-                errors.push((i, e));
+            } else {
+                let failed = self.complete(p, r)?;
+                self.checkpoint();
+                if let Some(e) = failed {
+                    errors.push((i, e));
+                }
             }
         }
         held.sort_by_key(|(i, _, _)| *i);

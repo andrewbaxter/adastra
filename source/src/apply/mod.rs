@@ -211,6 +211,25 @@ impl fmt::Display for Change {
     }
 }
 
+#[derive(Clone)]
+pub struct Checkpoint(Arc<dyn Fn(&State) + Send + Sync>);
+
+impl Checkpoint {
+    pub fn new(f: impl Fn(&State) + Send + Sync + 'static) -> Checkpoint {
+        return Checkpoint(Arc::new(f));
+    }
+
+    pub fn record(&self, state: &State) {
+        (self.0)(state);
+    }
+}
+
+impl fmt::Debug for Checkpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f.write_str("Checkpoint");
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closure {
     Dependencies,
@@ -218,9 +237,80 @@ pub enum Closure {
     Exact,
 }
 
+pub async fn diff(graph: &Graph, state: &State, registry: &Registry) -> Result<DiffReport, ApplyError> {
+    return diff_with(graph, state, registry, &Options::default()).await;
+}
+
+pub async fn diff_valid(
+    graph: &ValidGraph,
+    state: &State,
+    registry: &Registry,
+    options: &Options,
+) -> Result<DiffReport, ApplyError> {
+    options.validate(Some(graph), state)?;
+    let mut scratch = state.clone();
+    let mut engine = Engine::new(&DiffMode, graph, &mut scratch, registry, options)?;
+    engine.run().await?;
+    engine.finalize()?;
+    return Ok(DiffReport { actions: engine.actions });
+}
+
+pub async fn diff_with(
+    graph: &Graph,
+    state: &State,
+    registry: &Registry,
+    options: &Options,
+) -> Result<DiffReport, ApplyError> {
+    let valid = graph.validate(registry)?;
+    return diff_valid(&valid, state, registry, options).await;
+}
+struct DiffMode;
+
+impl Mode for DiffMode {
+    fn deletes(&self) -> bool {
+        return true;
+    }
+
+    fn dry(&self) -> bool {
+        return true;
+    }
+
+    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+        return Item::Delete(node.clone(), instance);
+    }
+
+    fn log(&self, _options: &Options) -> Log {
+        return Log::silent();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffReport {
+    pub actions: Vec<Action>,
+}
+
+impl DiffReport {
+    pub fn is_empty(&self) -> bool {
+        return self.actions.is_empty();
+    }
+}
+
+impl fmt::Display for DiffReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.actions.is_empty() {
+            return f.write_str("no changes");
+        }
+        for a in &self.actions {
+            writeln!(f, "{a}")?;
+        }
+        return Ok(());
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
+    pub checkpoint: Option<Checkpoint>,
     pub log: Log,
     pub parallelism: usize,
     pub protect: BTreeSet<NodeId>,
@@ -231,6 +321,11 @@ pub struct Options {
 impl Options {
     pub fn cancel(mut self, flag: Arc<AtomicBool>) -> Options {
         self.cancel = Some(flag);
+        return self;
+    }
+
+    pub fn checkpoint(mut self, checkpoint: Checkpoint) -> Options {
+        self.checkpoint = Some(checkpoint);
         return self;
     }
 
@@ -293,76 +388,6 @@ impl<R> Outcome<R> {
         let (state, result) = self.into_parts();
         *into = state;
         return result;
-    }
-}
-
-pub async fn plan(graph: &Graph, state: &State, registry: &Registry) -> Result<PlanReport, ApplyError> {
-    return plan_with(graph, state, registry, &Options::default()).await;
-}
-
-pub async fn plan_valid(
-    graph: &ValidGraph,
-    state: &State,
-    registry: &Registry,
-    options: &Options,
-) -> Result<PlanReport, ApplyError> {
-    options.validate(Some(graph), state)?;
-    let mut scratch = state.clone();
-    let mut engine = Engine::new(&PlanMode, graph, &mut scratch, registry, options)?;
-    engine.run().await?;
-    engine.finalize()?;
-    return Ok(PlanReport { actions: engine.actions });
-}
-
-pub async fn plan_with(
-    graph: &Graph,
-    state: &State,
-    registry: &Registry,
-    options: &Options,
-) -> Result<PlanReport, ApplyError> {
-    let valid = graph.validate(registry)?;
-    return plan_valid(&valid, state, registry, options).await;
-}
-struct PlanMode;
-
-impl Mode for PlanMode {
-    fn deletes(&self) -> bool {
-        return true;
-    }
-
-    fn dry(&self) -> bool {
-        return true;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Delete(node.clone(), instance);
-    }
-
-    fn log(&self, _options: &Options) -> Log {
-        return Log::silent();
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PlanReport {
-    pub actions: Vec<Action>,
-}
-
-impl PlanReport {
-    pub fn is_empty(&self) -> bool {
-        return self.actions.is_empty();
-    }
-}
-
-impl fmt::Display for PlanReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.actions.is_empty() {
-            return f.write_str("no changes");
-        }
-        for a in &self.actions {
-            writeln!(f, "{a}")?;
-        }
-        return Ok(());
     }
 }
 
@@ -488,12 +513,44 @@ pub struct RefreshReport {
     pub vanished: usize,
 }
 
+impl fmt::Display for RefreshReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == RefreshReport::default() {
+            return f.write_str("no changes");
+        }
+        return write!(
+            f,
+            "refreshed {}, drifted {}, vanished {}, forgot {}",
+            self.refreshed,
+            self.drifted,
+            self.vanished,
+            self.forgotten
+        );
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub created: usize,
     pub deleted: usize,
     pub forgotten: usize,
     pub updated: usize,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Report::default() {
+            return f.write_str("no changes");
+        }
+        return write!(
+            f,
+            "created {}, updated {}, deleted {}, forgot {}",
+            self.created,
+            self.updated,
+            self.deleted,
+            self.forgotten
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

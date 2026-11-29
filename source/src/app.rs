@@ -5,14 +5,16 @@ use {
     },
     crate::{
         apply::{
+            Checkpoint,
             Options,
             apply_with,
-            plan_with,
+            diff_with,
             refresh_with,
         },
         error::ApplyError,
         graph::Graph,
         resource::Registry,
+        state::State,
         store::{
             StateStore,
             StoreError,
@@ -43,7 +45,7 @@ pub async fn app(
 pub enum Command {
     Apply,
     Destroy,
-    Plan,
+    Diff,
     Refresh,
     Unlock,
 }
@@ -81,9 +83,9 @@ pub async fn run(
 ) -> Result<(), Error> {
     match command {
         Command::Unlock => return Ok(store.unlock().await?),
-        Command::Plan => {
+        Command::Diff => {
             let (state, _) = store.load().await?;
-            println!("{}", plan_with(graph, &state, registry, options).await?);
+            println!("{}", diff_with(graph, &state, registry, options).await?);
             return Ok(());
         },
         Command::Apply | Command::Destroy | Command::Refresh => { },
@@ -104,22 +106,46 @@ pub async fn run(
                 cancel.store(true, Ordering::SeqCst);
             }
         });
-        let empty = Graph::new();
-        let (state, result) = match command {
-            Command::Refresh => {
-                let (state, result) = refresh_with(state, registry, &options).await.into_parts();
-                (state, result.map(|r| format!("{r:?}")))
-            },
-            _ => {
-                let target = if command == Command::Destroy {
-                    &empty
-                } else {
-                    graph
-                };
-                let (state, result) = apply_with(target, state, registry, &options).await.into_parts();
-                (state, result.map(|r| format!("{r:?}")))
-            },
+        let (snapshots, mut latest) = tokio::sync::watch::channel(None::<State>);
+        let user = options.checkpoint.take();
+        options.checkpoint = Some(Checkpoint::new(move |state| {
+            if let Some(c) = &user {
+                c.record(state);
+            }
+            snapshots.send_replace(Some(state.clone()));
+        }));
+        let running = async move {
+            let empty = Graph::new();
+            return match command {
+                Command::Refresh => {
+                    let (state, result) = refresh_with(state, registry, &options).await.into_parts();
+                    (state, result.map(|r| r.to_string()))
+                },
+                _ => {
+                    let target = if command == Command::Destroy {
+                        &empty
+                    } else {
+                        graph
+                    };
+                    let (state, result) = apply_with(target, state, registry, &options).await.into_parts();
+                    (state, result.map(|r| r.to_string()))
+                },
+            };
         };
+        let saving = async move {
+            let mut revision = revision;
+            while latest.changed().await.is_ok() {
+                let Some(snapshot) = latest.borrow_and_update().clone() else {
+                    continue;
+                };
+                match store.save(&snapshot, &revision).await {
+                    Ok(r) => revision = r,
+                    Err(e) => eprintln!("saving the state during the run failed; the final save will retry: {e}"),
+                }
+            }
+            return revision;
+        };
+        let ((state, result), revision) = futures_util::future::join(running, saving).await;
         interrupt.abort();
         let saved = match store.save(&state, &revision).await {
             Ok(_) => Ok(()),

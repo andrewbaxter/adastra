@@ -85,9 +85,9 @@ async fn expiring_values_dirty_readers_by_policy() {
     let mut state = State::new();
     run(&mk(true), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    assert!(plan(&mk(true), &state, &reg).await.unwrap().is_empty(), "inert reader ignores the rotated token");
+    assert!(diff(&mk(true), &state, &reg).await.unwrap().is_empty(), "inert reader ignores the rotated token");
     let lines: Vec<String> =
-        plan(&mk(false), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+        diff(&mk(false), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines.iter().any(|l| l.starts_with("replace vm")), "the token rotates on fetch: {lines:?}");
     assert!(cloud.take_log().iter().any(|l| l == "fetch cred"), "plan reads the live value");
     let text = serde_json::to_string(&state.to_json()).unwrap();
@@ -118,7 +118,7 @@ async fn generation_pseudo_output_triggers_replacement_on_any_change() {
     assert_eq!(state.current(&"cfg".into()).unwrap().generation, 1);
     assert_eq!(state.current(&"worker".into()).unwrap().inputs["restart_on"], json!(1));
     cloud.take_log();
-    assert!(plan(&mk(1), &state, &reg).await.unwrap().is_empty());
+    assert!(diff(&mk(1), &state, &reg).await.unwrap().is_empty());
     let report = run(&mk(2), &mut state, &reg).await.unwrap();
     assert_eq!((report.updated, report.created, report.deleted), (1, 1, 1));
     assert_eq!(state.current(&"cfg".into()).unwrap().generation, 2);
@@ -160,7 +160,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
     }, {
         "port": 443
     }]))), &mut state, &reg).await.unwrap();
-    let report = plan(&Graph::new().root_node(mk(json!([{
+    let report = diff(&Graph::new().root_node(mk(json!([{
         "port": 22
     }, {
         "port": 80
@@ -178,7 +178,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
         }).into()),
         sensitive: false,
     }]);
-    let report = plan(&Graph::new().root_node(mk(json!([{
+    let report = diff(&Graph::new().root_node(mk(json!([{
         "port": 22
     }]))), &state, &reg).await.unwrap();
     let [Action::Update { changes, .. }] = report.actions.as_slice() else {
@@ -187,7 +187,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, Path::from("rules").index(1));
     assert!(changes[0].after.is_none());
-    let report = plan(&Graph::new().root_node(mk(json!([{
+    let report = diff(&Graph::new().root_node(mk(json!([{
         "port": 22
     }, {
         "port": 8443
@@ -226,7 +226,7 @@ async fn protect_refuses_deletes_before_any_provider_call() {
     let g2 = Graph::new().root_node(NodeDef::new("db", "thing", Expr::map([("image", Expr::lit("b"))])));
     let opts = Options::default().log(Log::silent()).protect("db");
     assert!(
-        matches!(plan_with(&g2, &state, &reg, &opts).await, Err(ApplyError::Protected(n)) if n.to_string() == "db")
+        matches!(diff_with(&g2, &state, &reg, &opts).await, Err(ApplyError::Protected(n)) if n.to_string() == "db")
     );
     let before = reload(&state);
     assert!(matches!(apply_with(&g2, &mut state, &reg, &opts).await, Err(ApplyError::Protected(_))));
@@ -255,7 +255,7 @@ async fn reader_of_replaced_node_it_holds_is_classified_without_waiting() {
     run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
     let lines: Vec<String> =
-        plan(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+        diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines.iter().any(|l| l.starts_with("replace vm") && l.contains(r#"{"$unknown":true}"#)), "{lines:?}");
 }
 
@@ -271,7 +271,7 @@ async fn reader_outcome_does_not_depend_on_id_order_or_parallelism() {
                 run(&net_and_reader(net, vm, "a", weak), &mut state, &reg).await.unwrap();
                 cloud.take_log();
                 let opts = Options::default().log(Log::silent()).parallelism(par);
-                let p = plan_with(&net_and_reader(net, vm, "b", weak), &state, &reg, &opts).await.unwrap();
+                let p = diff_with(&net_and_reader(net, vm, "b", weak), &state, &reg, &opts).await.unwrap();
                 let r = apply_with(&net_and_reader(net, vm, "b", weak), &mut state, &reg, &opts).await.unwrap();
                 let touched_reader = cloud.take_log().iter().any(|l| l.contains(vm));
                 outcomes.push((p.actions.len(), r.created, r.deleted, touched_reader));
@@ -351,7 +351,7 @@ async fn sanitize_redacts_sensitive_delete_parameters() {
     let text = serde_json::to_string(&public.to_json()).unwrap();
     assert!(!text.contains("hunter2"), "{text}");
     assert!(text.contains(r#""force""#));
-    assert!(plan(&g, &public, &reg).await.unwrap().is_empty());
+    assert!(diff(&g, &public, &reg).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -366,7 +366,7 @@ async fn scheduling_is_near_linear() {
     let mut state = State::new();
     let t = std::time::Instant::now();
     apply_with(&g, &mut state, &reg, &opts).await.unwrap();
-    assert!(plan_with(&g, &state, &reg, &opts).await.unwrap().is_empty());
+    assert!(diff_with(&g, &state, &reg, &opts).await.unwrap().is_empty());
     apply_with(&Graph::new(), &mut state, &reg, &opts).await.unwrap();
     let independent = t.elapsed();
     let mut g = Graph::new();
@@ -421,7 +421,7 @@ async fn state_version_and_cancellation() {
 }
 
 #[tokio::test]
-async fn stateless_helpers_compute_in_plans_and_applies() {
+async fn stateless_helpers_compute_in_diffs_and_applies() {
     let cloud = Cloud::new();
     let reg = registry(&cloud).with_pure(Join).unwrap();
     let mut g = Graph::new().node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])));
@@ -431,14 +431,14 @@ async fn stateless_helpers_compute_in_plans_and_applies() {
         NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))])).input::<String>("name", name.value()),
     );
     let state = State::new();
-    let lines: Vec<String> = plan(&g, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> = diff(&g, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines.iter().any(|l| l == r#"create vm {"name":"vm-prod","size":1}"#), "{lines:?}");
-    assert!(cloud.take_plans().iter().any(|l| l.starts_with("plan-create vm")));
+    assert!(cloud.take_diffs().iter().any(|l| l.starts_with("diff-create vm")));
     let mut state = State::new();
     let report = run(&g, &mut state, &reg).await.unwrap();
     assert_eq!(report.created, 2, "net is not wanted; the helper and vm are");
     assert_eq!(cloud.take_log(), vec![r#"create vm {"name":"vm-prod","size":1}"#]);
-    assert!(plan(&g, &state, &reg).await.unwrap().is_empty());
+    assert!(diff(&g, &state, &reg).await.unwrap().is_empty());
     let typed = registry(&cloud).with_pure(Upper).unwrap();
     let mut g = Graph::new();
     let u = Upper::build(&mut g, "u", SecretFields { value: "abc".into() });
@@ -461,7 +461,7 @@ async fn stateless_helpers_compute_in_plans_and_applies() {
 }
 
 #[tokio::test]
-async fn type_change_plan_redacts_sensitive_inputs() {
+async fn type_change_diff_redacts_sensitive_inputs() {
     let cloud = Cloud::new();
     let reg =
         Registry::new()
@@ -473,7 +473,7 @@ async fn type_change_plan_redacts_sensitive_inputs() {
     let g1 = Graph::new().root_node(NodeDef::new("db", "t1", Expr::map([("password", Expr::lit("hunter2"))])));
     run(&g1, &mut state, &reg).await.unwrap();
     let g2 = Graph::new().root_node(NodeDef::new("db", "t2", Expr::map([("password", Expr::lit("hunter3"))])));
-    let shown = plan(&g2, &state, &reg).await.unwrap().to_string();
+    let shown = diff(&g2, &state, &reg).await.unwrap().to_string();
     assert!(!shown.contains("hunter"), "{shown}");
     assert!(shown.contains("<root>"), "{shown}");
 }

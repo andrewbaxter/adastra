@@ -48,8 +48,8 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
     let path = scratch("commands");
     let store = FileStore::new(&path);
     let options = Options::default().log(Log::silent());
-    run(Command::Plan, &graph, &registry, &store, &options).await.unwrap();
-    assert!(!path.exists(), "plan does not save");
+    run(Command::Diff, &graph, &registry, &store, &options).await.unwrap();
+    assert!(!path.exists(), "diff does not save");
     assert!(live.lock().unwrap().is_empty());
     run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
     assert_eq!(*live.lock().unwrap(), BTreeSet::from(["a".to_string(), "b".to_string()]));
@@ -63,6 +63,25 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
     assert!(live.lock().unwrap().is_empty());
     let (state, _) = store.load().await.unwrap();
     assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn finished_operations_are_saved_while_the_run_goes_on() {
+    let path = scratch("progress");
+    let registry =
+        Registry::new()
+            .with("live", Live(Default::default()))
+            .unwrap()
+            .with("waits", Waits(path.clone()))
+            .unwrap();
+    let graph =
+        Graph::new()
+            .node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])))
+            .root_node(NodeDef::new("b", "waits", Expr::map([("after", Expr::strong("a", "size"))])));
+    let store = FileStore::new(&path);
+    run(Command::Apply, &graph, &registry, &store, &Options::default().log(Log::silent())).await.unwrap();
+    let (state, _) = store.load().await.unwrap();
+    assert!(state.current(&"b".into()).is_some());
 }
 
 struct Live(Arc<Mutex<BTreeSet<String>>>);
@@ -121,4 +140,43 @@ fn scratch(name: &str) -> PathBuf {
     _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     return dir.join("state.json");
+}
+
+struct Waits(PathBuf);
+
+impl ResourceType for Waits {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        if !ctx.dry {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Ok((state, _)) = FileStore::new(&self.0).load().await &&
+                    state.current(&"a".into()).is_some() {
+                    break;
+                }
+                if std::time::Instant::now() > until {
+                    return Err(OpError::Failed("a was never saved while the run went on".into()));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        return Ok(Created {
+            outputs: Value::from(inputs.clone()),
+            provider_state: Value::Null,
+        });
+    }
+
+    async fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        return Ok(());
+    }
+
+    fn schema(&self) -> Schema {
+        return Schema::new(ChangePolicy::Update);
+    }
+
+    async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        return Ok(Created {
+            outputs: Value::from(inputs.clone()),
+            provider_state: Value::Null,
+        });
+    }
 }
