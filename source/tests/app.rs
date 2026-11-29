@@ -1,0 +1,124 @@
+#![cfg(feature = "app")]
+
+use {
+    adastra::{
+        app::{
+            Command,
+            Error,
+            run,
+        },
+        store::FileStore,
+        *,
+    },
+    serde_json::json,
+    std::{
+        collections::BTreeSet,
+        path::PathBuf,
+        sync::{
+            Arc,
+            Mutex,
+        },
+    },
+};
+
+#[tokio::test]
+async fn a_held_lock_stops_other_runs_until_unlocked() {
+    let registry = Registry::new().with("live", Live(Default::default())).unwrap();
+    let graph = Graph::new().root_node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])));
+    let path = scratch("lock");
+    let store = FileStore::new(&path);
+    let options = Options::default().log(Log::silent());
+    store.lock("someone else").await.unwrap();
+    let err = run(Command::Apply, &graph, &registry, &store, &options).await.unwrap_err();
+    assert!(matches!(err, Error:: Store(StoreError:: Locked(ref h)) if h.contains("someone else")), "{err}");
+    assert!(!path.exists(), "nothing ran");
+    run(Command::Unlock, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
+    store.lock("next").await.unwrap();
+}
+
+#[tokio::test]
+async fn commands_apply_refresh_and_destroy_through_the_store() {
+    let live = Arc::new(Mutex::new(BTreeSet::new()));
+    let registry = Registry::new().with("live", Live(live.clone())).unwrap();
+    let graph =
+        Graph::new()
+            .root_node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])))
+            .root_node(NodeDef::new("b", "live", Expr::map([("size", Expr::lit(2))])));
+    let path = scratch("commands");
+    let store = FileStore::new(&path);
+    let options = Options::default().log(Log::silent());
+    run(Command::Plan, &graph, &registry, &store, &options).await.unwrap();
+    assert!(!path.exists(), "plan does not save");
+    assert!(live.lock().unwrap().is_empty());
+    run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
+    assert_eq!(*live.lock().unwrap(), BTreeSet::from(["a".to_string(), "b".to_string()]));
+    let (state, _) = store.load().await.unwrap();
+    assert_eq!(state.current(&"b".into()).unwrap().outputs["size"], json!(2));
+    live.lock().unwrap().remove("a");
+    run(Command::Refresh, &graph, &registry, &store, &options).await.unwrap();
+    let (state, _) = store.load().await.unwrap();
+    assert!(state.current(&"a".into()).is_none(), "refresh forgets what vanished");
+    run(Command::Destroy, &graph, &registry, &store, &options).await.unwrap();
+    assert!(live.lock().unwrap().is_empty());
+    let (state, _) = store.load().await.unwrap();
+    assert!(state.nodes.is_empty());
+}
+
+struct Live(Arc<Mutex<BTreeSet<String>>>);
+
+impl ResourceType for Live {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        if !ctx.dry {
+            self.0.lock().unwrap().insert(ctx.node.to_string());
+        }
+        return Ok(Created {
+            outputs: Value::from(inputs.clone()),
+            provider_state: Value::Null,
+        });
+    }
+
+    async fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        self.0.lock().unwrap().remove(&ctx.node.to_string());
+        return Ok(());
+    }
+
+    async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+        if !self.0.lock().unwrap().contains(&ctx.node.to_string()) {
+            return Ok(None);
+        }
+        return Ok(Some(Observed {
+            inputs: instance.inputs.clone(),
+            outputs: instance.outputs.clone(),
+            provider_state: instance.provider_state.clone(),
+        }));
+    }
+
+    fn schema(&self) -> Schema {
+        return Schema::new(ChangePolicy::Update);
+    }
+
+    async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        return Ok(Created {
+            outputs: Value::from(inputs.clone()),
+            provider_state: Value::Null,
+        });
+    }
+}
+
+#[tokio::test]
+async fn saving_over_a_newer_state_is_a_conflict() {
+    let store = FileStore::new(scratch("conflict"));
+    let (state, first) = store.load().await.unwrap();
+    assert_eq!(first, Revision(None));
+    let second = store.save(&state, &first).await.unwrap();
+    assert!(matches!(store.save(&state, &first).await, Err(StoreError::Conflict)));
+    store.save(&state, &second).await.unwrap();
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("adastra-app-test-{}-{name}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    return dir.join("state.json");
+}

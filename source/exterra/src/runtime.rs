@@ -80,10 +80,6 @@ pub struct ExterraType {
 }
 
 impl ExterraType {
-    fn block_on<T>(&self, f: impl Future<Output = Result<T, anyhow::Error>>) -> Result<T, OpError> {
-        return self.host.rt.block_on(f).map_err(fail);
-    }
-
     fn created(rs: ResourceState) -> Created {
         return Created {
             outputs: AValue::from(rs.state.clone()),
@@ -165,8 +161,8 @@ impl ExterraType {
         return AValue::Object(out);
     }
 
-    fn provider(&self, config: &Value) -> Result<Arc<Provider>, OpError> {
-        return self.host.provider(&self.binary, config).map_err(fail);
+    async fn provider(&self, config: &Value) -> Result<Arc<Provider>, OpError> {
+        return self.host.provider(&self.binary, config).await.map_err(fail);
     }
 
     fn provider_state(rs: &ResourceState) -> Json {
@@ -176,9 +172,9 @@ impl ExterraType {
         });
     }
 
-    fn read_data(&self, provider: &Value, params: Map<String, Value>) -> Result<ResourceState, OpError> {
-        let p = self.provider(provider)?;
-        return self.block_on(p.create(&self.desc.resource_type, Params(params)));
+    async fn read_data(&self, provider: &Value, params: Map<String, Value>) -> Result<ResourceState, OpError> {
+        let p = self.provider(provider).await?;
+        return p.create(&self.desc.resource_type, Params(params)).await.map_err(fail);
     }
 
     fn resource_state(view: &InstanceView) -> Result<ResourceState, OpError> {
@@ -218,10 +214,10 @@ impl ExterraType {
 }
 
 impl ResourceType for ExterraType {
-    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
-            return Ok(Self::created(self.read_data(&provider, params)?));
+            return Ok(Self::created(self.read_data(&provider, params).await?));
         }
         if ctx.dry {
             return Ok(Created {
@@ -229,11 +225,11 @@ impl ResourceType for ExterraType {
                 provider_state: AValue::Null,
             });
         }
-        let p = self.provider(&provider)?;
-        return applied(self.host.rt.block_on(p.create(&self.desc.resource_type, Params(params))));
+        let p = self.provider(&provider).await?;
+        return applied(p.create(&self.desc.resource_type, Params(params)).await);
     }
 
-    fn delete(&self, _ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+    async fn delete(&self, _ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
         if self.is_data_source() {
             return Ok(());
         }
@@ -242,19 +238,19 @@ impl ResourceType for ExterraType {
             _ => Self::split(&instance.inputs)?.0,
         };
         let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider)?;
-        return self.block_on(p.delete(&self.desc.resource_type, rs));
+        let p = self.provider(&provider).await?;
+        return p.delete(&self.desc.resource_type, rs).await.map_err(fail);
     }
 
-    fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+    async fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
         if !self.is_data_source() {
             return Ok(instance.outputs.clone());
         }
         let (provider, params) = Self::split(&instance.inputs)?;
-        return Ok(self.read_data(&provider, params)?.state);
+        return Ok(self.read_data(&provider, params).await?.state);
     }
 
-    fn import(&self, _ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+    async fn import(&self, _ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
         if self.is_data_source() {
             return Err(OpError::Unsupported("data sources are read, not imported".into()));
         }
@@ -269,7 +265,7 @@ impl ResourceType for ExterraType {
             Some(p @ Value::Object(_)) => p.clone(),
             _ => return Err(OpError::Failed(format!("import object needs an object `{PROVIDER_KEY}`"))),
         };
-        let p = self.provider(&provider)?;
+        let p = self.provider(&provider).await?;
         let rs = match m.get("state") {
             Some(s) => {
                 let private =
@@ -281,7 +277,7 @@ impl ResourceType for ExterraType {
                     schema_version: s.get("schema_version").and_then(Value::as_i64).unwrap_or(0),
                     private: private,
                 };
-                let rs = self.block_on(p.refresh(&self.desc.resource_type, prior))?;
+                let rs = p.refresh(&self.desc.resource_type, prior).await.map_err(fail)?;
                 if rs.state.is_null() {
                     return Err(OpError::Failed("the resource in the Terraform state no longer exists".into()));
                 }
@@ -294,7 +290,7 @@ impl ResourceType for ExterraType {
                         .and_then(Value::as_str)
                         .ok_or("import object needs a string `id` or a Terraform `state`")?
                         .to_string();
-                self.block_on(p.import(&self.desc.resource_type, &id))?
+                p.import(&self.desc.resource_type, &id).await.map_err(fail)?
             },
         };
         let inputs = self.inputs_from_state(provider, &rs.state, m.get("shape").and_then(Value::as_object));
@@ -305,10 +301,10 @@ impl ResourceType for ExterraType {
         });
     }
 
-    fn refresh(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+    async fn refresh(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
         let (provider, params) = Self::split(&instance.inputs)?;
         if self.is_data_source() {
-            let rs = self.read_data(&provider, params)?;
+            let rs = self.read_data(&provider, params).await?;
             return Ok(Some(Observed {
                 inputs: instance.inputs.clone(),
                 provider_state: Self::provider_state(&rs),
@@ -316,14 +312,14 @@ impl ResourceType for ExterraType {
             }));
         }
         let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider)?;
-        let rs = self.block_on(p.refresh(&self.desc.resource_type, rs))?;
+        let p = self.provider(&provider).await?;
+        let rs = p.refresh(&self.desc.resource_type, rs).await.map_err(fail)?;
         if rs.state.is_null() {
             return Ok(None);
         }
         let mut inputs = self.inputs_from_state(provider, &rs.state, Some(&params));
         if inputs != instance.inputs {
-            let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)))?;
+            let plan = p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)).await.map_err(fail)?;
             if !plan.changed && plan.requires_replace.is_empty() {
                 inputs = instance.inputs.clone();
             }
@@ -339,10 +335,10 @@ impl ResourceType for ExterraType {
         return self.schema.clone();
     }
 
-    fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+    async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         let (provider, params) = Self::split(inputs)?;
         if self.is_data_source() {
-            return Ok(Self::created(self.read_data(&provider, params)?));
+            return Ok(Self::created(self.read_data(&provider, params).await?));
         }
         let (_, old_params) = Self::split(&instance.inputs)?;
         if params == old_params {
@@ -352,9 +348,9 @@ impl ResourceType for ExterraType {
             });
         }
         let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider)?;
+        let p = self.provider(&provider).await?;
         if ctx.dry {
-            let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())))?;
+            let plan = p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())).await.map_err(fail)?;
             if !plan.requires_replace.is_empty() {
                 let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
                 return Err(
@@ -366,7 +362,7 @@ impl ResourceType for ExterraType {
                 provider_state: AValue::from(instance.provider_state.clone()),
             });
         }
-        return applied(self.host.rt.block_on(p.modify(&self.desc.resource_type, rs, Params(params))));
+        return applied(p.modify(&self.desc.resource_type, rs, Params(params)).await);
     }
 }
 
@@ -426,18 +422,17 @@ fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
 pub struct Host {
     et: ExTerra,
     providers: Mutex<Providers>,
-    rt: tokio::runtime::Runtime,
 }
 
 impl Host {
-    pub fn describe(
+    pub async fn describe(
         &self,
         source: &ProviderSource,
         binary: &Path,
         config: &Value,
         resource_type: &str,
     ) -> Result<ResourceDescription, anyhow::Error> {
-        let p = self.provider(binary, config)?;
+        let p = self.provider(binary, config).await?;
         let binding = |s: schemask_core::v1::SchemaskV1, name: &str| -> Result<Maskoid, anyhow::Error> {
             let mut s = s;
             return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
@@ -452,46 +447,43 @@ impl Host {
         });
     }
 
-    pub fn describe_all(
+    pub async fn describe_all(
         &self,
         source: &ProviderSource,
         binary: &Path,
         config: &Value,
     ) -> Result<Vec<ResourceDescription>, anyhow::Error> {
         let mut out = Vec::new();
-        for rt in self.list_resource_types(binary, config)? {
-            out.push(self.describe(source, binary, config, &rt)?);
+        for rt in self.list_resource_types(binary, config).await? {
+            out.push(self.describe(source, binary, config, &rt).await?);
         }
         return Ok(out);
     }
 
-    pub fn list_resource_types(&self, binary: &Path, config: &Value) -> Result<Vec<String>, anyhow::Error> {
-        let p = self.provider(binary, config)?;
+    pub async fn list_resource_types(&self, binary: &Path, config: &Value) -> Result<Vec<String>, anyhow::Error> {
+        let p = self.provider(binary, config).await?;
         let mut types = p.list_resource_types();
         types.extend(p.list_datasource_types().into_iter().map(|t| format!("{DATA_PREFIX}{t}")));
         return Ok(types);
     }
 
     pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, anyhow::Error> {
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
         return Ok(Arc::new(Host {
             et: ExTerra::new(terraform_version)?,
-            rt: rt,
             providers: Mutex::new(HashMap::new()),
         }));
     }
 
-    fn provider(&self, binary: &Path, config: &Value) -> Result<Arc<Provider>, anyhow::Error> {
+    async fn provider(&self, binary: &Path, config: &Value) -> Result<Arc<Provider>, anyhow::Error> {
         let key = (binary.to_path_buf(), serde_json::to_string(config)?);
-        if let Some(p) = self.providers.lock().unwrap().get(&key) {
-            return Ok(p.clone());
-        }
+        let slot = self.providers.lock().unwrap().entry(key).or_default().clone();
         let Value::Object(m) = config else {
             anyhow::bail!("provider configuration must be an object, got {config}");
         };
-        let p = Arc::new(self.rt.block_on(self.et.provider(binary, Params(m.clone())))?);
-        self.providers.lock().unwrap().insert(key, p.clone());
-        return Ok(p);
+        return slot
+            .get_or_try_init(async || Ok(Arc::new(self.et.provider(binary, Params(m.clone())).await?)))
+            .await
+            .cloned();
     }
 
     pub fn register(
@@ -501,7 +493,7 @@ impl Host {
         desc: ResourceDescription,
     ) -> Result<TypeId, anyhow::Error> {
         let id = desc.type_id();
-        registry.register(id.clone(), Box::new(ExterraType::new(self.clone(), binary, desc)?))?;
+        registry.register(id.clone(), ExterraType::new(self.clone(), binary, desc)?)?;
         return Ok(id);
     }
 
@@ -518,7 +510,7 @@ impl Host {
         return Ok(ids);
     }
 
-    pub fn register_verified(
+    pub async fn register_verified(
         self: &Arc<Self>,
         registry: &mut Registry,
         source: &ProviderSource,
@@ -529,7 +521,7 @@ impl Host {
         let config: Value = serde_json::from_str(describe_config)?;
         let mut descs = Vec::new();
         for (resource_type, want) in schemas {
-            let d = self.describe(source, binary, &config, resource_type)?;
+            let d = self.describe(source, binary, &config, resource_type).await?;
             let got = d.hash();
             if got != *want {
                 anyhow::bail!(
@@ -543,4 +535,4 @@ impl Host {
     }
 }
 
-type Providers = HashMap<(PathBuf, String), Arc<Provider>>;
+type Providers = HashMap<(PathBuf, String), Arc<tokio::sync::OnceCell<Arc<Provider>>>>;

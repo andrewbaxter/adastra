@@ -21,7 +21,8 @@ fn main() {
             "google_dns_record_set",
             "google_project_service",
         ];
-    let descs = adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ })).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let descs = rt.block_on(adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ }))).unwrap();
     let code = adastra_exterra::codegen::generate_all(&descs).unwrap();
     std::fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("google.rs"), code).unwrap();
 }

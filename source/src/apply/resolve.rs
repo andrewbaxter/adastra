@@ -34,6 +34,7 @@ use {
         diff::Partial,
         engine::{
             Engine,
+            EngineFuture,
             Plan,
         },
     },
@@ -118,23 +119,25 @@ impl Engine<'_> {
         return out;
     }
 
-    pub(super) fn instance_view(&mut self, inst: &Instance) -> Result<Option<InstanceView>, ApplyError> {
-        let mut inputs = inst.inputs.clone();
-        for (p, r) in self.expiring_refs(&inst.def) {
-            let v = self.resolve_live(&Expr::Ref(r))?;
-            inputs.set(&p, v);
-        }
-        let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
-        return match view {
-            Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
-                id: inst.id,
-                inputs: inputs,
-                outputs: outputs,
-                provider_state: provider_state,
-            })),
-            None if self.dry() => Ok(None),
-            None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
-        };
+    pub(super) fn instance_view<'s>(&'s mut self, inst: &'s Instance) -> EngineFuture<'s, Option<InstanceView>> {
+        return Box::pin(async move {
+            let mut inputs = inst.inputs.clone();
+            for (p, r) in self.expiring_refs(&inst.def) {
+                let v = self.resolve_live(&Expr::Ref(r)).await?;
+                inputs.set(&p, v);
+            }
+            let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
+            return match view {
+                Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
+                    id: inst.id,
+                    inputs: inputs,
+                    outputs: outputs,
+                    provider_state: provider_state,
+                })),
+                None if self.dry() => Ok(None),
+                None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
+            };
+        });
     }
 
     pub(super) fn is_expander(&self, n: &NodeId) -> bool {
@@ -241,68 +244,75 @@ impl Engine<'_> {
         return out;
     }
 
-    pub(super) fn resolve_live(&mut self, expr: &Expr) -> Result<Value, ApplyError> {
-        return Ok(match expr {
-            Expr::Lit(v) => v.clone(),
-            Expr::List(items) => Value::Array(
-                items.iter().map(|e| self.resolve_live(e)).collect::<Result<_, _>>()?,
-            ),
-            Expr::Map(m) => {
-                let mut out = BTreeMap::new();
-                for (k, e) in m {
-                    out.insert(k.clone(), self.resolve_live(e)?);
-                }
-                Value::Object(out)
-            },
-            Expr::Ref(r) => {
-                let t = &r.node;
-                let cur = self.state.current(t).cloned().ok_or_else(|| {
-                    return ApplyError::Corrupt(format!("{t} has no current instance to read"));
-                })?;
-                let path = match &r.target {
-                    Target::Generation => return Ok(Value::from(cur.generation)),
-                    Target::Output(p) => p,
-                };
-                let outs = match self.live.get(&cur.id) {
-                    Some(v) => v.clone(),
-                    None => {
-                        let cur = &cur;
-                        let v = 'live: {
-                            if let Some(x) = &cur.expansion {
-                                if !self.node_has_expiring(t) {
+    pub(super) fn resolve_live<'s>(&'s mut self, expr: &'s Expr) -> EngineFuture<'s, Value> {
+        return Box::pin(async move {
+            return Ok(match expr {
+                Expr::Lit(v) => v.clone(),
+                Expr::List(items) => {
+                    let mut out = Vec::new();
+                    for e in items {
+                        out.push(self.resolve_live(e).await?);
+                    }
+                    Value::Array(out)
+                },
+                Expr::Map(m) => {
+                    let mut out = BTreeMap::new();
+                    for (k, e) in m {
+                        out.insert(k.clone(), self.resolve_live(e).await?);
+                    }
+                    Value::Object(out)
+                },
+                Expr::Ref(r) => {
+                    let t = &r.node;
+                    let cur = self.state.current(t).cloned().ok_or_else(|| {
+                        return ApplyError::Corrupt(format!("{t} has no current instance to read"));
+                    })?;
+                    let path = match &r.target {
+                        Target::Generation => return Ok(Value::from(cur.generation)),
+                        Target::Output(p) => p,
+                    };
+                    let outs = match self.live.get(&cur.id) {
+                        Some(v) => v.clone(),
+                        None => {
+                            let cur = &cur;
+                            let v = 'live: {
+                                if let Some(x) = &cur.expansion {
+                                    if !self.node_has_expiring(t) {
+                                        break 'live cur.outputs.clone();
+                                    }
+                                    break 'live self.resolve_live(&x.outputs).await?;
+                                }
+                                if !self.schema_for(&cur.def.type_id).has_expiring_outputs() {
                                     break 'live cur.outputs.clone();
                                 }
-                                break 'live self.resolve_live(&x.outputs.clone())?;
-                            }
-                            if !self.schema_for(&cur.def.type_id).has_expiring_outputs() {
-                                break 'live cur.outputs.clone();
-                            }
-                            let Some(view) = self.instance_view(cur)? else {
-                                break 'live cur.outputs.clone();
+                                let Some(view) = self.instance_view(cur).await? else {
+                                    break 'live cur.outputs.clone();
+                                };
+                                let ty = self.registry.get(&cur.def.type_id)?;
+                                let ctx = self.ctx(t);
+                                let fetched =
+                                    ty.fetch(&ctx, &view).await.map_err(|e| self.op_err(t, Op::Fetch, e))?;
+                                Value::from(fetched)
                             };
-                            let ty = self.registry.get(&cur.def.type_id)?;
-                            let fetched =
-                                ty.fetch(&self.ctx(t), &view).map_err(|e| self.op_err(t, Op::Fetch, e))?;
-                            Value::from(fetched)
-                        };
-                        self.live.insert(cur.id, v.clone());
-                        v
-                    },
-                };
-                if self.dry() && outs.marker_on_path(path).is_some() {
-                    return Ok(Value::Unknown);
-                }
-                match outs.at(path).cloned() {
-                    Some(v) => v,
-                    None if self.dry() => Value::Unknown,
-                    None => {
-                        return Err(ApplyError::OutputMissing {
-                            node: r.node.clone(),
-                            path: path.clone(),
-                        });
-                    },
-                }
-            },
+                            self.live.insert(cur.id, v.clone());
+                            v
+                        },
+                    };
+                    if self.dry() && outs.marker_on_path(path).is_some() {
+                        return Ok(Value::Unknown);
+                    }
+                    match outs.at(path).cloned() {
+                        Some(v) => v,
+                        None if self.dry() => Value::Unknown,
+                        None => {
+                            return Err(ApplyError::OutputMissing {
+                                node: r.node.clone(),
+                                path: path.clone(),
+                            });
+                        },
+                    }
+                },
+            });
         });
     }
 

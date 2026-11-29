@@ -73,7 +73,7 @@ impl Cloud {
         return std::mem::take(&mut *self.plans.lock().unwrap());
     }
 
-    fn work(&self, node: &NodeId) {
+    async fn work(&self, node: &NodeId) {
         let gate = self.hold.lock().unwrap().clone();
         if let Some((held, release)) = gate && held == node.to_string() {
             let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -81,14 +81,14 @@ impl Cloud {
                 if std::time::Instant::now() > until {
                     panic!("{node} was never released");
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
         let n = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(n, Ordering::SeqCst);
         let d = *self.latency.lock().unwrap();
         if !d.is_zero() {
-            std::thread::sleep(d);
+            tokio::time::sleep(d).await;
         }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
@@ -100,16 +100,16 @@ pub struct Mock {
 }
 
 impl Mock {
-    pub fn boxed(cloud: &Arc<Cloud>, schema: Schema) -> Box<dyn ResourceType> {
-        return Box::new(Mock {
+    pub fn new(cloud: &Arc<Cloud>, schema: Schema) -> Mock {
+        return Mock {
             cloud: cloud.clone(),
             schema: schema,
-        });
+        };
     }
 }
 
 impl ResourceType for Mock {
-    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-create {} {}", ctx.node, inputs));
             let mut outputs = Value::from(inputs.clone());
@@ -127,7 +127,7 @@ impl ResourceType for Mock {
             });
         }
         self.cloud.check_fail("create", &ctx.node)?;
-        self.cloud.work(&ctx.node);
+        self.cloud.work(&ctx.node).await;
         let n = self.cloud.counter.fetch_add(1, Ordering::SeqCst) + 1;
         self.cloud.log(format!("create {} {}", ctx.node, inputs));
         let mut outputs = inputs.clone();
@@ -151,9 +151,9 @@ impl ResourceType for Mock {
         return Ok(created);
     }
 
-    fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+    async fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
         self.cloud.check_fail("delete", &ctx.node)?;
-        self.cloud.work(&ctx.node);
+        self.cloud.work(&ctx.node).await;
         let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
         let shown = if params.as_object().is_some_and(|m| m.is_empty()) {
             String::new()
@@ -164,7 +164,7 @@ impl ResourceType for Mock {
         return Ok(());
     }
 
-    fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
         let n = self.cloud.fetches.fetch_add(1, Ordering::SeqCst) + 1;
         self.cloud.log(format!("fetch {}", ctx.node));
         let mut outputs = instance.outputs.clone();
@@ -172,7 +172,7 @@ impl ResourceType for Mock {
         return Ok(outputs);
     }
 
-    fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+    async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
         self.cloud.log(format!("import {} {id}", ctx.node));
         let id = id.as_str().ok_or("import id must be a string")?;
         let mut inputs = json!({ });
@@ -192,7 +192,7 @@ impl ResourceType for Mock {
         });
     }
 
-    fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+    async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
         let id = instance.outputs["id"].as_str().unwrap_or("?").to_string();
         self.cloud.log(format!("refresh {} {}", ctx.node, instance.inputs));
         if self.cloud.gone.lock().unwrap().contains(&id) {
@@ -219,7 +219,7 @@ impl ResourceType for Mock {
         return self.schema.clone();
     }
 
-    fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+    async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-update {} {}", ctx.node, inputs));
             if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.to_string()) {
@@ -245,7 +245,7 @@ impl ResourceType for Mock {
                 return Err(OpError::RequiresReplace("provider says so".into()));
             }
         }
-        self.cloud.work(&ctx.node);
+        self.cloud.work(&ctx.node).await;
         self.cloud.log(format!("update {} {}", ctx.node, inputs));
         let mut outputs = inputs.clone();
         outputs.as_object_mut().map(|m| m.remove("token"));
@@ -263,11 +263,11 @@ impl ResourceType for Mock {
 
 pub fn registry(cloud: &Arc<Cloud>) -> Registry {
     return Registry::new()
-        .with("thing", Mock::boxed(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)))
+        .with("thing", Mock::new(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)))
         .unwrap()
         .with(
             "cred",
-            Mock::boxed(
+            Mock::new(
                 cloud,
                 Schema::new(ChangePolicy::Replace).expiring_output("token").sensitive_output("token"),
             ),
@@ -280,12 +280,16 @@ pub fn reload(state: &State) -> State {
     return State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
 }
 
-pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return apply(graph, std::mem::take(state), reg).store(state);
+pub async fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return apply(graph, std::mem::take(state), reg).await.store(state);
 }
 
-pub fn run_collect(graph: &Graph, state: &mut State, reg: &Registry) -> (Result<Report, ApplyError>, Vec<Event>) {
+pub async fn run_collect(
+    graph: &Graph,
+    state: &mut State,
+    reg: &Registry,
+) -> (Result<Report, ApplyError>, Vec<Event>) {
     let c = Collect::default();
-    let r = apply_with(graph, std::mem::take(state), reg, &Options::default().log(c.log())).store(state);
+    let r = apply_with(graph, std::mem::take(state), reg, &Options::default().log(c.log())).await.store(state);
     return (r, c.events());
 }

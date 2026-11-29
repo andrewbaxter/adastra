@@ -12,29 +12,29 @@ use {
 
 const NULL_TYPE: &str = "exterra:hashicorp/null:null_resource";
 
-fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+async fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).await.store(state);
 }
 
-fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
-    return adastra::apply_with(graph, std::mem::take(state), reg, opts).store(state);
+async fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
+    return adastra::apply_with(graph, std::mem::take(state), reg, opts).await.store(state);
 }
 
-fn binary() -> PathBuf {
+async fn binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    return source().binary().unwrap();
+    return source().binary().await.unwrap();
 }
 
-fn import(
+async fn import(
     graph: &Graph,
     state: &mut State,
     reg: &Registry,
     node: &NodeId,
     id: &Json,
 ) -> Result<InstanceId, ApplyError> {
-    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
+    return adastra::import(graph, std::mem::take(state), reg, node, id).await.store(state).map(Option::unwrap);
 }
 
 fn null_node(triggers: serde_json::Value) -> NodeDef {
@@ -45,13 +45,13 @@ fn null_node(triggers: serde_json::Value) -> NodeDef {
     );
 }
 
-#[test]
-fn null_resource_lifecycle_through_exterra() {
-    let bin = binary();
+#[tokio::test]
+async fn null_resource_lifecycle_through_exterra() {
+    let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let types = host.list_resource_types(&bin, &json!({ })).unwrap();
+    let types = host.list_resource_types(&bin, &json!({ })).await.unwrap();
     assert_eq!(types, vec!["null_resource", "data.null_data_source"]);
-    let descs = host.describe_all(&source(), &bin, &json!({ })).unwrap();
+    let descs = host.describe_all(&source(), &bin, &json!({ })).await.unwrap();
     assert_eq!(descs.len(), 2);
     assert!(descs[1].is_data_source());
     let ds_code = adastra_exterra::codegen::generate(&descs[1], None).unwrap();
@@ -65,7 +65,7 @@ fn null_resource_lifecycle_through_exterra() {
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
     })));
-    let report = apply(&g1, &mut state, &reg).unwrap();
+    let report = apply(&g1, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 1,
         ..Default::default()
@@ -77,9 +77,9 @@ fn null_resource_lifecycle_through_exterra() {
         "a": "1"
     }));
     assert!(matches!(first.provider_state["schema_version"], Value::Number(_)));
-    assert_eq!(apply(&g1, &mut state, &reg).unwrap(), Report::default());
-    assert!(plan(&g1, &state, &reg).unwrap().is_empty());
-    let r = refresh(&mut state, &reg).unwrap();
+    assert_eq!(apply(&g1, &mut state, &reg).await.unwrap(), Report::default());
+    assert!(plan(&g1, &state, &reg).await.unwrap().is_empty());
+    let r = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(r, RefreshReport {
         refreshed: 1,
         ..Default::default()
@@ -88,14 +88,15 @@ fn null_resource_lifecycle_through_exterra() {
     let g2 = Graph::new().root_node(null_node(json!({
         "a": "2"
     })));
-    let lines: Vec<String> = plan(&g2, &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> =
+        plan(&g2, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines[0].starts_with("replace n#1"), "{lines:?}");
     assert!(lines[0].contains("changed: triggers/a"), "{lines:?}");
     assert_eq!(lines.len(), 2, "{lines:?}");
-    let forced = plan_with(&g1, &state, &reg, &Options::default().replace("n")).unwrap();
+    let forced = plan_with(&g1, &state, &reg, &Options::default().replace("n")).await.unwrap();
     assert!(forced.actions[0].to_string().ends_with("(forced)"), "{forced}");
     let events = Collect::default();
-    let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).unwrap();
+    let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).await.unwrap();
     assert_eq!(report, Report {
         created: 1,
         deleted: 1,
@@ -115,11 +116,11 @@ fn null_resource_lifecycle_through_exterra() {
         "id": second.outputs["id"],
         "provider": {
         }
-    }));
+    })).await;
     assert!(matches!(res, Err(ApplyError::Op { action: Op::Import, .. })), "{res:?}");
     let public = sanitize(&state, &reg).unwrap();
     assert!(public.is_sanitized());
-    let report = apply(&Graph::new(), &mut state, &reg).unwrap();
+    let report = apply(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 1,
         forgotten: 1,
@@ -128,11 +129,11 @@ fn null_resource_lifecycle_through_exterra() {
     assert!(state.nodes.is_empty());
 }
 
-#[test]
-fn operations_on_one_provider_run_concurrently() {
-    let bin = binary();
+#[tokio::test]
+async fn operations_on_one_provider_run_concurrently() {
+    let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let descs = host.describe_all(&source(), &bin, &json!({ })).unwrap();
+    let descs = host.describe_all(&source(), &bin, &json!({ })).await.unwrap();
     let mut reg = Registry::new();
     host.register_all(&mut reg, &bin, descs).unwrap();
     let mut g = Graph::new();
@@ -150,7 +151,7 @@ fn operations_on_one_provider_run_concurrently() {
     }
     let mut state = State::new();
     let opts = Options::default().parallelism(8);
-    let report = apply_with(&g, &mut state, &reg, &opts).unwrap();
+    let report = apply_with(&g, &mut state, &reg, &opts).await.unwrap();
     assert_eq!(report, Report {
         created: 8,
         ..Default::default()
@@ -158,25 +159,29 @@ fn operations_on_one_provider_run_concurrently() {
     let ids: std::collections::BTreeSet<String> =
         state.instances().map(|(_, i)| i.outputs["id"].as_str().unwrap().to_string()).collect();
     assert_eq!(ids.len(), 8, "every create got its own id");
-    let report = apply_with(&Graph::new(), &mut state, &reg, &opts).unwrap();
+    let report = apply_with(&Graph::new(), &mut state, &reg, &opts).await.unwrap();
     assert_eq!(report.deleted, 8);
 }
 
-fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
-    return adastra::refresh(std::mem::take(state), reg).store(state);
+async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).await.store(state);
 }
 
 fn source() -> ProviderSource {
     return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
 }
 
-#[test]
-fn terraform_state_is_adopted_without_changes() {
-    let bin = binary();
+#[tokio::test]
+async fn terraform_state_is_adopted_without_changes() {
+    let bin = binary().await;
     let host = Host::new(None).unwrap();
     let mut reg = Registry::new();
     host
-        .register_all(&mut reg, &bin, vec![host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap()])
+        .register_all(
+            &mut reg,
+            &bin,
+            vec![host.describe(&source(), &bin, &json!({ }), "null_resource").await.unwrap()],
+        )
         .unwrap();
     let child =
         NodeDef::new(
@@ -227,6 +232,7 @@ fn terraform_state_is_adopted_without_changes() {
     let mut state = State::new();
     let adopted =
         adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+            .await
             .store(&mut state)
             .unwrap();
     assert_eq!(adopted, vec![NodeId::from("base"), NodeId::from("child")]);
@@ -238,31 +244,35 @@ fn terraform_state_is_adopted_without_changes() {
         instance: Some(base.id),
         strong: true,
     }]);
-    let plan = adastra::plan(&graph, &state, &reg).unwrap();
+    let plan = adastra::plan(&graph, &state, &reg).await.unwrap();
     assert!(plan.is_empty(), "{plan}");
     let again =
         adastra_exterra::migrate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
+            .await
             .store(&mut state)
             .unwrap();
     assert!(again.is_empty());
     let err =
         adastra_exterra::migrate::adopt(&graph, State::new(), &reg, &tfstate, &addresses[..1], &opts)
+            .await
             .into_parts()
             .1
             .unwrap_err();
     assert!(err.to_string().contains("null_resource.child"), "{err}");
 }
 
-#[test]
-fn verified_registration_checks_the_binary_schema() {
-    let bin = binary();
+#[tokio::test]
+async fn verified_registration_checks_the_binary_schema() {
+    let bin = binary().await;
     let host = Host::new(None).unwrap();
-    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap();
+    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").await.unwrap();
     let mut reg = Registry::new();
-    let ids = host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
+    let ids =
+        host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).await.unwrap();
     assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
     let mut other = Registry::new();
-    let err = host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
+    let err =
+        host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).await.unwrap_err();
     assert!(err.to_string().contains("different shape"), "{err}");
     assert!(!other.contains(&TypeId::from(NULL_TYPE)));
 }

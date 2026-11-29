@@ -209,10 +209,10 @@ macro_rules! outputs{
 pub trait Resource: Send + Sync + Sized + 'static {
     const DEFAULT_POLICY: ChangePolicy = ChangePolicy::Replace;
     const TYPE_ID: &'static str;
-    type DeleteParams: DeserializeOwned;
-    type Inputs: Serialize + DeserializeOwned + Clone + Shape;
-    type Outputs: Serialize + DeserializeOwned + Clone + Shape;
-    type ProviderState: Serialize + DeserializeOwned + Clone;
+    type DeleteParams: DeserializeOwned + Send + Sync;
+    type Inputs: Serialize + DeserializeOwned + Clone + Shape + Send + Sync;
+    type Outputs: Serialize + DeserializeOwned + Clone + Shape + Send + Sync;
+    type ProviderState: Serialize + DeserializeOwned + Clone + Send + Sync;
 
     fn build(
         graph: &mut Graph,
@@ -230,24 +230,46 @@ pub trait Resource: Send + Sync + Sized + 'static {
         graph.add_root(def);
         return refs;
     }
-    fn create(&self, ctx: &OpContext, inputs: &Self::Inputs) -> Result<TypedCreated<Self>, OpError>;
+    fn create(
+        &self,
+        ctx: &OpContext,
+        inputs: &Self::Inputs,
+    ) -> impl Future<Output = Result<TypedCreated<Self>, OpError>> + Send;
 
-    fn create_dry(&self, _ctx: &OpContext, _inputs: &Self::Inputs) -> Result<Value, OpError> {
-        return Ok(Value::Unknown);
+    fn create_dry(
+        &self,
+        _ctx: &OpContext,
+        _inputs: &Self::Inputs,
+    ) -> impl Future<Output = Result<Value, OpError>> + Send {
+        return async move {
+            return Ok(Value::Unknown);
+        };
     }
     fn delete(
         &self,
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
         params: &Self::DeleteParams,
-    ) -> Result<(), OpError>;
+    ) -> impl Future<Output = Result<(), OpError>> + Send;
 
-    fn fetch(&self, _ctx: &OpContext, instance: &TypedInstance<Self>) -> Result<Self::Outputs, OpError> {
-        return Ok(instance.outputs.clone());
+    fn fetch(
+        &self,
+        _ctx: &OpContext,
+        instance: &TypedInstance<Self>,
+    ) -> impl Future<Output = Result<Self::Outputs, OpError>> + Send {
+        return async move {
+            return Ok(instance.outputs.clone());
+        };
     }
 
-    fn import(&self, _ctx: &OpContext, _id: &Json) -> Result<TypedObserved<Self>, OpError> {
-        return Err(OpError::Unsupported(format!("{} does not support import", Self::TYPE_ID)));
+    fn import(
+        &self,
+        _ctx: &OpContext,
+        _id: &Json,
+    ) -> impl Future<Output = Result<TypedObserved<Self>, OpError>> + Send {
+        return async move {
+            return Err(OpError::Unsupported(format!("{} does not support import", Self::TYPE_ID)));
+        };
     }
 
     fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
@@ -258,8 +280,10 @@ pub trait Resource: Send + Sync + Sized + 'static {
         &self,
         _ctx: &OpContext,
         instance: &TypedInstance<Self>,
-    ) -> Result<Option<TypedObserved<Self>>, OpError> {
-        return Ok(Some(instance.observed()));
+    ) -> impl Future<Output = Result<Option<TypedObserved<Self>>, OpError>> + Send {
+        return async move {
+            return Ok(Some(instance.observed()));
+        };
     }
 
     fn schema(&self) -> Schema {
@@ -277,17 +301,19 @@ pub trait Resource: Send + Sync + Sized + 'static {
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
         inputs: &Self::Inputs,
-    ) -> Result<TypedCreated<Self>, OpError>;
+    ) -> impl Future<Output = Result<TypedCreated<Self>, OpError>> + Send;
 
     fn update_dry(
         &self,
         _ctx: &OpContext,
         instance: &TypedInstance<Self>,
         inputs: &Self::Inputs,
-    ) -> Result<Value, OpError> {
-        let prior = serde_json::to_value(&instance.outputs).map_err(|e| OpError::Failed(e.to_string()))?;
-        let new = serde_json::to_value(inputs).map_err(|e| OpError::Failed(e.to_string()))?;
-        return Ok(crate::apply::mirror_outputs(&Value::from(prior), &Value::from(new)));
+    ) -> impl Future<Output = Result<Value, OpError>> + Send {
+        return async move {
+            let prior = serde_json::to_value(&instance.outputs).map_err(|e| OpError::Failed(e.to_string()))?;
+            let new = serde_json::to_value(inputs).map_err(|e| OpError::Failed(e.to_string()))?;
+            return Ok(crate::apply::mirror_outputs(&Value::from(prior), &Value::from(new)));
+        };
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -318,10 +344,6 @@ pub struct Typed<R: Resource> {
 }
 
 impl<R: Resource> Typed<R> {
-    pub fn boxed(inner: R) -> Box<dyn ResourceType> {
-        return Box::new(Typed::new(inner));
-    }
-
     fn created(c: TypedCreated<R>) -> Result<Created, OpError> {
         return Ok(Created {
             outputs: Value::from(Self::encode("outputs", &c.outputs)?),
@@ -368,47 +390,51 @@ impl<R: Resource> Typed<R> {
 }
 
 impl<R: Resource> ResourceType for Typed<R> {
-    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let inputs = Self::decode("inputs", inputs)?;
         if ctx.dry {
             return Ok(Created {
-                outputs: self.inner.create_dry(ctx, &inputs)?,
+                outputs: self.inner.create_dry(ctx, &inputs).await?,
                 provider_state: Value::Null,
             });
         }
-        return Self::created(self.inner.create(ctx, &inputs)?);
+        return Self::created(self.inner.create(ctx, &inputs).await?);
     }
 
-    fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
-        return self.inner.delete(ctx, &Self::instance(instance)?, &Self::decode("delete parameters", params)?);
+    async fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+        let instance = Self::instance(instance)?;
+        let params = Self::decode("delete parameters", params)?;
+        return self.inner.delete(ctx, &instance, &params).await;
     }
 
-    fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        return Self::encode("outputs", &self.inner.fetch(ctx, &Self::instance(instance)?)?);
+    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+        let instance = Self::instance(instance)?;
+        return Self::encode("outputs", &self.inner.fetch(ctx, &instance).await?);
     }
 
-    fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
-        return Self::observed(self.inner.import(ctx, id)?);
+    async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+        return Self::observed(self.inner.import(ctx, id).await?);
     }
 
-    fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
-        return self.inner.refresh(ctx, &Self::instance(instance)?)?.map(Self::observed).transpose();
+    async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+        let instance = Self::instance(instance)?;
+        return self.inner.refresh(ctx, &instance).await?.map(Self::observed).transpose();
     }
 
     fn schema(&self) -> Schema {
         return self.inner.schema();
     }
 
-    fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+    async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         let typed = Self::instance(instance)?;
         let inputs = Self::decode("inputs", inputs)?;
         if ctx.dry {
             return Ok(Created {
-                outputs: self.inner.update_dry(ctx, &typed, &inputs)?,
+                outputs: self.inner.update_dry(ctx, &typed, &inputs).await?,
                 provider_state: Value::from(instance.provider_state.clone()),
             });
         }
-        return Self::created(self.inner.update(ctx, &typed, &inputs)?);
+        return Self::created(self.inner.update(ctx, &typed, &inputs).await?);
     }
 }
 
@@ -508,7 +534,7 @@ impl From<Empty> for Field<Empty> {
 
 impl Registry {
     pub fn register_resource<R: Resource>(&mut self, resource: R) -> Result<(), ApplyError> {
-        return self.register(R::TYPE_ID, Typed::boxed(resource));
+        return self.register(R::TYPE_ID, Typed::new(resource));
     }
 
     pub fn with_resource<R: Resource>(mut self, resource: R) -> Result<Registry, ApplyError> {

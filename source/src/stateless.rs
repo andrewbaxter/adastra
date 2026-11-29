@@ -83,10 +83,6 @@ pub struct Stateless<P: Pure> {
 }
 
 impl<P: Pure> Stateless<P> {
-    pub fn boxed(inner: P) -> Box<dyn ResourceType> {
-        return Box::new(Stateless::new(inner));
-    }
-
     pub fn inner(&self) -> &P {
         return &self.inner;
     }
@@ -97,7 +93,7 @@ impl<P: Pure> Stateless<P> {
 }
 
 impl<P: Pure> ResourceType for Stateless<P> {
-    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let inputs: P::Inputs = P::Inputs::deserialize(inputs).map_err(|e| {
             return OpError::Failed(format!("{}: inputs do not match the type: {e}", P::TYPE_ID));
         })?;
@@ -111,7 +107,7 @@ impl<P: Pure> ResourceType for Stateless<P> {
         });
     }
 
-    fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+    async fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
         return Ok(());
     }
 
@@ -119,14 +115,14 @@ impl<P: Pure> ResourceType for Stateless<P> {
         return self.inner.schema();
     }
 
-    fn update(&self, ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-        return self.create(ctx, inputs);
+    async fn update(&self, ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        return ResourceType::create(self, ctx, inputs).await;
     }
 }
 
 impl Registry {
     pub fn register_pure<P: Pure>(&mut self, pure: P) -> Result<(), ApplyError> {
-        return self.register(P::TYPE_ID, Stateless::boxed(pure));
+        return self.register(P::TYPE_ID, Stateless::new(pure));
     }
 
     pub fn with_pure<P: Pure>(mut self, pure: P) -> Result<Registry, ApplyError> {

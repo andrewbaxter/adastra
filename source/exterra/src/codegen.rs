@@ -521,20 +521,20 @@ pub fn generate_all(descs: &[ResourceDescription]) -> Result<String, SchemaError
     let _ = writeln!(o);
     let _ = writeln!(o, "/// Registers every type above, running the provider binary for [`provider`]");
     let _ = writeln!(o, "/// (downloaded on first use). Fails if its schemas differ from the generated ones.");
-    let _ = writeln!(o, "pub fn register(");
+    let _ = writeln!(o, "pub async fn register(");
     let _ = writeln!(o, "    host: &::std::sync::Arc<::adastra_exterra::Host>,");
     let _ = writeln!(o, "    registry: &mut ::adastra::Registry,");
     let _ = writeln!(o, ") -> Result<Vec<::adastra::TypeId>, ::adastra_exterra::Error> {{");
-    let _ = writeln!(o, "    register_with(host, registry, &provider().binary()?)");
+    let _ = writeln!(o, "    register_with(host, registry, &provider().binary().await?).await");
     let _ = writeln!(o, "}}");
     let _ = writeln!(o);
     let _ = writeln!(o, "/// [`register`] with an explicit provider binary, such as a local build.");
-    let _ = writeln!(o, "pub fn register_with(");
+    let _ = writeln!(o, "pub async fn register_with(");
     let _ = writeln!(o, "    host: &::std::sync::Arc<::adastra_exterra::Host>,");
     let _ = writeln!(o, "    registry: &mut ::adastra::Registry,");
     let _ = writeln!(o, "    binary: &::std::path::Path,");
     let _ = writeln!(o, ") -> Result<Vec<::adastra::TypeId>, ::adastra_exterra::Error> {{");
-    let _ = writeln!(o, "    host.register_verified(registry, &provider(), binary, DESCRIBE_CONFIG, SCHEMAS)");
+    let _ = writeln!(o, "    host.register_verified(registry, &provider(), binary, DESCRIBE_CONFIG, SCHEMAS).await");
     let _ = writeln!(o, "}}");
     return Ok(o);
 }

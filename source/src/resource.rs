@@ -22,11 +22,14 @@ use {
             Value,
         },
     },
-    std::collections::{
-        BTreeMap,
-        BTreeSet,
-        HashMap,
-        HashSet,
+    std::{
+        collections::{
+            BTreeMap,
+            BTreeSet,
+            HashMap,
+            HashSet,
+        },
+        pin::Pin,
     },
 };
 
@@ -79,32 +82,115 @@ tuple_shape!(
     (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7)
 );
 
-pub trait Expander: Send + Sync {
-    fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError>;
+pub trait DynExpander: Send + Sync {
+    fn expand<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Expansion>;
     fn schema(&self) -> Schema;
 }
 
-pub trait ResourceType: Send + Sync {
-    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError>;
-    fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError>;
-
-    fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        return Ok(instance.outputs.clone());
+impl<E: Expander> DynExpander for E {
+    fn expand<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Expansion> {
+        return Box::pin(Expander::expand(self, ctx, inputs));
     }
 
-    fn import(&self, _ctx: &OpContext, _id: &Json) -> Result<Observed, OpError> {
-        return Err(OpError::Unsupported("type does not support import".into()));
+    fn schema(&self) -> Schema {
+        return Expander::schema(self);
+    }
+}
+
+pub trait DynResourceType: Send + Sync {
+    fn create<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Created>;
+    fn delete<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, params: &'a Json) -> OpFuture<'a, ()>;
+    fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json>;
+    fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed>;
+    fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>>;
+    fn schema(&self) -> Schema;
+    fn update<
+        'a,
+    >(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, inputs: &'a Json) -> OpFuture<'a, Created>;
+}
+
+impl<R: ResourceType> DynResourceType for R {
+    fn create<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Created> {
+        return Box::pin(ResourceType::create(self, ctx, inputs));
     }
 
-    fn refresh(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
-        return Ok(Some(Observed {
-            inputs: instance.inputs.clone(),
-            outputs: instance.outputs.clone(),
-            provider_state: instance.provider_state.clone(),
-        }));
+    fn delete<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, params: &'a Json) -> OpFuture<'a, ()> {
+        return Box::pin(ResourceType::delete(self, ctx, instance, params));
+    }
+
+    fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json> {
+        return Box::pin(ResourceType::fetch(self, ctx, instance));
+    }
+
+    fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed> {
+        return Box::pin(ResourceType::import(self, ctx, id));
+    }
+
+    fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>> {
+        return Box::pin(ResourceType::refresh(self, ctx, instance));
+    }
+
+    fn schema(&self) -> Schema {
+        return ResourceType::schema(self);
+    }
+
+    fn update<
+        'a,
+    >(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, inputs: &'a Json) -> OpFuture<'a, Created> {
+        return Box::pin(ResourceType::update(self, ctx, instance, inputs));
+    }
+}
+
+pub trait Expander: Send + Sync + 'static {
+    fn expand(&self, ctx: &OpContext, inputs: &Json) -> impl Future<Output = Result<Expansion, OpError>> + Send;
+    fn schema(&self) -> Schema;
+}
+
+pub trait ResourceType: Send + Sync + 'static {
+    fn create(&self, ctx: &OpContext, inputs: &Json) -> impl Future<Output = Result<Created, OpError>> + Send;
+    fn delete(
+        &self,
+        ctx: &OpContext,
+        instance: &InstanceView,
+        params: &Json,
+    ) -> impl Future<Output = Result<(), OpError>> + Send;
+
+    fn fetch(
+        &self,
+        _ctx: &OpContext,
+        instance: &InstanceView,
+    ) -> impl Future<Output = Result<Json, OpError>> + Send {
+        return async move {
+            return Ok(instance.outputs.clone());
+        };
+    }
+
+    fn import(&self, _ctx: &OpContext, _id: &Json) -> impl Future<Output = Result<Observed, OpError>> + Send {
+        return async move {
+            return Err(OpError::Unsupported("type does not support import".into()));
+        };
+    }
+
+    fn refresh(
+        &self,
+        _ctx: &OpContext,
+        instance: &InstanceView,
+    ) -> impl Future<Output = Result<Option<Observed>, OpError>> + Send {
+        return async move {
+            return Ok(Some(Observed {
+                inputs: instance.inputs.clone(),
+                outputs: instance.outputs.clone(),
+                provider_state: instance.provider_state.clone(),
+            }));
+        };
     }
     fn schema(&self) -> Schema;
-    fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError>;
+    fn update(
+        &self,
+        ctx: &OpContext,
+        instance: &InstanceView,
+        inputs: &Json,
+    ) -> impl Future<Output = Result<Created, OpError>> + Send;
 }
 
 pub trait Shape {
@@ -146,8 +232,8 @@ impl Created {
 }
 
 enum Entry {
-    Expander(Box<dyn Expander>),
-    Resource(Box<dyn ResourceType>),
+    Expander(Box<dyn DynExpander>),
+    Resource(Box<dyn DynResourceType>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,8 +257,8 @@ pub struct InstanceView {
 }
 
 pub enum Kind<'a> {
-    Expander(&'a dyn Expander),
-    Resource(&'a dyn ResourceType),
+    Expander(&'a dyn DynExpander),
+    Resource(&'a dyn DynResourceType),
 }
 
 impl Kind<'_> {
@@ -198,6 +284,8 @@ pub struct OpContext {
     pub node: NodeId,
 }
 
+pub type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>> + Send + 'a>>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutputAttrs {
     pub expiring: bool,
@@ -214,7 +302,7 @@ impl Registry {
         return self.types.contains_key(type_id);
     }
 
-    pub fn get(&self, type_id: &TypeId) -> Result<&dyn ResourceType, ApplyError> {
+    pub fn get(&self, type_id: &TypeId) -> Result<&dyn DynResourceType, ApplyError> {
         return match self.kind(type_id)? {
             Kind::Resource(r) => Ok(r),
             Kind::Expander(_) => Err(ApplyError::NotAResource(type_id.clone())),
@@ -241,32 +329,24 @@ impl Registry {
         return Registry::default();
     }
 
-    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<(), ApplyError> {
-        return self.insert(type_id.into(), Entry::Resource(ty));
+    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: impl ResourceType) -> Result<(), ApplyError> {
+        return self.insert(type_id.into(), Entry::Resource(Box::new(ty)));
     }
 
-    pub fn register_expander(
-        &mut self,
-        type_id: impl Into<TypeId>,
-        ex: Box<dyn Expander>,
-    ) -> Result<(), ApplyError> {
-        return self.insert(type_id.into(), Entry::Expander(ex));
+    pub fn register_expander(&mut self, type_id: impl Into<TypeId>, ex: impl Expander) -> Result<(), ApplyError> {
+        return self.insert(type_id.into(), Entry::Expander(Box::new(ex)));
     }
 
     pub fn schema(&self, type_id: &TypeId) -> Result<Schema, ApplyError> {
         return Ok(self.kind(type_id)?.schema());
     }
 
-    pub fn with(mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<Registry, ApplyError> {
+    pub fn with(mut self, type_id: impl Into<TypeId>, ty: impl ResourceType) -> Result<Registry, ApplyError> {
         self.register(type_id, ty)?;
         return Ok(self);
     }
 
-    pub fn with_expander(
-        mut self,
-        type_id: impl Into<TypeId>,
-        ex: Box<dyn Expander>,
-    ) -> Result<Registry, ApplyError> {
+    pub fn with_expander(mut self, type_id: impl Into<TypeId>, ex: impl Expander) -> Result<Registry, ApplyError> {
         self.register_expander(type_id, ex)?;
         return Ok(self);
     }

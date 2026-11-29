@@ -26,7 +26,8 @@ struct Args {
     terraform_dir: PathBuf,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = vark::<Args>();
     let mut files: Vec<PathBuf> =
         std::fs::read_dir(&args.terraform_dir)?
@@ -82,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (source, types) in providers(config.as_ref(), instances.as_deref(), &lock)? {
         eprintln!("describing {} types from {source}", types.len());
         let names: Vec<&str> = types.iter().map(String::as_str).collect();
-        let descs = adastra_exterra::fetch::describe(&source, &names, &json!({ }))?;
+        let descs = adastra_exterra::fetch::describe(&source, &names, &json!({ })).await?;
         if schemas.iter().any(|s| s.module == source.name) {
             return Err(format!("two providers are named {}", source.name).into());
         }
@@ -108,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let todos = generated.code.matches("todo!(\"").count();
     eprintln!(
         "wrote {} and {}{}\n\
-         add `mod graph;`; dependencies: adastra, adastra-exterra, serde (derive), serde_json; build dependency: adastra-exterra\n\
+         add `mod graph;`; dependencies: adastra, adastra-exterra, serde (derive), serde_json, tokio; build dependencies: adastra-exterra, tokio (rt-multi-thread)\n\
          then adopt the Terraform state once with adastra_exterra::migrate::adopt(&graph::graph(), ..., graph::TERRAFORM_ADDRESSES, ...)",
         build.display(),
         graph.display(),

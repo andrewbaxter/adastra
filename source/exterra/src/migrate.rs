@@ -114,7 +114,7 @@ impl fmt::Display for Address {
     }
 }
 
-pub fn adopt(
+pub async fn adopt(
     graph: &Graph,
     state: State,
     registry: &Registry,
@@ -179,7 +179,7 @@ pub fn adopt(
                 },
                 "shape": shape(&Expr::Map(fields)),
             });
-            let outcome = adastra::import_with(graph, state, registry, &def.id, &id, options);
+            let outcome = adastra::import_with(graph, state, registry, &def.id, &id, options).await;
             state = outcome.state;
             if let Some(e) = outcome.error {
                 break 'run Err(e);
@@ -1007,12 +1007,13 @@ pub fn generate(
     let _ = writeln!(build, "fn main() {{");
     let _ = writeln!(build, "    println!(\"cargo::rerun-if-changed=build.rs\");");
     let _ = writeln!(build, "    let out = ::std::path::PathBuf::from(::std::env::var(\"OUT_DIR\").unwrap());");
+    let _ = writeln!(build, "    let rt = ::tokio::runtime::Runtime::new().unwrap();");
     for sc in schemas {
         let Some(first) = sc.descs.first() else {
             continue;
         };
         let names: Vec<String> = sc.descs.iter().map(|d| format!("{:?}", d.resource_type)).collect();
-        let _ = writeln!(build, "    let descs = ::adastra_exterra::fetch::describe(");
+        let _ = writeln!(build, "    let descs = rt.block_on(::adastra_exterra::fetch::describe(");
         let _ =
             writeln!(
                 build,
@@ -1022,7 +1023,7 @@ pub fn generate(
             );
         let _ = writeln!(build, "        &[{}],", names.join(", "));
         let _ = writeln!(build, "        &{:?}.parse().unwrap(),", first.describe_config.to_string());
-        let _ = writeln!(build, "    ).unwrap();");
+        let _ = writeln!(build, "    )).unwrap();");
         let _ =
             writeln!(
                 build,

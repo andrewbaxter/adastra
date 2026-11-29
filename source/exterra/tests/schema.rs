@@ -96,7 +96,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(shared.contains(&format!("    (\"fake_db_replica\", {:?}),", replica.hash())));
     assert_ne!(d.hash(), replica.hash());
     assert!(shared.contains("pub const DESCRIBE_CONFIG: &str = \"{}\";"));
-    assert!(shared.contains("    register_with(host, registry, &provider().binary()?)"));
+    assert!(shared.contains("    register_with(host, registry, &provider().binary().await?).await"));
     assert!(shared.contains("    host.register_verified(registry, &provider(), binary, DESCRIBE_CONFIG, SCHEMAS)"));
     let mut other = replica.clone();
     other.source = ProviderSource::new("test/other", "0.0.0").unwrap();

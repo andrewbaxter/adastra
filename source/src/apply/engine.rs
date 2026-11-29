@@ -20,12 +20,12 @@ use {
         },
         resource::{
             Created,
+            DynResourceType,
             InstanceView,
             Kind,
             Observed,
             OpContext,
             Registry,
-            ResourceType,
             Schema,
         },
         state::{
@@ -43,6 +43,11 @@ use {
             Value,
         },
     },
+    futures_util::{
+        FutureExt,
+        StreamExt,
+        stream::FuturesUnordered,
+    },
     std::{
         collections::{
             BTreeMap,
@@ -50,14 +55,11 @@ use {
             HashMap,
         },
         fmt,
-        panic::{
-            AssertUnwindSafe,
-            self,
-        },
+        panic::AssertUnwindSafe,
+        pin::Pin,
         sync::{
             Arc,
             atomic::Ordering,
-            mpsc,
         },
     },
     super::{
@@ -78,48 +80,6 @@ use {
 };
 
 const MAX_CREATIONS: u32 = 8;
-
-fn call(p: &Prepared, ty: Option<&dyn ResourceType>, ctx: &OpContext) -> Result<Outcome, OpError> {
-    let dry = ctx.dry;
-    return match (p, ty) {
-        (Prepared::Create { inputs, .. }, Some(ty)) => {
-            let Some(json) = inputs.to_json() else {
-                if dry {
-                    return Ok(Outcome::Created(Created {
-                        outputs: Value::Unknown,
-                        provider_state: Value::Null,
-                    }));
-                }
-                return Err(unresolved());
-            };
-            ty.create(ctx, &json).map(Outcome::Created)
-        },
-        (Prepared::Update { cur, inputs, view, .. }, Some(ty)) => {
-            let (Some(json), Some(view)) = (inputs.to_json(), view) else {
-                if dry {
-                    return Ok(Outcome::Updated(Created {
-                        outputs: mirror_outputs(&cur.outputs, inputs),
-                        provider_state: cur.provider_state.clone(),
-                    }));
-                }
-                return Err(unresolved());
-            };
-            match ty.update(ctx, view, &json) {
-                Ok(c) => Ok(Outcome::Updated(c)),
-                Err(OpError::RequiresReplace(why)) => Ok(Outcome::Escalate(why)),
-                Err(e) => Err(e),
-            }
-        },
-        (Prepared::Delete { params, view, .. }, ty) => {
-            if let (Some(view), Some(ty)) = (view, ty) {
-                ty.delete(ctx, view, &params.to_json().ok_or_else(unresolved)?)?;
-            }
-            Ok(Outcome::Deleted)
-        },
-        (Prepared::Refresh { view, .. }, Some(ty)) => ty.refresh(ctx, view).map(Outcome::Refreshed),
-        (_, None) => Err(OpError::Failed("an expander has no resource operations".into())),
-    };
-}
 
 pub(super) struct Engine<'a> {
     pub actions: Vec<Action>,
@@ -731,7 +691,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    pub(super) fn run(&mut self) -> Result<(), ApplyError> {
+    pub(super) async fn run(&mut self) -> Result<(), ApplyError> {
         let ids: Vec<NodeId> = self.work.keys().cloned().collect();
         for n in &ids {
             self.touch(n);
@@ -795,7 +755,7 @@ impl<'a> Engine<'a> {
             };
             match scan {
                 Scan::Run(batch) => {
-                    self.run_batch(&batch)?;
+                    self.run_batch(&batch).await?;
                     progress = true;
                     continue;
                 },
@@ -824,7 +784,7 @@ impl<'a> Engine<'a> {
             };
             match scan {
                 Scan::Run(batch) => {
-                    self.run_batch(&batch)?;
+                    self.run_batch(&batch).await?;
                     progress = true;
                     continue;
                 },
@@ -846,7 +806,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn run_batch(&mut self, items: &[Item]) -> Result<(), ApplyError> {
+    async fn run_batch(&mut self, items: &[Item]) -> Result<(), ApplyError> {
         if let [Item::Plan(n)] = items {
             let def = self.work[n].def.clone();
             let schema = self.schema_for(&def.type_id).clone();
@@ -893,7 +853,7 @@ impl<'a> Engine<'a> {
                 if mid_change || self.state.current(&r.node).is_none() {
                     continue;
                 }
-                let v = self.resolve_live(&Expr::Ref(r.clone()))?;
+                let v = self.resolve_live(&Expr::Ref(r.clone())).await?;
                 pre.insert(p, Some(v));
             }
             let partial = self.partial(&def.inputs, &mut Path::root(), &pre)?;
@@ -1003,7 +963,7 @@ impl<'a> Engine<'a> {
         }
         if let [Item::Act(n)] = items && self.is_expander(n) {
             let def = self.work[n].def.clone();
-            let inputs = self.resolve_live(&def.inputs)?;
+            let inputs = self.resolve_live(&def.inputs).await?;
             if self.work[n].expansion.is_none() {
                 let Some(json) = inputs.to_json() else {
                     let kept = self.state.current(n).and_then(|c| c.expansion.clone());
@@ -1015,7 +975,7 @@ impl<'a> Engine<'a> {
                     );
                 };
                 let ctx = self.ctx(n);
-                let expansion = ex.expand(&ctx, &json).map_err(|e| self.op_err(n, Op::Expand, e))?;
+                let expansion = ex.expand(&ctx, &json).await.map_err(|e| self.op_err(n, Op::Expand, e))?;
                 let parent = n;
                 let (defs, expanded) = {
                     let local: BTreeSet<NodeId> = expansion.graph.nodes.iter().map(|d| d.id.clone()).collect();
@@ -1108,7 +1068,7 @@ impl<'a> Engine<'a> {
             }
             let expanded = self.work[n].expansion.clone();
             let outputs_expr = expanded.as_ref().map(|x| x.outputs.clone()).unwrap_or_default();
-            let outputs = self.resolve_live(&outputs_expr)?;
+            let outputs = self.resolve_live(&outputs_expr).await?;
             return self.commit_expander(n, &def, inputs, outputs, expanded);
         }
         let mut prepared = Vec::new();
@@ -1121,7 +1081,7 @@ impl<'a> Engine<'a> {
                         let cur = self.state.current(n).cloned().ok_or_else(|| {
                             return ApplyError::Corrupt(format!("update of {n} without a current instance"));
                         })?;
-                        let mut inputs = self.resolve_live(&def.inputs)?;
+                        let mut inputs = self.resolve_live(&def.inputs).await?;
                         let schema = self.schema_for(&def.type_id).clone();
                         let expiring = self.expiring_refs(&def);
                         for (p, _) in inputs.leaves() {
@@ -1131,7 +1091,7 @@ impl<'a> Engine<'a> {
                                 inputs.set(&p, v.clone());
                             }
                         }
-                        let view = self.instance_view(&cur)?;
+                        let view = self.instance_view(&cur).await?;
                         Prepared::Update {
                             n: n.clone(),
                             def: def,
@@ -1145,7 +1105,7 @@ impl<'a> Engine<'a> {
                         if self.work[n].creations >= MAX_CREATIONS {
                             return Err(ApplyError::Looping(n.clone(), MAX_CREATIONS));
                         }
-                        let inputs = self.resolve_live(&def.inputs)?;
+                        let inputs = self.resolve_live(&def.inputs).await?;
                         Prepared::Create {
                             n: n.clone(),
                             def: def,
@@ -1167,11 +1127,11 @@ impl<'a> Engine<'a> {
                             .and_then(|ns| ns.instance(i))
                             .cloned()
                             .ok_or_else(|| ApplyError::Corrupt(format!("delete of unknown instance {n}{i}")))?;
-                    let params = self.resolve_live(&inst.def.delete_params)?;
+                    let params = self.resolve_live(&inst.def.delete_params).await?;
                     let view = if self.dry() || inst.expansion.is_some() {
                         None
                     } else {
-                        self.instance_view(&inst)?
+                        self.instance_view(&inst).await?
                     };
                     Prepared::Delete {
                         n: n.clone(),
@@ -1196,7 +1156,7 @@ impl<'a> Engine<'a> {
                         self.touch(n);
                         continue;
                     }
-                    let Some(view) = self.instance_view(&inst)? else {
+                    let Some(view) = self.instance_view(&inst).await? else {
                         return Err(ApplyError::Corrupt(format!("{n}{i} holds unresolved values")));
                     };
                     Prepared::Refresh {
@@ -1210,7 +1170,7 @@ impl<'a> Engine<'a> {
             prepared.push(p);
         }
         let registry = self.registry;
-        let mut jobs: Vec<(Prepared, Option<&dyn ResourceType>, OpContext)> = Vec::new();
+        let mut jobs: Vec<(Prepared, Option<&dyn DynResourceType>, OpContext)> = Vec::new();
         for p in prepared {
             let type_id: &TypeId = match &p {
                 Prepared::Create { def, .. } | Prepared::Update { def, .. } => &def.type_id,
@@ -1237,43 +1197,71 @@ impl<'a> Engine<'a> {
         }
         let dry = self.dry();
         let mut errors: Vec<(usize, ApplyError)> = Vec::new();
-        if jobs.len() == 1 || self.options.parallelism <= 1 {
-            for (i, (p, ty, ctx)) in jobs.into_iter().enumerate() {
-                let r = call(&p, ty, &ctx);
-                if let Some(e) = self.complete(p, r)? {
-                    errors.push((i, e));
-                }
+        let mut running: FuturesUnordered<_> = jobs.into_iter().enumerate().map(|(i, (p, ty, ctx))| async move {
+            let dry = ctx.dry;
+            let op = async {
+                return match (&p, ty) {
+                    (Prepared::Create { inputs, .. }, Some(ty)) => {
+                        let Some(json) = inputs.to_json() else {
+                            if dry {
+                                return Ok(Outcome::Created(Created {
+                                    outputs: Value::Unknown,
+                                    provider_state: Value::Null,
+                                }));
+                            }
+                            return Err(unresolved());
+                        };
+                        ty.create(&ctx, &json).await.map(Outcome::Created)
+                    },
+                    (Prepared::Update { cur, inputs, view, .. }, Some(ty)) => {
+                        let (Some(json), Some(view)) = (inputs.to_json(), view) else {
+                            if dry {
+                                return Ok(Outcome::Updated(Created {
+                                    outputs: mirror_outputs(&cur.outputs, inputs),
+                                    provider_state: cur.provider_state.clone(),
+                                }));
+                            }
+                            return Err(unresolved());
+                        };
+                        match ty.update(&ctx, view, &json).await {
+                            Ok(c) => Ok(Outcome::Updated(c)),
+                            Err(OpError::RequiresReplace(why)) => Ok(Outcome::Escalate(why)),
+                            Err(e) => Err(e),
+                        }
+                    },
+                    (Prepared::Delete { params, view, .. }, ty) => {
+                        if let (Some(view), Some(ty)) = (view, ty) {
+                            ty.delete(&ctx, view, &params.to_json().ok_or_else(unresolved)?).await?;
+                        }
+                        Ok(Outcome::Deleted)
+                    },
+                    (Prepared::Refresh { view, .. }, Some(ty)) => ty
+                        .refresh(&ctx, view)
+                        .await
+                        .map(Outcome::Refreshed),
+                    (_, None) => Err(OpError::Failed("an expander has no resource operations".into())),
+                };
+            };
+            let r =
+                AssertUnwindSafe(op)
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err(OpError::Failed("operation panicked".into())));
+            return (i, p, r);
+        }).collect();
+        let mut held = Vec::new();
+        while let Some((i, p, r)) = running.next().await {
+            if dry {
+                held.push((i, p, r));
+            } else if let Some(e) = self.complete(p, r)? {
+                errors.push((i, e));
             }
-        } else {
-            std::thread::scope(|scope| -> Result<(), ApplyError> {
-                let (tx, rx) = mpsc::channel();
-                for (i, (p, ty, ctx)) in jobs.into_iter().enumerate() {
-                    let tx = tx.clone();
-                    scope.spawn(move || {
-                        let r =
-                            panic::catch_unwind(
-                                AssertUnwindSafe(|| call(&p, ty, &ctx)),
-                            ).unwrap_or_else(|_| Err(OpError::Failed("operation panicked".into())));
-                        _ = tx.send((i, p, r));
-                    });
-                }
-                drop(tx);
-                let mut held = Vec::new();
-                for (i, p, r) in rx {
-                    if dry {
-                        held.push((i, p, r));
-                    } else if let Some(e) = self.complete(p, r)? {
-                        errors.push((i, e));
-                    }
-                }
-                held.sort_by_key(|(i, _, _)| *i);
-                for (i, p, r) in held {
-                    if let Some(e) = self.complete(p, r)? {
-                        errors.push((i, e));
-                    }
-                }
-                return Ok(());
-            })?;
+        }
+        held.sort_by_key(|(i, _, _)| *i);
+        for (i, p, r) in held {
+            if let Some(e) = self.complete(p, r)? {
+                errors.push((i, e));
+            }
         }
         return match errors.into_iter().min_by_key(|(i, _)| *i) {
             Some((_, e)) => Err(e),
@@ -1298,6 +1286,8 @@ impl<'a> Engine<'a> {
         }
     }
 }
+
+pub(super) type EngineFuture<'s, T> = Pin<Box<dyn Future<Output = Result<T, ApplyError>> + Send + 's>>;
 
 #[derive(Debug)]
 enum Outcome {

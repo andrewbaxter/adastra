@@ -28,14 +28,14 @@ mod tests {
         },
     };
 
-    #[test]
-    fn gateways_are_replaced_one_at_a_time_and_keep_their_addresses() {
+    #[tokio::test]
+    async fn gateways_are_replaced_one_at_a_time_and_keep_their_addresses() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let graph = super::graph("debian-12");
         let mut registry = Registry::new();
         for def in &graph.nodes {
             if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -44,14 +44,14 @@ mod tests {
             log: Log::silent(),
             ..Options::default()
         };
-        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
+        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).await.into_parts();
         result.unwrap();
         let created = std::mem::take(&mut *log.lock().unwrap());
         let client = created.iter().position(|l| l == "create client").unwrap();
         assert!(created.iter().take(client).filter(|l| l.starts_with("create route_")).count() == 3, "{created:?}");
         let address = state.current(&"address_1".into()).unwrap().outputs["address"].clone();
         let (state, result) =
-            adastra::apply_with(&super::graph("debian-13"), state, &registry, &options).into_parts();
+            adastra::apply_with(&super::graph("debian-13"), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(
             *log.lock().unwrap(),
@@ -71,7 +71,7 @@ mod tests {
             ]
         );
         assert_eq!(state.current(&"address_1".into()).unwrap().outputs["address"], address);
-        let (_, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        let (_, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         assert!(result.is_err());
     }
 
@@ -80,7 +80,7 @@ mod tests {
     }
 
     impl ResourceType for Mock {
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
             let mut log = self.log.lock().unwrap();
             log.push(format!("create {}", ctx.node));
             let id = format!("{}-{}", ctx.node, log.len());
@@ -94,7 +94,7 @@ mod tests {
             });
         }
 
-        fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        async fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
             self.log.lock().unwrap().push(format!("delete {}", ctx.node));
             return Ok(());
         }
@@ -103,7 +103,7 @@ mod tests {
             return Schema::new(ChangePolicy::Update);
         }
 
-        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
             for key in ["name", "boot_disk", "next_hop_instance"] {
                 if instance.inputs.get(key) != inputs.get(key) {
                     return Err(OpError::RequiresReplace(key.into()));
@@ -119,6 +119,7 @@ mod tests {
 }
 
 use {
+    aargvark::vark,
     adastra::{
         EventRef,
         Field,
@@ -127,7 +128,12 @@ use {
         Options,
         Refs,
         Registry,
-        State,
+        StateStore,
+        app::{
+            Command,
+            run,
+        },
+        store::FileStore,
     },
     adastra_exterra::Host,
     crate::google::{
@@ -148,15 +154,11 @@ use {
         google_compute_route::GoogleComputeRoute,
         google_compute_subnetwork::GoogleComputeSubnetwork,
     },
-    std::{
-        collections::BTreeSet,
-        path::Path,
-    },
+    std::collections::BTreeSet,
 };
 
 const PROJECT: &str = "my-project";
 const REGION: &str = "us-central1";
-const STATE: &str = "state.json";
 const SUBNET: &str = "10.20.0.0/24";
 const ZONES: [&str; 3] = ["us-central1-a", "us-central1-b", "us-central1-c"];
 
@@ -277,43 +279,22 @@ echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.
     return graph;
 }
 
-fn main() -> Result<(), anyhow::Error> {
-    let command = std::env::args().nth(1).unwrap_or_default();
-    let graph = graph("debian-cloud/debian-12");
+#[tokio::main]
+async fn main() -> Result<(), anyhow::Error> {
+    let command = vark::<Command>();
     let mut registry = Registry::new();
-    google::register(&Host::new(None)?, &mut registry)?;
-    let state = if Path::new(STATE).exists() {
-        State::from_json(serde_json::from_str(&std::fs::read_to_string(STATE)?)?)?
-    } else {
-        State::new()
-    };
+    google::register(&Host::new(None)?, &mut registry).await?;
     let addresses: BTreeSet<NodeId> = (0 .. ZONES.len()).map(|i| format!("address_{i}").as_str().into()).collect();
-    let (graph, options) = match command.as_str() {
-        "plan" => {
-            println!("{}", adastra::plan(&graph, &state, &registry)?);
-            return Ok(());
-        },
-        "refresh" => {
-            let outcome = adastra::refresh(state, &registry);
-            std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-            println!("{:?}", outcome.into_parts().1?);
-            return Ok(());
-        },
-        "apply" => (graph, Options {
-            parallelism: 4,
-            protect: addresses.clone(),
-            ..Options::default()
-        }),
-        "destroy" => (Graph::new(), Options {
-            parallelism: 4,
-            ..Options::default()
-        }),
-        _ => anyhow::bail!("usage: nat-gateways plan|refresh|apply|destroy"),
+    let mut options = Options {
+        parallelism: 4,
+        ..Options::default()
     };
-    let outcome = adastra::apply_with(&graph, state, &registry, &options);
-    std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-    let (state, result) = outcome.into_parts();
-    println!("{:?}", result?);
+    if command == Command::Apply {
+        options.protect = addresses.clone();
+    }
+    let store = FileStore::new("state.json");
+    run(command, &graph("debian-cloud/debian-12"), &registry, &store, &options).await?;
+    let (state, _) = store.load().await?;
     for id in &addresses {
         if let Some(a) = state.current(id) {
             println!("{id}: {}", a.outputs["address"]);

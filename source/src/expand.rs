@@ -38,8 +38,8 @@ use {
 
 pub trait Expand: Send + Sync + 'static {
     const TYPE_ID: &'static str;
-    type Inputs: DeserializeOwned + Shape;
-    type Outputs: Shape;
+    type Inputs: DeserializeOwned + Shape + Send;
+    type Outputs: Shape + Send;
 
     fn build(
         graph: &mut Graph,
@@ -57,7 +57,11 @@ pub trait Expand: Send + Sync + 'static {
         graph.add_root(def);
         return refs;
     }
-    fn expand(&self, ctx: &OpContext, inputs: Self::Inputs) -> Result<(Graph, Field<Self::Outputs>), OpError>;
+    fn expand(
+        &self,
+        ctx: &OpContext,
+        inputs: Self::Inputs,
+    ) -> impl Future<Output = Result<(Graph, Field<Self::Outputs>), OpError>> + Send;
 
     fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
         return NodeDef::new(id, Self::TYPE_ID, inputs);
@@ -80,21 +84,17 @@ pub struct TypedExpander<E: Expand> {
 }
 
 impl<E: Expand> TypedExpander<E> {
-    pub fn boxed(inner: E) -> Box<dyn Expander> {
-        return Box::new(TypedExpander::new(inner));
-    }
-
     pub fn new(inner: E) -> TypedExpander<E> {
         return TypedExpander { inner: inner };
     }
 }
 
 impl<E: Expand> Expander for TypedExpander<E> {
-    fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError> {
+    async fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError> {
         let inputs: E::Inputs = E::Inputs::deserialize(inputs).map_err(|e| {
             return OpError::Failed(format!("{}: inputs do not match the type: {e}", E::TYPE_ID));
         })?;
-        let (graph, outputs) = self.inner.expand(ctx, inputs)?;
+        let (graph, outputs) = self.inner.expand(ctx, inputs).await?;
         return Ok(Expansion {
             graph: graph,
             outputs: outputs.expr,
@@ -108,7 +108,7 @@ impl<E: Expand> Expander for TypedExpander<E> {
 
 impl Registry {
     pub fn register_expand<E: Expand>(&mut self, ex: E) -> Result<(), ApplyError> {
-        return self.register_expander(E::TYPE_ID, TypedExpander::boxed(ex));
+        return self.register_expander(E::TYPE_ID, TypedExpander::new(ex));
     }
 
     pub fn with_expand<E: Expand>(mut self, ex: E) -> Result<Registry, ApplyError> {

@@ -13,7 +13,8 @@ fn main() {
             "google_project_service",
             "google_site_verification_web_resource",
         ];
-    let descs = adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ })).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let descs = rt.block_on(adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ }))).unwrap();
     let code = adastra_exterra::codegen::generate_all(&descs).unwrap();
     std::fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("google.rs"), code).unwrap();
 }

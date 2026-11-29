@@ -22,4 +22,8 @@ jobs:
         working-directory: source
         env:
           TF_LOG: off
-        run: cargo test --workspace
+          # The examples' build scripts describe the Google provider from its binary, which
+          # configures it; any token satisfies configuration, and describing makes no API calls.
+          GOOGLE_OAUTH_ACCESS_TOKEN: unused
+        # tests/s3.rs runs against a real service only when ADASTRA_TEST_S3_BUCKET is set
+        run: cargo test --workspace --all-features

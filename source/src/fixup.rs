@@ -27,17 +27,17 @@ use crate::{
     },
 };
 
-pub fn import(
+pub async fn import(
     graph: &Graph,
     state: State,
     registry: &Registry,
     node: &NodeId,
     id: &Json,
 ) -> Outcome<Option<InstanceId>> {
-    return import_with(graph, state, registry, node, id, &Options::default());
+    return import_with(graph, state, registry, node, id, &Options::default()).await;
 }
 
-pub fn import_with(
+pub async fn import_with(
     graph: &Graph,
     mut state: State,
     registry: &Registry,
@@ -75,7 +75,7 @@ pub fn import_with(
             action: Op::Import,
             instance: None,
         }, 1);
-        let observed = match ty.import(&ctx, id) {
+        let observed = match ty.import(&ctx, id).await {
             Ok(o) => o,
             Err(e) => {
                 options.log.event(&Event::Failed {

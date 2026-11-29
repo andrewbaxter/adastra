@@ -1,3 +1,5 @@
+#[cfg(feature = "app")]
+pub mod app;
 pub mod apply;
 pub mod error;
 pub mod expand;
@@ -7,9 +9,12 @@ pub mod node;
 pub mod observe;
 pub mod refs;
 pub mod resource;
+#[cfg(feature = "s3")]
+pub mod s3;
 pub mod sanitize;
 pub mod state;
 pub mod stateless;
+pub mod store;
 pub mod typed;
 pub mod value;
 
@@ -98,6 +103,11 @@ pub use {
     stateless::{
         Pure,
         Stateless,
+    },
+    store::{
+        Revision,
+        StateStore,
+        StoreError,
     },
     typed::{
         Empty,

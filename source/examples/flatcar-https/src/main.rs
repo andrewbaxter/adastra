@@ -29,14 +29,14 @@ mod tests {
         super::CertificateMapUri,
     };
 
-    #[test]
-    fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
+    #[tokio::test]
+    async fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let graph = super::graph("flatcar-a").unwrap();
         let mut registry = Registry::new().with_pure(CertificateMapUri).unwrap();
         for def in &graph.nodes {
             if def.type_id.0.starts_with("exterra:") && !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -44,18 +44,18 @@ mod tests {
             ..Options::default()
         };
         let take = || std::mem::take(&mut *log.lock().unwrap());
-        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
+        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).await.into_parts();
         result.unwrap();
         take();
         let (state, result) =
-            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).into_parts();
+            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).await.into_parts();
         result.unwrap();
         let replaced = take();
         assert_eq!(replaced.len(), 3, "{replaced:?}");
         assert!(replaced[0].starts_with("create instance"), "{replaced:?}");
         assert_eq!(replaced[1], "update instance_group", "{replaced:?}");
         assert!(replaced[2].starts_with("delete instance instance-"), "{replaced:?}");
-        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert!(state.nodes.is_empty());
     }
@@ -65,7 +65,7 @@ mod tests {
     }
 
     impl ResourceType for Mock {
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
             let mut log = self.log.lock().unwrap();
             log.push(format!("create {}", ctx.node));
             let id = format!("{}-{}", ctx.node, log.len());
@@ -84,7 +84,7 @@ mod tests {
             });
         }
 
-        fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        async fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
             self
                 .log
                 .lock()
@@ -97,7 +97,7 @@ mod tests {
             return Schema::new(ChangePolicy::Update);
         }
 
-        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
             if instance.inputs.get("name") != inputs.get("name") {
                 return Err(OpError::RequiresReplace("name".into()));
             }
@@ -115,16 +115,23 @@ mod tests {
 }
 
 use {
+    aargvark::vark,
     adastra::{
         Field,
         Graph,
         OpContext,
         OpError,
+        Options,
         Pure,
         Registry,
-        State,
+        StateStore,
+        app::{
+            Command,
+            run,
+        },
         inputs,
         outputs,
+        store::FileStore,
     },
     adastra_exterra::Host,
     crate::google::{
@@ -171,7 +178,6 @@ use {
         Digest,
         Sha256,
     },
-    std::path::Path,
 };
 
 inputs!{
@@ -190,7 +196,6 @@ const DNS_PROJECT: &str = "my-project";
 const DNS_ZONE: &str = "my-zone";
 const DOMAIN: &str = "hello.example.com";
 const PROJECT: &str = "my-project";
-const STATE: &str = "state.json";
 const ZONE: &str = "us-central1-a";
 
 struct CertificateMapUri;
@@ -424,36 +429,15 @@ struct IgnitionVersion {
     version: &'static str,
 }
 
-fn main() -> Result<(), anyhow::Error> {
-    let command = std::env::args().nth(1).unwrap_or_default();
+#[tokio::main]
+async fn main() -> Result<(), anyhow::Error> {
+    let command = vark::<Command>();
     let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
     let mut registry = Registry::new().with_pure(CertificateMapUri)?;
-    google::register(&Host::new(None)?, &mut registry)?;
-    let state = if Path::new(STATE).exists() {
-        State::from_json(serde_json::from_str(&std::fs::read_to_string(STATE)?)?)?
-    } else {
-        State::new()
-    };
-    let graph = match command.as_str() {
-        "plan" => {
-            println!("{}", adastra::plan(&graph, &state, &registry)?);
-            return Ok(());
-        },
-        "refresh" => {
-            let outcome = adastra::refresh(state, &registry);
-            std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-            println!("{:?}", outcome.into_parts().1?);
-            return Ok(());
-        },
-        "apply" => graph,
-        "destroy" => Graph::new(),
-        _ => anyhow::bail!("usage: flatcar-https plan|refresh|apply|destroy"),
-    };
-    let outcome = adastra::apply(&graph, state, &registry);
-    std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-    let (state, result) = outcome.into_parts();
-    println!("{:?}", result?);
-    if let Some(a) = state.current(&"address".into()) {
+    google::register(&Host::new(None)?, &mut registry).await?;
+    let store = FileStore::new("state.json");
+    run(command, &graph, &registry, &store, &Options::default()).await?;
+    if let Some(a) = store.load().await?.0.current(&"address".into()) {
         println!("Load balancer address: {}", a.outputs["address"]);
     }
     return Ok(());

@@ -1,3 +1,6 @@
 /source/target/
 .cloud-run-hello/
 .vscode
+/gcp-testing-key.json
+/gcp-testing-hmac.json
+.worktrees

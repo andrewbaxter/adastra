@@ -56,8 +56,8 @@ outputs!{
     }
 }
 
-fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+async fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).await.store(state);
 }
 
 fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketFields {
@@ -88,7 +88,7 @@ impl Resource for Buckets {
     type Outputs = BucketOutputs;
     type ProviderState = BucketState;
 
-    fn create(&self, ctx: &OpContext, inputs: &BucketInputs) -> Result<TypedCreated<Self>, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &BucketInputs) -> Result<TypedCreated<Self>, OpError> {
         let n = self.live.lock().unwrap().len() + 1;
         let arn = format!("arn:{}:{}:{n}", inputs.region, inputs.name);
         let tags = inputs.tags.clone();
@@ -102,7 +102,7 @@ impl Resource for Buckets {
         }, BucketState { generation: 1 }));
     }
 
-    fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Value, OpError> {
+    async fn create_dry(&self, _ctx: &OpContext, inputs: &BucketInputs) -> Result<Value, OpError> {
         let mut outputs = Value::from(json!({
             "name": inputs.name,
             "tags": inputs.tags,
@@ -112,7 +112,12 @@ impl Resource for Buckets {
         return Ok(outputs);
     }
 
-    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, params: &BucketDelete) -> Result<(), OpError> {
+    async fn delete(
+        &self,
+        ctx: &OpContext,
+        instance: &TypedInstance<Self>,
+        params: &BucketDelete,
+    ) -> Result<(), OpError> {
         let removed = self.live.lock().unwrap().remove(&instance.outputs.arn).is_some();
         if !removed && !params.force {
             return Err(OpError::failed("bucket already gone; pass force"));
@@ -121,7 +126,7 @@ impl Resource for Buckets {
         return Ok(());
     }
 
-    fn fetch(&self, _ctx: &OpContext, instance: &TypedInstance<Self>) -> Result<BucketOutputs, OpError> {
+    async fn fetch(&self, _ctx: &OpContext, instance: &TypedInstance<Self>) -> Result<BucketOutputs, OpError> {
         *self.fetches.lock().unwrap() += 1;
         return Ok(BucketOutputs {
             token: Some("tok-fresh".into()),
@@ -129,7 +134,7 @@ impl Resource for Buckets {
         });
     }
 
-    fn import(&self, _ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
+    async fn import(&self, _ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
         let arn = id.as_str().ok_or("import id must be an arn string")?;
         let live = self.live.lock().unwrap();
         let (region, tags) = live.get(arn).ok_or("no such bucket")?;
@@ -146,7 +151,7 @@ impl Resource for Buckets {
         }));
     }
 
-    fn refresh(
+    async fn refresh(
         &self,
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
@@ -162,7 +167,7 @@ impl Resource for Buckets {
         return Ok(Some(obs));
     }
 
-    fn update(
+    async fn update(
         &self,
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
@@ -214,32 +219,37 @@ impl Resource for Config {
     type Outputs = Json;
     type ProviderState = Empty;
 
-    fn create(&self, _: &OpContext, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
+    async fn create(&self, _: &OpContext, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
         return Ok(TypedCreated::new(inputs.clone()));
     }
 
-    fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Value, OpError> {
+    async fn create_dry(&self, _: &OpContext, inputs: &Json) -> Result<Value, OpError> {
         return Ok(inputs.clone().into());
     }
 
-    fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
+    async fn delete(&self, _: &OpContext, _: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
         return Ok(());
     }
 
-    fn update(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<TypedCreated<Self>, OpError> {
+    async fn update(
+        &self,
+        _: &OpContext,
+        _: &TypedInstance<Self>,
+        inputs: &Json,
+    ) -> Result<TypedCreated<Self>, OpError> {
         return Ok(TypedCreated::new(inputs.clone()));
     }
 
-    fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Value, OpError> {
+    async fn update_dry(&self, _: &OpContext, _: &TypedInstance<Self>, inputs: &Json) -> Result<Value, OpError> {
         return Ok(inputs.clone().into());
     }
 }
 
-#[test]
-fn create_update_replace_and_delete_through_typed_calls() {
+#[tokio::test]
+async fn create_update_replace_and_delete_through_typed_calls() {
     let (reg, buckets, objects) = registry();
     let mut state = State::new();
-    let report = apply(&graph(&[]), &mut state, &reg).unwrap();
+    let report = apply(&graph(&[]), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 3,
         ..Default::default()
@@ -262,7 +272,7 @@ fn create_update_replace_and_delete_through_typed_calls() {
         "expiring input stored as a hash"
     );
     let mut state = reload(&state);
-    let report = apply(&graph(&[("env", "prod")]), &mut state, &reg).unwrap();
+    let report = apply(&graph(&[("env", "prod")]), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         updated: 1,
         ..Default::default()
@@ -272,7 +282,7 @@ fn create_update_replace_and_delete_through_typed_calls() {
         "generation": 2
     }));
     let before = buckets.log.lock().unwrap().len();
-    assert!(plan(&graph(&[("env", "prod")]), &state, &reg).unwrap().is_empty());
+    assert!(plan(&graph(&[("env", "prod")]), &state, &reg).await.unwrap().is_empty());
     assert_eq!(buckets.log.lock().unwrap().len(), before);
     let g = Graph {
         nodes: graph(&[("env", "prod")]).nodes.into_iter().map(|mut n| {
@@ -283,20 +293,20 @@ fn create_update_replace_and_delete_through_typed_calls() {
         }).collect(),
         ..graph(&[])
     };
-    apply(&g, &mut state, &reg).unwrap();
+    apply(&g, &mut state, &reg).await.unwrap();
     assert_eq!(*buckets.fetches.lock().unwrap(), 1);
     let olog = objects.log.lock().unwrap().clone();
     assert!(olog.contains(&"create readme in arn:eu:logs:1 with tok-fresh".to_string()), "{olog:?}");
     let empty = Graph::new();
-    let report = apply(&empty, &mut state, &reg).unwrap();
+    let report = apply(&empty, &mut state, &reg).await.unwrap();
     assert_eq!(report.deleted, 3);
     let log = buckets.log.lock().unwrap().clone();
     assert_eq!(log.last().unwrap(), "delete logs arn:eu:logs:1 force=false");
     assert!(state.node(&"logs".into()).is_none());
 }
 
-#[test]
-fn delete_parameters_are_typed() {
+#[tokio::test]
+async fn delete_parameters_are_typed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let mk = |force: bool| {
@@ -311,14 +321,14 @@ fn delete_parameters_are_typed() {
                 ).delete_params(BucketDeleteFields { force: force.into() }),
             );
     };
-    apply(&mk(true), &mut state, &reg).unwrap();
+    apply(&mk(true), &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().clear();
-    apply(&Graph::new(), &mut state, &reg).unwrap();
+    apply(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(buckets.log.lock().unwrap().last().unwrap(), "delete logs arn:eu:logs:1 force=true");
     let mut state = State::new();
-    apply(&mk(false), &mut state, &reg).unwrap();
+    apply(&mk(false), &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().clear();
-    let err = apply(&Graph::new(), &mut state, &reg).unwrap_err();
+    let err = apply(&Graph::new(), &mut state, &reg).await.unwrap_err();
     assert!(matches!(err, ApplyError::Op {
         action: Op::Delete,
         source: OpError::Failed(_),
@@ -338,14 +348,14 @@ fn graph(tags: &[(&str, &str)]) -> Graph {
         }).delete_params(Expr::default()));
 }
 
-fn import(
+async fn import(
     graph: &Graph,
     state: &mut State,
     reg: &Registry,
     node: &NodeId,
     id: &Json,
 ) -> Result<InstanceId, ApplyError> {
-    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
+    return adastra::import(graph, std::mem::take(state), reg, node, id).await.store(state).map(Option::unwrap);
 }
 
 fn inner<R: Resource>(i: &TypedInstance<Shared<R>>) -> TypedInstance<R> {
@@ -357,12 +367,12 @@ fn inner<R: Resource>(i: &TypedInstance<Shared<R>>) -> TypedInstance<R> {
     };
 }
 
-#[test]
-fn inputs_that_do_not_fit_the_type_fail_the_operation() {
+#[tokio::test]
+async fn inputs_that_do_not_fit_the_type_fail_the_operation() {
     let (reg, _, _) = registry();
     let mut state = State::new();
     let g = Graph::new().root_node(NodeDef::new("logs", "example:bucket", Expr::map([("name", Expr::lit(7))])));
-    let err = apply(&g, &mut state, &reg).unwrap_err();
+    let err = apply(&g, &mut state, &reg).await.unwrap_err();
     match err {
         ApplyError::Op { action: Op::Create, source: OpError::Failed(msg), .. } => {
             assert!(msg.starts_with("example:bucket: inputs do not match the type"), "{msg}");
@@ -384,17 +394,17 @@ impl Resource for Objects {
     type Outputs = ObjectOutputs;
     type ProviderState = Empty;
 
-    fn create(&self, ctx: &OpContext, inputs: &ObjectInputs) -> Result<TypedCreated<Self>, OpError> {
+    async fn create(&self, ctx: &OpContext, inputs: &ObjectInputs) -> Result<TypedCreated<Self>, OpError> {
         self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
         return Ok(TypedCreated::new(ObjectOutputs { key: format!("{}/{}", inputs.bucket, ctx.node) }));
     }
 
-    fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
+    async fn delete(&self, ctx: &OpContext, instance: &TypedInstance<Self>, _: &Empty) -> Result<(), OpError> {
         self.log.lock().unwrap().push(format!("delete {} {}", ctx.node, instance.outputs.key));
         return Ok(());
     }
 
-    fn update(
+    async fn update(
         &self,
         _: &OpContext,
         _: &TypedInstance<Self>,
@@ -404,8 +414,8 @@ impl Resource for Objects {
     }
 }
 
-#[test]
-fn provider_veto_escalates_to_replacement() {
+#[tokio::test]
+async fn provider_veto_escalates_to_replacement() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let mk = |tags: &[(&str, &str)]| {
@@ -413,8 +423,8 @@ fn provider_veto_escalates_to_replacement() {
             "region": "eu"
         }))).root_node(Buckets::node("logs", bucket("logs", tags)));
     };
-    apply(&mk(&[]), &mut state, &reg).unwrap();
-    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).unwrap();
+    apply(&mk(&[]), &mut state, &reg).await.unwrap();
+    let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).await.unwrap();
     assert_eq!((report.created, report.deleted), (1, 1), "{report:?}");
     let log = buckets.log.lock().unwrap().clone();
     assert_eq!(
@@ -424,34 +434,34 @@ fn provider_veto_escalates_to_replacement() {
     assert_eq!(state.current(&"logs".into()).unwrap().outputs["arn"], json!("arn:eu:logs:2"));
 }
 
-fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
-    return adastra::refresh(std::mem::take(state), reg).store(state);
+async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).await.store(state);
 }
 
-#[test]
-fn refresh_and_import_go_through_typed_observed() {
+#[tokio::test]
+async fn refresh_and_import_go_through_typed_observed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let g = Graph::new().node(Config::node("cfg", json!({
         "region": "eu"
     }))).root_node(Buckets::node("logs", bucket("logs", &[("env", "dev")])));
-    apply(&g, &mut state, &reg).unwrap();
+    apply(&g, &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().get_mut("arn:eu:logs:1").unwrap().1.insert("env".into(), "prod".into());
-    let report = refresh(&mut state, &reg).unwrap();
+    let report = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(report.refreshed, 2);
     assert_eq!(report.drifted, 1);
     assert_eq!(state.current(&"logs".into()).unwrap().inputs["tags"], json!({
         "env": "prod"
     }));
-    let actions = plan(&g, &state, &reg).unwrap();
+    let actions = plan(&g, &state, &reg).await.unwrap();
     assert_eq!(actions.actions.len(), 1, "{actions:?}");
     assert!(actions.actions[0].to_string().contains("update"), "{actions:?}");
     buckets.live.lock().unwrap().clear();
-    let report = refresh(&mut state, &reg).unwrap();
+    let report = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(report.vanished, 1);
     assert!(state.current(&"logs".into()).is_none());
     buckets.live.lock().unwrap().insert("arn:eu:logs:9".into(), ("eu".into(), BTreeMap::new()));
-    import(&g, &mut state, &reg, &"logs".into(), &json!("arn:eu:logs:9")).unwrap();
+    import(&g, &mut state, &reg, &"logs".into(), &json!("arn:eu:logs:9")).await.unwrap();
     let inst = state.current(&"logs".into()).unwrap();
     assert_eq!(inst.outputs["arn"], json!("arn:eu:logs:9"));
     assert_eq!(inst.inputs["region"], json!("eu"));
@@ -460,7 +470,7 @@ fn refresh_and_import_go_through_typed_observed() {
     }));
     assert_eq!(inst.refs.len(), 1, "import records the cfg reference");
     let g2 = Graph::new().root_node(Config::node("c2", json!({ })));
-    let unsupported = import(&g2, &mut state, &reg, &"c2".into(), &json!("x"));
+    let unsupported = import(&g2, &mut state, &reg, &"c2".into(), &json!("x")).await;
     assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
 }
 
@@ -492,27 +502,41 @@ impl<R: Resource> Resource for Shared<R> {
     type Outputs = R::Outputs;
     type ProviderState = R::ProviderState;
 
-    fn create(&self, ctx: &OpContext, inputs: &R::Inputs) -> Result<TypedCreated<Self>, OpError> {
-        return self.0.create(ctx, inputs).map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
+    async fn create(&self, ctx: &OpContext, inputs: &R::Inputs) -> Result<TypedCreated<Self>, OpError> {
+        return self.0.create(ctx, inputs).await.map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
     }
 
-    fn delete(&self, ctx: &OpContext, i: &TypedInstance<Self>, params: &R::DeleteParams) -> Result<(), OpError> {
-        return self.0.delete(ctx, &inner(i), params);
+    async fn delete(
+        &self,
+        ctx: &OpContext,
+        i: &TypedInstance<Self>,
+        params: &R::DeleteParams,
+    ) -> Result<(), OpError> {
+        return self.0.delete(ctx, &inner(i), params).await;
     }
 
-    fn fetch(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<R::Outputs, OpError> {
-        return self.0.fetch(ctx, &inner(i));
+    async fn fetch(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<R::Outputs, OpError> {
+        return self.0.fetch(ctx, &inner(i)).await;
     }
 
-    fn import(&self, ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
-        return self.0.import(ctx, id).map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state));
+    async fn import(&self, ctx: &OpContext, id: &Json) -> Result<TypedObserved<Self>, OpError> {
+        return self
+            .0
+            .import(ctx, id)
+            .await
+            .map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state));
     }
 
-    fn refresh(&self, ctx: &OpContext, i: &TypedInstance<Self>) -> Result<Option<TypedObserved<Self>>, OpError> {
+    async fn refresh(
+        &self,
+        ctx: &OpContext,
+        i: &TypedInstance<Self>,
+    ) -> Result<Option<TypedObserved<Self>>, OpError> {
         return Ok(
             self
                 .0
-                .refresh(ctx, &inner(i))?
+                .refresh(ctx, &inner(i))
+                .await?
                 .map(|o| TypedObserved::with_state(o.inputs, o.outputs, o.provider_state)),
         );
     }
@@ -521,7 +545,7 @@ impl<R: Resource> Resource for Shared<R> {
         return self.0.schema();
     }
 
-    fn update(
+    async fn update(
         &self,
         ctx: &OpContext,
         i: &TypedInstance<Self>,
@@ -530,6 +554,7 @@ impl<R: Resource> Resource for Shared<R> {
         return self
             .0
             .update(ctx, &inner(i), inputs)
+            .await
             .map(|c| TypedCreated::with_state(c.outputs, c.provider_state));
     }
 }

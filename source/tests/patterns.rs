@@ -34,8 +34,8 @@ outputs!{
     }
 }
 
-#[test]
-fn ami_from_snapshot_collects_snapshot_after_ami_exists() {
+#[tokio::test]
+async fn ami_from_snapshot_collects_snapshot_after_ami_exists() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -49,20 +49,20 @@ fn ami_from_snapshot_collects_snapshot_after_ami_exists() {
                 ).delete_after(EventRef::Node("ami".into())),
             )
             .root_node(NodeDef::new("ami", "thing", Expr::map([("from", Expr::weak("snapshot", "id"))])));
-    run(&graph, &mut state, &reg).unwrap();
+    run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(
         cloud.take_log(),
         vec![r#"create snapshot {"of":"disk"}"#, r#"create ami {"from":"snapshot-1"}"#, "delete snapshot-1"]
     );
     assert!(state.current(&"snapshot".into()).is_none());
     assert!(state.current(&"ami".into()).is_some());
-    run(&Graph::new(), &mut state, &reg).unwrap();
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec!["delete ami-2"]);
     assert!(state.nodes.is_empty());
 }
 
-#[test]
-fn asymmetric_teardown_orders_dns_before_cert_both_ways() {
+#[tokio::test]
+async fn asymmetric_teardown_orders_dns_before_cert_both_ways() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -76,30 +76,30 @@ fn asymmetric_teardown_orders_dns_before_cert_both_ways() {
                     Expr::map([("validated_by", Expr::weak("dns", "id"))]),
                 ).delete_after(EventRef::Delete("dns".into())),
             );
-    run(&graph, &mut state, &reg).unwrap();
+    run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create dns {"record":"acme"}"#, r#"create cert {"validated_by":"dns-1"}"#]);
     let mut state = reload(&state);
-    run(&Graph::new(), &mut state, &reg).unwrap();
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec!["delete dns-1", "delete cert-2"]);
 }
 
-#[test]
-fn changed_delete_params_apply_to_the_current_instance() {
+#[tokio::test]
+async fn changed_delete_params_apply_to_the_current_instance() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
     let mk = |force: bool| {
         return Graph::new().root_node(thing("vm").delete_params(Expr::map([("force", Expr::lit(force))])));
     };
-    run(&mk(false), &mut state, &reg).unwrap();
-    run(&mk(true), &mut state, &reg).unwrap();
+    run(&mk(false), &mut state, &reg).await.unwrap();
+    run(&mk(true), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    run(&Graph::new(), &mut state, &reg).unwrap();
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"delete vm-1 {"force":true}"#]);
 }
 
-#[test]
-fn changed_temporary_definition_dirties_consumer_through_non_inert_field() {
+#[tokio::test]
+async fn changed_temporary_definition_dirties_consumer_through_non_inert_field() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -108,10 +108,10 @@ fn changed_temporary_definition_dirties_consumer_through_non_inert_field() {
             .node(NodeDef::new("cred", "cred", Expr::map([("scope", Expr::lit(scope))])))
             .root_node(NodeDef::new("vm", "thing", Expr::map([("who", Expr::weak("cred", "scope"))])));
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    assert_eq!(run(&mk("a"), &mut state, &reg).unwrap(), Report::default());
-    let report = run(&mk("b"), &mut state, &reg).unwrap();
+    assert_eq!(run(&mk("a"), &mut state, &reg).await.unwrap(), Report::default());
+    let report = run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 2,
         deleted: 2,
@@ -125,8 +125,8 @@ fn changed_temporary_definition_dirties_consumer_through_non_inert_field() {
     assert!(pos(r#"create vm {"who":"b"}"#) < pos("delete cred-3"), "{log:?}");
 }
 
-#[test]
-fn creates_in_reference_order_and_is_idempotent() {
+#[tokio::test]
+async fn creates_in_reference_order_and_is_idempotent() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let graph =
@@ -141,7 +141,7 @@ fn creates_in_reference_order_and_is_idempotent() {
         ..graph
     };
     let mut state = State::new();
-    let report = run(&graph, &mut state, &reg).unwrap();
+    let report = run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 2,
         ..Default::default()
@@ -149,13 +149,13 @@ fn creates_in_reference_order_and_is_idempotent() {
     assert_eq!(cloud.take_log(), vec![r#"create net {"size":1}"#, r#"create vm {"net":"net-1","size":1}"#]);
     assert_eq!(state.current(&"vm".into()).unwrap().inputs["net"], json!("net-1"));
     let mut state = reload(&state);
-    let report = run(&graph, &mut state, &reg).unwrap();
+    let report = run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report::default());
     assert!(cloud.take_log().is_empty());
 }
 
-#[test]
-fn delete_before_create_and_create_before_delete() {
+#[tokio::test]
+async fn delete_before_create_and_create_before_delete() {
     for (
         cbd,
         expect,
@@ -174,15 +174,15 @@ fn delete_before_create_and_create_before_delete() {
                 n.delete_before_create()
             });
         };
-        run(&mk("a"), &mut state, &reg).unwrap();
+        run(&mk("a"), &mut state, &reg).await.unwrap();
         cloud.take_log();
-        run(&mk("b"), &mut state, &reg).unwrap();
+        run(&mk("b"), &mut state, &reg).await.unwrap();
         assert_eq!(cloud.take_log(), expect, "create_before_delete={cbd}");
     }
 }
 
-#[test]
-fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() {
+#[tokio::test]
+async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -197,10 +197,10 @@ fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() {
                 ).create_before_delete(),
             );
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
     let before = state.clone();
-    let (r, events) = run_collect(&mk("b"), &mut state, &reg);
+    let (r, events) = run_collect(&mk("b"), &mut state, &reg).await;
     let err = r.unwrap_err();
     assert!(matches!(err, ApplyError::Cycle(_)), "{err}");
     assert!(cloud.take_log().is_empty(), "nothing should have been touched");
@@ -208,20 +208,20 @@ fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() {
     assert_eq!(state, before);
 }
 
-#[test]
-fn descriptor_changes_are_free_and_recorded() {
+#[tokio::test]
+async fn descriptor_changes_are_free_and_recorded() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
-    run(&Graph::new().root_node(thing("vm").descriptor("old")), &mut state, &reg).unwrap();
-    let (r, events) = run_collect(&Graph::new().root_node(thing("vm").descriptor("new")), &mut state, &reg);
+    run(&Graph::new().root_node(thing("vm").descriptor("old")), &mut state, &reg).await.unwrap();
+    let (r, events) = run_collect(&Graph::new().root_node(thing("vm").descriptor("new")), &mut state, &reg).await;
     assert_eq!(r.unwrap(), Report::default());
     assert_eq!(state.node(&"vm".into()).unwrap().def.descriptor, "new");
     assert!(events.iter().any(|e| matches!(e, Event::Planned { descriptor, .. } if descriptor == "new")));
 }
 
-#[test]
-fn empty_graph_tears_down_in_reverse_holding_order() {
+#[tokio::test]
+async fn empty_graph_tears_down_in_reverse_holding_order() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -230,10 +230,10 @@ fn empty_graph_tears_down_in_reverse_holding_order() {
             .node(thing("a"))
             .node(NodeDef::new("b", "thing", Expr::map([("a", Expr::strong("a", "id"))])))
             .root_node(NodeDef::new("c", "thing", Expr::map([("b", Expr::strong("b", "id"))])));
-    run(&graph, &mut state, &reg).unwrap();
+    run(&graph, &mut state, &reg).await.unwrap();
     cloud.take_log();
     let mut state = reload(&state);
-    let report = run(&Graph::new(), &mut state, &reg).unwrap();
+    let report = run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 3,
         forgotten: 3,
@@ -243,12 +243,12 @@ fn empty_graph_tears_down_in_reverse_holding_order() {
     assert!(state.nodes.is_empty());
 }
 
-#[test]
-fn expander_fans_out_into_children_and_reexpands_incrementally() {
+#[tokio::test]
+async fn expander_fans_out_into_children_and_reexpands_incrementally() {
     let cloud = Cloud::new();
     let reg = registry(&cloud).with_expand(Fanout { net: None }).unwrap();
     let mut state = State::new();
-    let report = run(&pool(&["a", "b"], 1), &mut state, &reg).unwrap();
+    let report = run(&pool(&["a", "b"], 1), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 3,
         ..Default::default()
@@ -265,14 +265,20 @@ fn expander_fans_out_into_children_and_reexpands_incrementally() {
     assert_eq!(p.outputs["ids"]["a"], json!("pool/a-1"));
     assert_eq!(p.expansion.as_ref().unwrap().roots, vec![NodeId::from("pool/a"), NodeId::from("pool/b")]);
     let mut state = reload(&state);
-    assert_eq!(run(&pool(&["a", "b"], 1), &mut state, &reg).unwrap(), Report::default());
+    assert_eq!(run(&pool(&["a", "b"], 1), &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
     let lines: Vec<String> =
-        plan(&pool(&["a", "b", "c"], 1), &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+        plan(&pool(&["a", "b", "c"], 1), &state, &reg)
+            .await
+            .unwrap()
+            .actions
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[0].starts_with("create pool/c"), "{lines:?}");
     assert!(lines[1].starts_with("replace lb"), "{lines:?}");
-    let report = run(&pool(&["a", "b", "c"], 1), &mut state, &reg).unwrap();
+    let report = run(&pool(&["a", "b", "c"], 1), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 2,
         deleted: 1,
@@ -281,7 +287,7 @@ fn expander_fans_out_into_children_and_reexpands_incrementally() {
     let log = cloud.take_log();
     assert_eq!(log[0], r#"create pool/c {"size":1}"#);
     assert_eq!(log.len(), 3, "{log:?}");
-    let report = run(&pool(&["a"], 2), &mut state, &reg).unwrap();
+    let report = run(&pool(&["a"], 2), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         updated: 1,
         created: 1,
@@ -292,7 +298,7 @@ fn expander_fans_out_into_children_and_reexpands_incrementally() {
     assert_eq!(log[0], r#"update pool/a {"size":2}"#, "{log:?}");
     assert!(log.contains(&"delete pool/b-2".to_string()) && log.contains(&"delete pool/c-4".to_string()), "{log:?}");
     assert!(state.node(&"pool/b".into()).is_none(), "children leave state with their instances");
-    let report = run(&Graph::new(), &mut state, &reg).unwrap();
+    let report = run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 2,
         forgotten: 3,
@@ -303,8 +309,8 @@ fn expander_fans_out_into_children_and_reexpands_incrementally() {
     assert!(state.nodes.is_empty());
 }
 
-#[test]
-fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
+#[tokio::test]
+async fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
     let cloud = Cloud::new();
     let reg = registry(&cloud).with_expand(Fanout { net: None }).unwrap();
     let mut state = State::new();
@@ -316,13 +322,13 @@ fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
         });
         return g;
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create net {"image":"a"}"#, r#"create pool/net-1 {"size":1}"#]);
     let lines: Vec<String> =
-        plan(&mk("b"), &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+        plan(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert_eq!(lines.len(), 2, "replace net and delete the old one; children unknown: {lines:?}");
     assert!(lines.iter().all(|l| !l.contains("pool/")), "{lines:?}");
-    let report = run(&mk("b"), &mut state, &reg).unwrap();
+    let report = run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!((report.created, report.deleted), (2, 2));
     let log = cloud.take_log();
     assert_eq!(log[0], r#"create net {"image":"b"}"#);
@@ -330,8 +336,8 @@ fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
     assert!(log.contains(&"delete pool/net-1-2".to_string()), "{log:?}");
 }
 
-#[test]
-fn expanders_nest_and_children_may_reference_outer_nodes() {
+#[tokio::test]
+async fn expanders_nest_and_children_may_reference_outer_nodes() {
     let cloud = Cloud::new();
     let reg =
         registry(&cloud).with_expand(Fanout { net: Some("net".into()) }).unwrap().with_expand(Grid).unwrap();
@@ -348,14 +354,14 @@ fn expanders_nest_and_children_may_reference_outer_nodes() {
             Expr::default(),
         ).input::<String>("member", grid.rows().get("r2").ids().get("c1")),
     );
-    let report = run(&g, &mut state, &reg).unwrap();
+    let report = run(&g, &mut state, &reg).await.unwrap();
     assert_eq!(report.created, 4);
     let log = cloud.take_log();
     assert_eq!(log[0], r#"create net {"size":1}"#);
     assert!(log.contains(&r#"create grid/r1/c1 {"net":"net-1","size":1}"#.to_string()), "{log:?}");
     assert!(log.contains(&r#"create lb {"member":"grid/r2/c1-3"}"#.to_string()), "{log:?}");
     assert!(state.current(&"grid/r2".into()).unwrap().expansion.is_some());
-    let report = run(&Graph::new(), &mut state, &reg).unwrap();
+    let report = run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report.deleted, 4);
     let log = cloud.take_log();
     assert_eq!(log[0], "delete lb-4");
@@ -363,8 +369,8 @@ fn expanders_nest_and_children_may_reference_outer_nodes() {
     assert!(state.nodes.is_empty());
 }
 
-#[test]
-fn expiring_outputs_are_refetched_not_reused() {
+#[tokio::test]
+async fn expiring_outputs_are_refetched_not_reused() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -379,15 +385,15 @@ fn expiring_outputs_are_refetched_not_reused() {
                 ).policy("token", ChangePolicy::Inert),
             );
     };
-    run(&mk(1), &mut state, &reg).unwrap();
+    run(&mk(1), &mut state, &reg).await.unwrap();
     cloud.take_log();
     let mut state = reload(&state);
-    run(&mk(2), &mut state, &reg).unwrap();
+    run(&mk(2), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec!["fetch cred", r#"update vm {"size":2,"token":"tok-refetched-1"}"#]);
 }
 
-#[test]
-fn failed_create_leaves_consistent_state_and_resumes() {
+#[tokio::test]
+async fn failed_create_leaves_consistent_state_and_resumes() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -396,10 +402,10 @@ fn failed_create_leaves_consistent_state_and_resumes() {
             .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])))
             .root_node(NodeDef::new("vm", "thing", Expr::map([("net", Expr::strong("net", "id"))])));
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
     cloud.fail_once("create vm");
-    let (r, events) = run_collect(&mk("b"), &mut state, &reg);
+    let (r, events) = run_collect(&mk("b"), &mut state, &reg).await;
     let err = r.unwrap_err();
     assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
     let net = state.node(&"net".into()).unwrap();
@@ -411,7 +417,7 @@ fn failed_create_leaves_consistent_state_and_resumes() {
     assert!(events.iter().any(|e| matches!(e, Event::Restored { node, .. } if node.to_string() == "vm")));
     cloud.take_log();
     let mut state = reload(&state);
-    let report = run(&mk("b"), &mut state, &reg).unwrap();
+    let report = run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 1,
         deleted: 2,
@@ -429,7 +435,11 @@ impl Expand for Fanout {
     type Inputs = FanoutInputs;
     type Outputs = FanoutOutputs;
 
-    fn expand(&self, _ctx: &OpContext, inputs: FanoutInputs) -> Result<(Graph, Field<FanoutOutputs>), OpError> {
+    async fn expand(
+        &self,
+        _ctx: &OpContext,
+        inputs: FanoutInputs,
+    ) -> Result<(Graph, Field<FanoutOutputs>), OpError> {
         let mut g = Graph::new();
         let mut ids = std::collections::BTreeMap::new();
         for name in &inputs.names {
@@ -450,7 +460,7 @@ impl Expand for Grid {
     type Inputs = GridInputs;
     type Outputs = GridOutputs;
 
-    fn expand(&self, _ctx: &OpContext, inputs: GridInputs) -> Result<(Graph, Field<GridOutputs>), OpError> {
+    async fn expand(&self, _ctx: &OpContext, inputs: GridInputs) -> Result<(Graph, Field<GridOutputs>), OpError> {
         let mut g = Graph::new();
         let mut rows = std::collections::BTreeMap::new();
         for row in &inputs.rows {
@@ -464,8 +474,8 @@ impl Expand for Grid {
     }
 }
 
-#[test]
-fn in_place_update_does_not_hold_under_delete_before_create() {
+#[tokio::test]
+async fn in_place_update_does_not_hold_under_delete_before_create() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -474,14 +484,14 @@ fn in_place_update_does_not_hold_under_delete_before_create() {
             .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])).delete_before_create())
             .root_node(NodeDef::new("vm", "thing", Expr::map([("size", Expr::strong("net", "id"))])));
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    run(&mk("b"), &mut state, &reg).unwrap();
+    run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec!["delete net-1", r#"create net {"image":"b"}"#, r#"update vm {"size":"net-3"}"#]);
 }
 
-#[test]
-fn inert_override_ignores_changes_and_hydrates_stored_value() {
+#[tokio::test]
+async fn inert_override_ignores_changes_and_hydrates_stored_value() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -495,20 +505,20 @@ fn inert_override_ignores_changes_and_hydrates_stored_value() {
             ).policy("tag", ChangePolicy::Inert),
         );
     };
-    run(&mk("x", 1), &mut state, &reg).unwrap();
+    run(&mk("x", 1), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    assert_eq!(run(&mk("y", 1), &mut state, &reg).unwrap(), Report::default());
+    assert_eq!(run(&mk("y", 1), &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
-    run(&mk("y", 2), &mut state, &reg).unwrap();
+    run(&mk("y", 2), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"update vm {"size":2,"tag":"x"}"#]);
 }
 
-#[test]
-fn overriding_policy_to_update_is_rejected() {
+#[tokio::test]
+async fn overriding_policy_to_update_is_rejected() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let g = Graph::new().root_node(thing("vm").policy("size", ChangePolicy::Update));
-    let err = run(&g, &mut State::new(), &reg).unwrap_err();
+    let err = run(&g, &mut State::new(), &reg).await.unwrap_err();
     assert!(matches!(err, ApplyError::Invalid(_)), "{err}");
 }
 
@@ -528,28 +538,28 @@ fn pool(names: &[&str], size: i64) -> Graph {
     return g;
 }
 
-#[test]
-fn reference_cycles_are_rejected_before_anything_runs() {
+#[tokio::test]
+async fn reference_cycles_are_rejected_before_anything_runs() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let graph =
         Graph::new()
             .root_node(NodeDef::new("a", "thing", Expr::map([("x", Expr::strong("b", "id"))])))
             .root_node(NodeDef::new("b", "thing", Expr::map([("x", Expr::weak("a", "id"))])));
-    let err = run(&graph, &mut State::new(), &reg).unwrap_err();
+    let err = run(&graph, &mut State::new(), &reg).await.unwrap_err();
     assert!(matches!(err, ApplyError::ReferenceCycle(_)), "{err}");
     assert!(cloud.take_log().is_empty());
     assert!(cloud.take_plans().is_empty());
 }
 
-#[test]
-fn removing_a_node_from_the_graph_deletes_it() {
+#[tokio::test]
+async fn removing_a_node_from_the_graph_deletes_it() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
-    run(&Graph::new().root_node(thing("a")).root_node(thing("b")), &mut state, &reg).unwrap();
+    run(&Graph::new().root_node(thing("a")).root_node(thing("b")), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    let report = run(&Graph::new().root_node(thing("a")), &mut state, &reg).unwrap();
+    let report = run(&Graph::new().root_node(thing("a")), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 1,
         forgotten: 1,
@@ -558,8 +568,8 @@ fn removing_a_node_from_the_graph_deletes_it() {
     assert_eq!(cloud.take_log(), vec!["delete b-2"]);
 }
 
-#[test]
-fn replacing_a_held_instance_replaces_holders_and_orders_deletes() {
+#[tokio::test]
+async fn replacing_a_held_instance_replaces_holders_and_orders_deletes() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -574,17 +584,17 @@ fn replacing_a_held_instance_replaces_holders_and_orders_deletes() {
                 ).create_before_delete(),
             );
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    run(&mk("b"), &mut state, &reg).unwrap();
+    run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!(
         cloud.take_log(),
         vec![r#"create net {"image":"b"}"#, r#"create vm {"net":"net-3"}"#, "delete vm-2", "delete net-1",]
     );
 }
 
-#[test]
-fn rolling_replacement_replaces_one_member_at_a_time() {
+#[tokio::test]
+async fn rolling_replacement_replaces_one_member_at_a_time() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -605,9 +615,9 @@ fn rolling_replacement_replaces_one_member_at_a_time() {
         }
         return g;
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    run(&mk("b"), &mut state, &reg).unwrap();
+    run(&mk("b"), &mut state, &reg).await.unwrap();
     assert_eq!(
         cloud.take_log(),
         vec![
@@ -621,8 +631,8 @@ fn rolling_replacement_replaces_one_member_at_a_time() {
     );
 }
 
-#[test]
-fn state_round_trips_through_json() {
+#[tokio::test]
+async fn state_round_trips_through_json() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -639,12 +649,12 @@ fn state_round_trips_through_json() {
                     .sensitive("size")
                     .delete_after(EventRef::Delete("cred".into())),
             );
-    run(&graph, &mut state, &reg).unwrap();
+    run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(reload(&state), state);
 }
 
-#[test]
-fn temporary_credential_is_collected_and_recreated_for_delete() {
+#[tokio::test]
+async fn temporary_credential_is_collected_and_recreated_for_delete() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -656,7 +666,7 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
                     .policy("token", ChangePolicy::Inert)
                     .delete_params(Expr::map([("token", Expr::weak("cred", "token"))])),
             );
-    let (r, events) = run_collect(&graph, &mut state, &reg);
+    let (r, events) = run_collect(&graph, &mut state, &reg).await;
     assert_eq!(r.unwrap(), Report {
         created: 2,
         deleted: 1,
@@ -683,10 +693,10 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
         "token": "<redacted>"
     }));
     let mut state = reload(&state);
-    assert_eq!(run(&graph, &mut state, &reg).unwrap(), Report::default());
+    assert_eq!(run(&graph, &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
     let empty = Graph::new();
-    let report = run(&empty, &mut state, &reg).unwrap();
+    let report = run(&empty, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 1,
         deleted: 2,
@@ -704,19 +714,19 @@ fn thing(id: &str) -> NodeDef {
     return NodeDef::new(id, "thing", Expr::map([("size", Expr::lit(1))]));
 }
 
-#[test]
-fn unwanted_but_defined_nodes_are_not_created() {
+#[tokio::test]
+async fn unwanted_but_defined_nodes_are_not_created() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
     let graph = Graph::new().node(thing("orphan")).root_node(thing("vm"));
-    run(&graph, &mut state, &reg).unwrap();
+    run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create vm {"size":1}"#]);
     assert!(state.node(&"orphan".into()).is_none());
 }
 
-#[test]
-fn update_policy_on_reference_updates_instead_of_replacing() {
+#[tokio::test]
+async fn update_policy_on_reference_updates_instead_of_replacing() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -725,9 +735,9 @@ fn update_policy_on_reference_updates_instead_of_replacing() {
             .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])))
             .root_node(NodeDef::new("vm", "thing", Expr::map([("size", Expr::strong("net", "id"))])));
     };
-    run(&mk("a"), &mut state, &reg).unwrap();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    run(&mk("b"), &mut state, &reg).unwrap();
+    run(&mk("b"), &mut state, &reg).await.unwrap();
     let log = cloud.take_log();
     assert_eq!(log[0], r#"create net {"image":"b"}"#);
     assert!(log.contains(&r#"update vm {"size":"net-3"}"#.to_string()));
@@ -735,8 +745,8 @@ fn update_policy_on_reference_updates_instead_of_replacing() {
     assert_eq!(log.len(), 3);
 }
 
-#[test]
-fn update_policy_updates_in_place_and_replace_policy_replaces() {
+#[tokio::test]
+async fn update_policy_updates_in_place_and_replace_policy_replaces() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -745,14 +755,14 @@ fn update_policy_updates_in_place_and_replace_policy_replaces() {
         ::new().root_node(
             NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1)), ("image", Expr::lit("a"))])),
         );
-    run(&g1, &mut state, &reg).unwrap();
+    run(&g1, &mut state, &reg).await.unwrap();
     cloud.take_log();
     let g2 =
         Graph
         ::new().root_node(
             NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(2)), ("image", Expr::lit("a"))])),
         );
-    let report = run(&g2, &mut state, &reg).unwrap();
+    let report = run(&g2, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         updated: 1,
         ..Default::default()
@@ -764,7 +774,7 @@ fn update_policy_updates_in_place_and_replace_policy_replaces() {
         ::new().root_node(
             NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(2)), ("image", Expr::lit("b"))])),
         );
-    let report = run(&g3, &mut state, &reg).unwrap();
+    let report = run(&g3, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 1,
         deleted: 1,

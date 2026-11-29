@@ -8,12 +8,26 @@ license = "MIT"
 [lints]
 workspace = true
 
+[features]
+# A command line for running a graph, with local file state storage.
+app = ["dep:aargvark", "dep:tokio"]
+# State storage in S3 or an S3-compatible service such as Google Cloud Storage.
+s3 = ["dep:hmac", "dep:reqwest"]
+
 [dependencies]
+aargvark = { version = "0.9", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hmac = { version = "0.12", optional = true }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 sha2 = "0.10"
 getrandom = "0.3"
+tokio = { version = "1", optional = true, features = ["fs", "rt", "signal"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [workspace]
 members = ["exterra", "exterra/testgen", "examples/cloud-run-hello", "examples/flatcar-https", "examples/nat-gateways", "examples/nixos-image"]

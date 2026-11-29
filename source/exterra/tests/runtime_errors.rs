@@ -31,17 +31,17 @@ fn fake_db() -> ExterraType {
     return ExterraType::new(Host::new(None).unwrap(), Path::new("/nonexistent/provider"), desc).unwrap();
 }
 
-#[test]
-fn local_problems_are_reported_before_any_provider_runs() {
+#[tokio::test]
+async fn local_problems_are_reported_before_any_provider_runs() {
     let t = fake_db();
     let no_provider = t.create(&ctx(true), &json!({
         "name": "x"
-    })).unwrap_err();
+    })).await.unwrap_err();
     assert!(no_provider.to_string().contains("no `provider` configuration"), "{no_provider}");
     let null_provider = t.create(&ctx(true), &json!({
         "name": "x",
         "provider": null
-    })).unwrap_err();
+    })).await.unwrap_err();
     assert!(null_provider.to_string().contains("must be an object"), "{null_provider}");
     let view = InstanceView {
         id: InstanceId(1),
@@ -55,13 +55,13 @@ fn local_problems_are_reported_before_any_provider_runs() {
             "private": ""
         }),
     };
-    let corrupt = t.delete(&ctx(false), &view, &json!({ })).unwrap_err();
+    let corrupt = t.delete(&ctx(false), &view, &json!({ })).await.unwrap_err();
     assert!(corrupt.to_string().contains("lacks integer `schema_version`"), "{corrupt}");
-    let bare_id = t.import(&ctx(false), &json!("db-1")).unwrap_err();
+    let bare_id = t.import(&ctx(false), &json!("db-1")).await.unwrap_err();
     assert!(bare_id.to_string().contains("must be an object with `provider` and `id` or `state`"), "{bare_id}");
     let no_import_provider = t.import(&ctx(false), &json!({
         "id": "db-1"
-    })).unwrap_err();
+    })).await.unwrap_err();
     assert!(no_import_provider.to_string().contains("needs an object `provider`"), "{no_import_provider}");
 }
 

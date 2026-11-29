@@ -34,7 +34,7 @@ mod tests {
     }
 
     impl ResourceType for Mock {
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
             let mut outputs = inputs.clone();
             let mut log = self.log.lock().unwrap();
             if let Some(d) = inputs.get("derivation").and_then(Json::as_str) {
@@ -52,7 +52,7 @@ mod tests {
             });
         }
 
-        fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        async fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
             self
                 .log
                 .lock()
@@ -65,18 +65,23 @@ mod tests {
             return Schema::new(ChangePolicy::Update);
         }
 
-        fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
+        async fn update(
+            &self,
+            _ctx: &OpContext,
+            _instance: &InstanceView,
+            _inputs: &Json,
+        ) -> Result<Created, OpError> {
             return Err(OpError::RequiresReplace("every change replaces".into()));
         }
     }
 
-    #[test]
-    fn upload_is_deleted_once_the_image_exists_and_not_recreated() {
+    #[tokio::test]
+    async fn upload_is_deleted_once_the_image_exists_and_not_recreated() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::new().with_pure(StorageUrl).unwrap();
         for def in &super::graph("a").nodes {
             if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -85,7 +90,7 @@ mod tests {
         };
         let take = || std::mem::take(&mut *log.lock().unwrap());
         let (state, result) =
-            adastra::apply_with(&super::graph("a"), State::new(), &registry, &options).into_parts();
+            adastra::apply_with(&super::graph("a"), State::new(), &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(
             take(),
@@ -98,10 +103,12 @@ mod tests {
                 "delete bucket my-project-nixos-image-upload",
             ]
         );
-        let (state, result) = adastra::apply_with(&super::graph("a"), state, &registry, &options).into_parts();
+        let (state, result) =
+            adastra::apply_with(&super::graph("a"), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(take(), Vec::<String>::new());
-        let (state, result) = adastra::apply_with(&super::graph("b"), state, &registry, &options).into_parts();
+        let (state, result) =
+            adastra::apply_with(&super::graph("b"), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(
             take(),
@@ -118,7 +125,7 @@ mod tests {
         );
         assert!(state.current(&"upload".into()).is_none());
         assert!(state.current(&"bucket".into()).is_none());
-        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(take(), vec!["delete image nixos-b", "delete nixos nixos-b"]);
         assert!(state.nodes.is_empty());
@@ -126,6 +133,7 @@ mod tests {
 }
 
 use {
+    aargvark::vark,
     adastra::{
         Empty,
         EventRef,
@@ -133,16 +141,22 @@ use {
         Graph,
         OpContext,
         OpError,
+        Options,
         Pure,
         Refs,
         Registry,
         Resource,
-        State,
+        StateStore,
         TypedCreated,
         TypedInstance,
         Value,
+        app::{
+            Command,
+            run,
+        },
         inputs,
         outputs,
+        store::FileStore,
     },
     adastra_exterra::Host,
     crate::google::{
@@ -161,10 +175,7 @@ use {
         },
     },
     serde_json::json,
-    std::{
-        path::Path,
-        process::Command,
-    },
+    std::path::Path,
 };
 
 inputs!{
@@ -196,7 +207,6 @@ outputs!{
 
 const PROJECT: &str = "my-project";
 const REGION: &str = "us-central1";
-const STATE: &str = "state.json";
 
 fn graph(derivation: &str) -> Graph {
     let provider = GoogleProviderFields {
@@ -239,42 +249,20 @@ fn graph(derivation: &str) -> Graph {
     return graph;
 }
 
-fn main() -> Result<(), anyhow::Error> {
-    let command = std::env::args().nth(1).unwrap_or_default();
+#[tokio::main]
+async fn main() -> Result<(), anyhow::Error> {
+    let command = vark::<Command>();
     let expression = Path::new(env!("CARGO_MANIFEST_DIR")).join("image.nix");
-    let out = Command::new("nix-instantiate").arg(&expression).output()?;
+    let out = tokio::process::Command::new("nix-instantiate").arg(&expression).output().await?;
     if !out.status.success() {
         anyhow::bail!("nix-instantiate {} failed: {}", expression.display(), String::from_utf8_lossy(&out.stderr));
     }
     let derivation = String::from_utf8(out.stdout)?.trim().to_string();
-    let graph = graph(&derivation);
     let mut registry = Registry::new().with_resource(NixImage)?.with_pure(StorageUrl)?;
-    google::register(&Host::new(None)?, &mut registry)?;
-    let state = if Path::new(STATE).exists() {
-        State::from_json(serde_json::from_str(&std::fs::read_to_string(STATE)?)?)?
-    } else {
-        State::new()
-    };
-    let graph = match command.as_str() {
-        "plan" => {
-            println!("{}", adastra::plan(&graph, &state, &registry)?);
-            return Ok(());
-        },
-        "refresh" => {
-            let outcome = adastra::refresh(state, &registry);
-            std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-            println!("{:?}", outcome.into_parts().1?);
-            return Ok(());
-        },
-        "apply" => graph,
-        "destroy" => Graph::new(),
-        _ => anyhow::bail!("usage: nixos-image plan|refresh|apply|destroy"),
-    };
-    let outcome = adastra::apply(&graph, state, &registry);
-    std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
-    let (state, result) = outcome.into_parts();
-    println!("{:?}", result?);
-    if let Some(i) = state.current(&"image".into()) {
+    google::register(&Host::new(None)?, &mut registry).await?;
+    let store = FileStore::new("state.json");
+    run(command, &graph(&derivation), &registry, &store, &Options::default()).await?;
+    if let Some(i) = store.load().await?.0.current(&"image".into()) {
         println!("Image: {}", i.outputs["self_link"]);
     }
     return Ok(());
@@ -287,17 +275,18 @@ impl NixImage {
         return format!("nixos-{}", &base[..base.len().min(32)]);
     }
 
-    fn store_path(derivation: &str, realise: bool) -> Result<String, OpError> {
+    async fn store_path(derivation: &str, realise: bool) -> Result<String, OpError> {
         let args: &[&str] = if realise {
             &["--realise"]
         } else {
             &["--query", "--outputs"]
         };
         let out =
-            Command::new("nix-store")
+            tokio::process::Command::new("nix-store")
                 .args(args)
                 .arg(derivation)
                 .output()
+                .await
                 .map_err(|e| OpError::failed(format!("running nix-store: {e}")))?;
         if !out.status.success() {
             return Err(OpError::failed(format!("nix-store failed: {}", String::from_utf8_lossy(&out.stderr))));
@@ -318,15 +307,18 @@ impl Resource for NixImage {
     type Outputs = NixImageOutputs;
     type ProviderState = Empty;
 
-    fn create(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<TypedCreated<Self>, OpError> {
-        let path = NixImage::store_path(&inputs.derivation, true)?;
-        let entries = std::fs::read_dir(&path).map_err(|e| OpError::failed(format!("reading {path}: {e}")))?;
-        let file =
-            entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .find(|p| p.to_string_lossy().ends_with(".tar.gz"))
-                .ok_or_else(|| OpError::failed(format!("no .tar.gz in {path}")))?;
+    async fn create(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<TypedCreated<Self>, OpError> {
+        let path = NixImage::store_path(&inputs.derivation, true).await?;
+        let reading = |e: std::io::Error| OpError::failed(format!("reading {path}: {e}"));
+        let mut entries = tokio::fs::read_dir(&path).await.map_err(reading)?;
+        let file = loop {
+            let Some(entry) = entries.next_entry().await.map_err(reading)? else {
+                return Err(OpError::failed(format!("no .tar.gz in {path}")));
+            };
+            if entry.path().to_string_lossy().ends_with(".tar.gz") {
+                break entry.path();
+            }
+        };
         let name = NixImage::name(&path);
         return Ok(TypedCreated::new(NixImageOutputs {
             archive: format!("{name}.raw.tar.gz"),
@@ -335,8 +327,8 @@ impl Resource for NixImage {
         }));
     }
 
-    fn create_dry(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<Value, OpError> {
-        let name = NixImage::name(&NixImage::store_path(&inputs.derivation, false)?);
+    async fn create_dry(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<Value, OpError> {
+        let name = NixImage::name(&NixImage::store_path(&inputs.derivation, false).await?);
         let mut outputs = Value::from(json!({
             "name": name,
             "archive": format !("{name}.raw.tar.gz"),
@@ -345,11 +337,16 @@ impl Resource for NixImage {
         return Ok(outputs);
     }
 
-    fn delete(&self, _ctx: &OpContext, _instance: &TypedInstance<Self>, _params: &Empty) -> Result<(), OpError> {
+    async fn delete(
+        &self,
+        _ctx: &OpContext,
+        _instance: &TypedInstance<Self>,
+        _params: &Empty,
+    ) -> Result<(), OpError> {
         return Ok(());
     }
 
-    fn update(
+    async fn update(
         &self,
         _ctx: &OpContext,
         _instance: &TypedInstance<Self>,

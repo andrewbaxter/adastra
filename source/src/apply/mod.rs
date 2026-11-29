@@ -114,11 +114,16 @@ impl fmt::Display for Action {
     }
 }
 
-pub fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<Report> {
-    return apply_with(graph, state, registry, &Options::default());
+pub async fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<Report> {
+    return apply_with(graph, state, registry, &Options::default()).await;
 }
 
-pub fn apply_valid(graph: &ValidGraph, mut state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
+pub async fn apply_valid(
+    graph: &ValidGraph,
+    mut state: State,
+    registry: &Registry,
+    options: &Options,
+) -> Outcome<Report> {
     let checked = if state.is_sanitized() {
         Err(ApplyError::Sanitized)
     } else {
@@ -128,7 +133,7 @@ pub fn apply_valid(graph: &ValidGraph, mut state: State, registry: &Registry, op
         Err(e) => (Report::default(), Some(e)),
         Ok(()) => match Engine::new(&ApplyMode, graph, &mut state, registry, options) {
             Err(e) => (Report::default(), Some(e)),
-            Ok(mut engine) => match engine.run() {
+            Ok(mut engine) => match engine.run().await {
                 Ok(()) => {
                     let finished = engine.finalize();
                     (engine.report, finished.err())
@@ -147,7 +152,7 @@ pub fn apply_valid(graph: &ValidGraph, mut state: State, registry: &Registry, op
     };
 }
 
-pub fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
+pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
     let valid = match graph.validate(registry) {
         Ok(v) => v,
         Err(e) => {
@@ -158,7 +163,7 @@ pub fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Op
             };
         },
     };
-    return apply_valid(&valid, state, registry, options);
+    return apply_valid(&valid, state, registry, options).await;
 }
 struct ApplyMode;
 
@@ -291,11 +296,11 @@ impl<R> Outcome<R> {
     }
 }
 
-pub fn plan(graph: &Graph, state: &State, registry: &Registry) -> Result<PlanReport, ApplyError> {
-    return plan_with(graph, state, registry, &Options::default());
+pub async fn plan(graph: &Graph, state: &State, registry: &Registry) -> Result<PlanReport, ApplyError> {
+    return plan_with(graph, state, registry, &Options::default()).await;
 }
 
-pub fn plan_valid(
+pub async fn plan_valid(
     graph: &ValidGraph,
     state: &State,
     registry: &Registry,
@@ -304,19 +309,19 @@ pub fn plan_valid(
     options.validate(Some(graph), state)?;
     let mut scratch = state.clone();
     let mut engine = Engine::new(&PlanMode, graph, &mut scratch, registry, options)?;
-    engine.run()?;
+    engine.run().await?;
     engine.finalize()?;
     return Ok(PlanReport { actions: engine.actions });
 }
 
-pub fn plan_with(
+pub async fn plan_with(
     graph: &Graph,
     state: &State,
     registry: &Registry,
     options: &Options,
 ) -> Result<PlanReport, ApplyError> {
     let valid = graph.validate(registry)?;
-    return plan_valid(&valid, state, registry, options);
+    return plan_valid(&valid, state, registry, options).await;
 }
 struct PlanMode;
 
@@ -361,11 +366,11 @@ impl fmt::Display for PlanReport {
     }
 }
 
-pub fn refresh(state: State, registry: &Registry) -> Outcome<RefreshReport> {
-    return refresh_with(state, registry, &Options::default());
+pub async fn refresh(state: State, registry: &Registry) -> Outcome<RefreshReport> {
+    return refresh_with(state, registry, &Options::default()).await;
 }
 
-pub fn refresh_with(mut state: State, registry: &Registry, options: &Options) -> Outcome<RefreshReport> {
+pub async fn refresh_with(mut state: State, registry: &Registry, options: &Options) -> Outcome<RefreshReport> {
     let outcome: Result<RefreshReport, (RefreshReport, ApplyError)> = 'run: {
         let state = &mut state;
         let none = |e: ApplyError| (RefreshReport::default(), e);
@@ -426,7 +431,7 @@ pub fn refresh_with(mut state: State, registry: &Registry, options: &Options) ->
                 }
             }
         }
-        let run = engine.run();
+        let run = engine.run().await;
         let finished = match &run {
             Ok(()) => engine.finalize(),
             Err(_) => {
