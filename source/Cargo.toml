@@ -16,7 +16,7 @@ sha2 = "0.10"
 getrandom = "0.3"
 
 [workspace]
-members = ["exterra", "exterra/testgen", "examples/cloud-run-hello"]
+members = ["exterra", "exterra/testgen", "examples/cloud-run-hello", "examples/flatcar-https", "examples/nat-gateways", "examples/nixos-image"]
 
 # rust-ai-lint is the linter; clippy's style rules contradict it.
 [workspace.lints.clippy]

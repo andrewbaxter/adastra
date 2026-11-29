@@ -1,0 +1,2771 @@
+{
+  "source": {
+    "registry": "registry.terraform.io",
+    "namespace": "hashicorp",
+    "name": "google",
+    "version": "8.12.0"
+  },
+  "describe_config": {},
+  "resource_type": "google_compute_global_forwarding_rule",
+  "provider": {
+    "record": {
+      "fields": {
+        "access_approval_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "access_context_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "access_token": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "active_directory_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "add_terraform_attribution_label": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "agent_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "agent_registry_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "agentic_applications_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "alloydb_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apigee_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apihub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apikeys_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "app_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apphub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "artifact_registry_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "assured_workloads_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "backup_dr_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "batching": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "fields": {
+                        "enable_batching": {
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "bool": {}
+                              }
+                            }
+                          }
+                        },
+                        "send_after": {
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "beyondcorp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "big_query_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_hive_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_iceberg_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_analytics_hub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_connection_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_data_transfer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_datapolicy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_datapolicyv2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_reservation_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigtable_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_budgets_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "binary_authorization_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "blockchain_node_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "certificate_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "ces_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "chronicle_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_asset_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_build_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_functions_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_ids_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_quotas_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_resource_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_run_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_run_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_scheduler_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_security_compliance_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_support_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_tasks_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloudbuildv2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "clouddeploy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "clouddomains_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloudfunctions2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "colab_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "composer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "compute_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "contact_center_insights_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_analysis_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_attached_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_aws_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_azure_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "core_billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "credentials": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_catalog_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_fusion_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_lineage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_loss_prevention_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_pipeline_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "database_migration_service_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataflow_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataform_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataplex_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_gdc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_metastore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "datastream_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "default_labels": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "deployment_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "design_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "developer_connect_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dialogflow_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dialogflow_cx_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "discovery_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dns_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "document_ai_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "document_ai_warehouse_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "edgecontainer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "edgenetwork_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "essential_contacts_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "eventarc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "external_credentials": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "fields": {
+                        "audience": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        },
+                        "identity_token": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        },
+                        "service_account_email": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "filestore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_app_check_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_app_hosting_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_data_connect_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_remote_config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebaserules_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firestore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gemini_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gemini_data_analytics_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_backup_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_hub2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_hub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gkeonprem_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "healthcare_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "hypercomputecluster_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_beta_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_credentials_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_workforce_pool_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iap_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "identity_platform_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "impersonate_service_account": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "impersonate_service_account_delegates": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "integration_connectors_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "integrations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "kms_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "license_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "logging_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "looker_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "lustre_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "managed_kafka_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "memcache_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "memorystore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "migration_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "model_armor_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "model_armor_global_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "monitoring_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "netapp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_connectivity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_connectivityv1_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_managementv1_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_security_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_services_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "observability_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "oracle_database_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "org_policy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_config_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_login_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parallelstore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parameter_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parameter_manager_regional_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "poll_interval": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "prefer_global_endpoints": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "prefer_regional_endpoints": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "privateca_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "privileged_access_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "public_ca_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "pubsub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "pubsub_lite_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "recaptcha_enterprise_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "redis_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "region": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "request_reason": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "request_timeout": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager_v3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "saas_runtime_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "scopes": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "secret_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "secret_manager_regional_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "secure_source_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "securityposture_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_directory_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_networking_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_usage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "site_verification_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "source_repo_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "spanner_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "sql_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_batch_operations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_control_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_ftp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_insights_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_transfer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "tags_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "tags_location_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "terraform_attribution_label_addition_strategy": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "transcoder_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "universe_domain": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "user_project_override": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "vector_search_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vertex_ai_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vmwareengine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vpc_access_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workbench_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workflows_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workload_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workstations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "zone": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "params": {
+    "record": {
+      "fields": {
+        "backend_service": {
+          "description": "Identifies the backend service to which the forwarding rule sends traffic.\n\nRequired for Global External Passthrough Network Load Balancing;\nmust be omitted for all other load balancer types.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "description": "Whether Terraform will be prevented from destroying the instance. Defaults to \"DELETE\".\nWhen a 'terraform destroy' or 'terraform apply' would delete the instance,\nthe command will fail if this field is set to \"PREVENT\" in Terraform state.\nWhen set to \"ABANDON\", the command will remove the resource from Terraform\nmanagement without updating or deleting the resource in the API.\nWhen set to \"DELETE\", deleting the resource is allowed.\n",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "description": {
+          "description": "An optional description of this resource. Provide this property when\nyou create the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "external_managed_backend_bucket_migration_state": {
+          "description": "Specifies the canary migration state for the backend buckets attached to this forwarding rule.\nPossible values are PREPARE, TEST_BY_PERCENTAGE, and TEST_ALL_TRAFFIC.\n\nTo begin the migration from EXTERNAL to EXTERNAL_MANAGED, the state must be changed to\nPREPARE. The state must be changed to TEST_ALL_TRAFFIC before the loadBalancingScheme can be\nchanged to EXTERNAL_MANAGED. Optionally, the TEST_BY_PERCENTAGE state can be used to migrate\ntraffic to backend buckets attached to this forwarding rule by percentage using\nexternalManagedBackendBucketMigrationTestingPercentage.\n\nRolling back a migration requires the states to be set in reverse order. So changing the\nscheme from EXTERNAL_MANAGED to EXTERNAL requires the state to be set to TEST_ALL_TRAFFIC at\nthe same time. Optionally, the TEST_BY_PERCENTAGE state can be used to migrate some traffic\nback to EXTERNAL or PREPARE can be used to migrate all traffic back to EXTERNAL. Possible values: [\"PREPARE\", \"TEST_BY_PERCENTAGE\", \"TEST_ALL_TRAFFIC\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "external_managed_backend_bucket_migration_testing_percentage": {
+          "description": "Determines the fraction of requests to backend buckets that should be processed by the Global\nexternal Application Load Balancer.\n\nThe value of this field must be in the range [0, 100].\n\nThis value can only be set if the loadBalancingScheme in the forwarding rule is set to\nEXTERNAL (when using the Classic ALB) and the migration state is TEST_BY_PERCENTAGE.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "id": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "ip_address": {
+          "description": "IP address for which this forwarding rule accepts traffic. When a client\nsends traffic to this IP address, the forwarding rule directs the traffic\nto the referenced 'target'.\n\nWhile creating a forwarding rule, specifying an 'IPAddress' is\nrequired under the following circumstances:\n\n* When the 'target' is set to 'targetGrpcProxy' and\n'validateForProxyless' is set to 'true', the\n'IPAddress' should be set to '0.0.0.0'.\n* When the 'target' is a Private Service Connect Google APIs\nbundle, you must specify an 'IPAddress'.\n\nOtherwise, you can optionally specify an IP address that references an\nexisting static (reserved) IP address resource. When omitted, Google Cloud\nassigns an ephemeral IP address.\n\nUse one of the following formats to specify an IP address while creating a\nforwarding rule:\n\n* IP address number, as in '100.1.2.3'\n* IPv6 address range, as in '2600:1234::/96'\n* Full resource URL, as in\n'https://www.googleapis.com/compute/v1/projects/project_id/regions/region/addresses/address-name'\n* Partial URL or by name, as in:\n  * 'projects/project_id/regions/region/addresses/address-name'\n  * 'regions/region/addresses/address-name'\n  * 'global/addresses/address-name'\n  * 'address-name'\n\nThe forwarding rule's 'target',\nand in most cases, also the 'loadBalancingScheme', determine the\ntype of IP address that you can use. For detailed information, see\n[IP address\nspecifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#ip_address_specifications).\n\nWhen reading an 'IPAddress', the API always returns the IP\naddress number.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "ip_addresses": {
+          "description": "IP addresses for which this forwarding rule accepts traffic, ordered by\nAvailability Group 0 followed by Availability Group 1. Specify literal\nIP addresses (for example, 'google_compute_global_address.example.address').",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "ip_protocol": {
+          "description": "The IP protocol to which this rule applies.\n\nFor protocol forwarding, valid\noptions are 'TCP', 'UDP', 'ESP',\n'AH', 'SCTP', 'ICMP' and\n'L3_DEFAULT'.\n\nThe valid IP protocols are different for different load balancing products\nas described in [Load balancing\nfeatures](https://cloud.google.com/load-balancing/docs/features#protocols_from_the_load_balancer_to_the_backends). Possible values: [\"TCP\", \"UDP\", \"ESP\", \"AH\", \"SCTP\", \"ICMP\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "ip_version": {
+          "description": "The IP Version that will be used by this global forwarding rule. Possible values: [\"IPV4\", \"IPV6\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "labels": {
+          "description": "Labels to apply to this forwarding rule.  A list of key->value pairs.\n\n\n**Note**: This field is non-authoritative, and will only manage the labels present in your configuration.\nPlease refer to the field 'effective_labels' for all of the labels present on the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "load_balancing_scheme": {
+          "description": "Specifies the forwarding rule type.\n\nFor more information about forwarding rules, refer to\n[Forwarding rule concepts](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts). Default value: \"EXTERNAL_MANAGED\" Possible values: [\"EXTERNAL\", \"EXTERNAL_MANAGED\", \"INTERNAL_MANAGED\", \"INTERNAL_SELF_MANAGED\", \"EXTERNAL_PASSTHROUGH\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "metadata_filters": {
+          "description": "Opaque filter criteria used by Loadbalancer to restrict routing\nconfiguration to a limited set xDS compliant clients. In their xDS\nrequests to Loadbalancer, xDS clients present node metadata. If a\nmatch takes place, the relevant routing configuration is made available\nto those proxies.\n\nFor each metadataFilter in this list, if its filterMatchCriteria is set\nto MATCH_ANY, at least one of the filterLabels must match the\ncorresponding label provided in the metadata. If its filterMatchCriteria\nis set to MATCH_ALL, then all of its filterLabels must match with\ncorresponding labels in the provided metadata.\n\nmetadataFilters specified here can be overridden by those specified in\nthe UrlMap that this ForwardingRule references.\n\nmetadataFilters only applies to Loadbalancers that have their\nloadBalancingScheme set to INTERNAL_SELF_MANAGED.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Opaque filter criteria used by Loadbalancer to restrict routing\nconfiguration to a limited set xDS compliant clients. In their xDS\nrequests to Loadbalancer, xDS clients present node metadata. If a\nmatch takes place, the relevant routing configuration is made available\nto those proxies.\n\nFor each metadataFilter in this list, if its filterMatchCriteria is set\nto MATCH_ANY, at least one of the filterLabels must match the\ncorresponding label provided in the metadata. If its filterMatchCriteria\nis set to MATCH_ALL, then all of its filterLabels must match with\ncorresponding labels in the provided metadata.\n\nmetadataFilters specified here can be overridden by those specified in\nthe UrlMap that this ForwardingRule references.\n\nmetadataFilters only applies to Loadbalancers that have their\nloadBalancingScheme set to INTERNAL_SELF_MANAGED.",
+                      "fields": {
+                        "filter_labels": {
+                          "description": "The list of label value pairs that must match labels in the\nprovided metadata based on filterMatchCriteria\n\nThis list must not be empty and can have at the most 64 entries.",
+                          "maskoid": {
+                            "list": {
+                              "element": {
+                                "record": {
+                                  "description": "The list of label value pairs that must match labels in the\nprovided metadata based on filterMatchCriteria\n\nThis list must not be empty and can have at the most 64 entries.",
+                                  "fields": {
+                                    "name": {
+                                      "description": "Name of the metadata label. The length must be between\n1 and 1024 characters, inclusive.",
+                                      "maskoid": {
+                                        "string": {}
+                                      }
+                                    },
+                                    "value": {
+                                      "description": "The value that the label must match. The value has a maximum\nlength of 1024 characters.",
+                                      "maskoid": {
+                                        "string": {}
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "metadata": {
+                                "max_items": 64,
+                                "min_items": 1
+                              }
+                            }
+                          }
+                        },
+                        "filter_match_criteria": {
+                          "description": "Specifies how individual filterLabel matches within the list of\nfilterLabels contribute towards the overall metadataFilter match.\n\nMATCH_ANY - At least one of the filterLabels must have a matching\nlabel in the provided metadata.\nMATCH_ALL - All filterLabels must have matching labels in the\nprovided metadata. Possible values: [\"MATCH_ANY\", \"MATCH_ALL\"]",
+                          "maskoid": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "name": {
+          "description": "Name of the resource; provided by the client when the resource is created.\nThe name must be 1-63 characters long, and comply with\n[RFC1035](https://www.ietf.org/rfc/rfc1035.txt).\n\nSpecifically, the name must be 1-63 characters long and match the regular\nexpression '[a-z]([-a-z0-9]*[a-z0-9])?' which means the first\ncharacter must be a lowercase letter, and all following characters must\nbe a dash, lowercase letter, or digit, except the last character, which\ncannot be a dash.\n\nFor Private Service Connect forwarding rules that forward traffic to Google\nAPIs, the forwarding rule name must be a 1-20 characters string with\nlowercase letters and numbers and must start with a letter.",
+          "maskoid": {
+            "string": {}
+          }
+        },
+        "network": {
+          "description": "This field is not used for external load balancing.\n\nFor Internal TCP/UDP Load Balancing, this field identifies the network that\nthe load balanced IP should belong to for this Forwarding Rule.\nIf the subnetwork is specified, the network of the subnetwork will be used.\nIf neither subnetwork nor this field is specified, the default network will\nbe used.\n\nFor Private Service Connect forwarding rules that forward traffic to Google\nAPIs, a network must be provided.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "network_tier": {
+          "description": "This signifies the networking tier used for configuring\nthis load balancer and can only take the following values:\n'PREMIUM', 'STANDARD'.\n\nFor regional ForwardingRule, the valid values are 'PREMIUM' and\n'STANDARD'. For GlobalForwardingRule, the valid value is\n'PREMIUM'.\n\nIf this field is not specified, it is assumed to be 'PREMIUM'.\nIf 'IPAddress' is specified, this value must be equal to the\nnetworkTier of the Address. Possible values: [\"PREMIUM\", \"STANDARD\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "no_automate_dns_zone": {
+          "description": "This is used in PSC consumer ForwardingRule to control whether it should try to auto-generate a DNS zone or not. Non-PSC forwarding rules do not use this field.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "port_range": {
+          "description": "The 'portRange' field has the following limitations:\n* It requires that the forwarding rule 'IPProtocol' be TCP, UDP, or SCTP,\nand\n* It's applicable only to the following products: external passthrough\nNetwork Load Balancers, internal and external proxy Network Load\nBalancers, internal and external Application Load Balancers, external\nprotocol forwarding, and Classic VPN.\n* Some products have restrictions on what ports can be used. See\n[port specifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#port_specifications)\nfor details.\n\nFor external forwarding rules, two or more forwarding rules cannot use the\nsame '[IPAddress, IPProtocol]' pair, and cannot have overlapping\n'portRange's.\n\nFor internal forwarding rules within the same VPC network, two or more\nforwarding rules cannot use the same '[IPAddress, IPProtocol]' pair, and\ncannot have overlapping 'portRange's.\n\n@pattern: \\d+(?:-\\d+)?",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "service_directory_registrations": {
+          "description": "Service Directory resources to register this forwarding rule with.\n\nCurrently, only supports a single Service Directory resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Service Directory resources to register this forwarding rule with.\n\nCurrently, only supports a single Service Directory resource.",
+                      "fields": {
+                        "namespace": {
+                          "description": "Service Directory namespace to register the forwarding rule under.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              },
+                              "metadata": {
+                                "computed": true
+                              }
+                            }
+                          }
+                        },
+                        "service_directory_region": {
+                          "description": "[Optional] Service Directory region to register this global forwarding rule under.\nDefault to \"us-central1\". Only used for PSC for Google APIs. All PSC for\nGoogle APIs Forwarding Rules on the same network should use the same Service\nDirectory region.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "source_ip_ranges": {
+          "description": "If not empty, this Forwarding Rule will only forward the traffic when the source IP address matches one of the IP addresses or CIDR ranges set here. Note that a Forwarding Rule can only have up to 64 source IP ranges, and this field can only be used with a regional Forwarding Rule whose scheme is EXTERNAL. Each sourceIpRange entry should be either an IP address (for example, 1.2.3.4) or a CIDR range (for example, 1.2.3.0/24).",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "subnetwork": {
+          "description": "This field identifies the subnetwork that the load balanced IP should\nbelong to for this Forwarding Rule, used in internal load balancing and\nnetwork load balancing with IPv6.\n\nIf the network specified is in auto subnet mode, this field is optional.\nHowever, a subnetwork must be specified if the network is in custom subnet\nmode or when creating external forwarding rule with IPv6.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "target": {
+          "description": "The URL of the target resource to receive the matched traffic.  For\nregional forwarding rules, this target must be in the same region as the\nforwarding rule. For global forwarding rules, this target must be a global\nload balancing resource.\n\nThe forwarded traffic must be of a type appropriate to the target object.\n*  For load balancers, see the \"Target\" column in [Port specifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#ip_address_specifications).\n*  For Private Service Connect forwarding rules that forward traffic to Google APIs, provide the name of a supported Google API bundle:\n  *  'vpc-sc' - [ APIs that support VPC Service Controls](https://cloud.google.com/vpc-service-controls/docs/supported-products).\n  *  'all-apis' - [All supported Google APIs](https://cloud.google.com/vpc/docs/private-service-connect#supported-apis).\n\nFor Private Service Connect forwarding rules that forward traffic to managed services, the target must be a service attachment.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "timeouts": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "record": {
+                  "fields": {
+                    "create": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "delete": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "update": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "state": {
+    "record": {
+      "fields": {
+        "backend_service": {
+          "description": "Identifies the backend service to which the forwarding rule sends traffic.\n\nRequired for Global External Passthrough Network Load Balancing;\nmust be omitted for all other load balancer types.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "base_forwarding_rule": {
+          "description": "[Output Only] The URL for the corresponding base Forwarding Rule. By base Forwarding Rule, we mean the Forwarding Rule that has the same IP address, protocol, and port settings with the current Forwarding Rule, but without sourceIPRanges specified. Always empty if the current Forwarding Rule does not have sourceIPRanges specified.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "description": "Whether Terraform will be prevented from destroying the instance. Defaults to \"DELETE\".\nWhen a 'terraform destroy' or 'terraform apply' would delete the instance,\nthe command will fail if this field is set to \"PREVENT\" in Terraform state.\nWhen set to \"ABANDON\", the command will remove the resource from Terraform\nmanagement without updating or deleting the resource in the API.\nWhen set to \"DELETE\", deleting the resource is allowed.\n",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "description": {
+          "description": "An optional description of this resource. Provide this property when\nyou create the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "effective_labels": {
+          "description": "All of labels (key/value pairs) present on the resource in GCP, including the labels configured through Terraform, other clients and services.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "external_managed_backend_bucket_migration_state": {
+          "description": "Specifies the canary migration state for the backend buckets attached to this forwarding rule.\nPossible values are PREPARE, TEST_BY_PERCENTAGE, and TEST_ALL_TRAFFIC.\n\nTo begin the migration from EXTERNAL to EXTERNAL_MANAGED, the state must be changed to\nPREPARE. The state must be changed to TEST_ALL_TRAFFIC before the loadBalancingScheme can be\nchanged to EXTERNAL_MANAGED. Optionally, the TEST_BY_PERCENTAGE state can be used to migrate\ntraffic to backend buckets attached to this forwarding rule by percentage using\nexternalManagedBackendBucketMigrationTestingPercentage.\n\nRolling back a migration requires the states to be set in reverse order. So changing the\nscheme from EXTERNAL_MANAGED to EXTERNAL requires the state to be set to TEST_ALL_TRAFFIC at\nthe same time. Optionally, the TEST_BY_PERCENTAGE state can be used to migrate some traffic\nback to EXTERNAL or PREPARE can be used to migrate all traffic back to EXTERNAL. Possible values: [\"PREPARE\", \"TEST_BY_PERCENTAGE\", \"TEST_ALL_TRAFFIC\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "external_managed_backend_bucket_migration_testing_percentage": {
+          "description": "Determines the fraction of requests to backend buckets that should be processed by the Global\nexternal Application Load Balancer.\n\nThe value of this field must be in the range [0, 100].\n\nThis value can only be set if the loadBalancingScheme in the forwarding rule is set to\nEXTERNAL (when using the Classic ALB) and the migration state is TEST_BY_PERCENTAGE.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "forwarding_rule_id": {
+          "description": "The unique identifier number for the resource. This identifier is defined by the server.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "id": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "ip_address": {
+          "description": "IP address for which this forwarding rule accepts traffic. When a client\nsends traffic to this IP address, the forwarding rule directs the traffic\nto the referenced 'target'.\n\nWhile creating a forwarding rule, specifying an 'IPAddress' is\nrequired under the following circumstances:\n\n* When the 'target' is set to 'targetGrpcProxy' and\n'validateForProxyless' is set to 'true', the\n'IPAddress' should be set to '0.0.0.0'.\n* When the 'target' is a Private Service Connect Google APIs\nbundle, you must specify an 'IPAddress'.\n\nOtherwise, you can optionally specify an IP address that references an\nexisting static (reserved) IP address resource. When omitted, Google Cloud\nassigns an ephemeral IP address.\n\nUse one of the following formats to specify an IP address while creating a\nforwarding rule:\n\n* IP address number, as in '100.1.2.3'\n* IPv6 address range, as in '2600:1234::/96'\n* Full resource URL, as in\n'https://www.googleapis.com/compute/v1/projects/project_id/regions/region/addresses/address-name'\n* Partial URL or by name, as in:\n  * 'projects/project_id/regions/region/addresses/address-name'\n  * 'regions/region/addresses/address-name'\n  * 'global/addresses/address-name'\n  * 'address-name'\n\nThe forwarding rule's 'target',\nand in most cases, also the 'loadBalancingScheme', determine the\ntype of IP address that you can use. For detailed information, see\n[IP address\nspecifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#ip_address_specifications).\n\nWhen reading an 'IPAddress', the API always returns the IP\naddress number.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "ip_addresses": {
+          "description": "IP addresses for which this forwarding rule accepts traffic, ordered by\nAvailability Group 0 followed by Availability Group 1. Specify literal\nIP addresses (for example, 'google_compute_global_address.example.address').",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ip_protocol": {
+          "description": "The IP protocol to which this rule applies.\n\nFor protocol forwarding, valid\noptions are 'TCP', 'UDP', 'ESP',\n'AH', 'SCTP', 'ICMP' and\n'L3_DEFAULT'.\n\nThe valid IP protocols are different for different load balancing products\nas described in [Load balancing\nfeatures](https://cloud.google.com/load-balancing/docs/features#protocols_from_the_load_balancer_to_the_backends). Possible values: [\"TCP\", \"UDP\", \"ESP\", \"AH\", \"SCTP\", \"ICMP\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "ip_version": {
+          "description": "The IP Version that will be used by this global forwarding rule. Possible values: [\"IPV4\", \"IPV6\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "label_fingerprint": {
+          "description": "The fingerprint used for optimistic locking of this resource.  Used\ninternally during updates.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "labels": {
+          "description": "Labels to apply to this forwarding rule.  A list of key->value pairs.\n\n\n**Note**: This field is non-authoritative, and will only manage the labels present in your configuration.\nPlease refer to the field 'effective_labels' for all of the labels present on the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "load_balancing_scheme": {
+          "description": "Specifies the forwarding rule type.\n\nFor more information about forwarding rules, refer to\n[Forwarding rule concepts](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts). Default value: \"EXTERNAL_MANAGED\" Possible values: [\"EXTERNAL\", \"EXTERNAL_MANAGED\", \"INTERNAL_MANAGED\", \"INTERNAL_SELF_MANAGED\", \"EXTERNAL_PASSTHROUGH\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "metadata_filters": {
+          "description": "Opaque filter criteria used by Loadbalancer to restrict routing\nconfiguration to a limited set xDS compliant clients. In their xDS\nrequests to Loadbalancer, xDS clients present node metadata. If a\nmatch takes place, the relevant routing configuration is made available\nto those proxies.\n\nFor each metadataFilter in this list, if its filterMatchCriteria is set\nto MATCH_ANY, at least one of the filterLabels must match the\ncorresponding label provided in the metadata. If its filterMatchCriteria\nis set to MATCH_ALL, then all of its filterLabels must match with\ncorresponding labels in the provided metadata.\n\nmetadataFilters specified here can be overridden by those specified in\nthe UrlMap that this ForwardingRule references.\n\nmetadataFilters only applies to Loadbalancers that have their\nloadBalancingScheme set to INTERNAL_SELF_MANAGED.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Opaque filter criteria used by Loadbalancer to restrict routing\nconfiguration to a limited set xDS compliant clients. In their xDS\nrequests to Loadbalancer, xDS clients present node metadata. If a\nmatch takes place, the relevant routing configuration is made available\nto those proxies.\n\nFor each metadataFilter in this list, if its filterMatchCriteria is set\nto MATCH_ANY, at least one of the filterLabels must match the\ncorresponding label provided in the metadata. If its filterMatchCriteria\nis set to MATCH_ALL, then all of its filterLabels must match with\ncorresponding labels in the provided metadata.\n\nmetadataFilters specified here can be overridden by those specified in\nthe UrlMap that this ForwardingRule references.\n\nmetadataFilters only applies to Loadbalancers that have their\nloadBalancingScheme set to INTERNAL_SELF_MANAGED.",
+                      "fields": {
+                        "filter_labels": {
+                          "description": "The list of label value pairs that must match labels in the\nprovided metadata based on filterMatchCriteria\n\nThis list must not be empty and can have at the most 64 entries.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "list": {
+                                  "element": {
+                                    "record": {
+                                      "description": "The list of label value pairs that must match labels in the\nprovided metadata based on filterMatchCriteria\n\nThis list must not be empty and can have at the most 64 entries.",
+                                      "fields": {
+                                        "name": {
+                                          "description": "Name of the metadata label. The length must be between\n1 and 1024 characters, inclusive.",
+                                          "maskoid": {
+                                            "string": {}
+                                          }
+                                        },
+                                        "value": {
+                                          "description": "The value that the label must match. The value has a maximum\nlength of 1024 characters.",
+                                          "maskoid": {
+                                            "string": {}
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "metadata": {
+                                "max_items": 64,
+                                "min_items": 1
+                              }
+                            }
+                          }
+                        },
+                        "filter_match_criteria": {
+                          "description": "Specifies how individual filterLabel matches within the list of\nfilterLabels contribute towards the overall metadataFilter match.\n\nMATCH_ANY - At least one of the filterLabels must have a matching\nlabel in the provided metadata.\nMATCH_ALL - All filterLabels must have matching labels in the\nprovided metadata. Possible values: [\"MATCH_ANY\", \"MATCH_ALL\"]",
+                          "maskoid": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "name": {
+          "description": "Name of the resource; provided by the client when the resource is created.\nThe name must be 1-63 characters long, and comply with\n[RFC1035](https://www.ietf.org/rfc/rfc1035.txt).\n\nSpecifically, the name must be 1-63 characters long and match the regular\nexpression '[a-z]([-a-z0-9]*[a-z0-9])?' which means the first\ncharacter must be a lowercase letter, and all following characters must\nbe a dash, lowercase letter, or digit, except the last character, which\ncannot be a dash.\n\nFor Private Service Connect forwarding rules that forward traffic to Google\nAPIs, the forwarding rule name must be a 1-20 characters string with\nlowercase letters and numbers and must start with a letter.",
+          "maskoid": {
+            "string": {}
+          }
+        },
+        "network": {
+          "description": "This field is not used for external load balancing.\n\nFor Internal TCP/UDP Load Balancing, this field identifies the network that\nthe load balanced IP should belong to for this Forwarding Rule.\nIf the subnetwork is specified, the network of the subnetwork will be used.\nIf neither subnetwork nor this field is specified, the default network will\nbe used.\n\nFor Private Service Connect forwarding rules that forward traffic to Google\nAPIs, a network must be provided.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_tier": {
+          "description": "This signifies the networking tier used for configuring\nthis load balancer and can only take the following values:\n'PREMIUM', 'STANDARD'.\n\nFor regional ForwardingRule, the valid values are 'PREMIUM' and\n'STANDARD'. For GlobalForwardingRule, the valid value is\n'PREMIUM'.\n\nIf this field is not specified, it is assumed to be 'PREMIUM'.\nIf 'IPAddress' is specified, this value must be equal to the\nnetworkTier of the Address. Possible values: [\"PREMIUM\", \"STANDARD\"]",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "no_automate_dns_zone": {
+          "description": "This is used in PSC consumer ForwardingRule to control whether it should try to auto-generate a DNS zone or not. Non-PSC forwarding rules do not use this field.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "port_range": {
+          "description": "The 'portRange' field has the following limitations:\n* It requires that the forwarding rule 'IPProtocol' be TCP, UDP, or SCTP,\nand\n* It's applicable only to the following products: external passthrough\nNetwork Load Balancers, internal and external proxy Network Load\nBalancers, internal and external Application Load Balancers, external\nprotocol forwarding, and Classic VPN.\n* Some products have restrictions on what ports can be used. See\n[port specifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#port_specifications)\nfor details.\n\nFor external forwarding rules, two or more forwarding rules cannot use the\nsame '[IPAddress, IPProtocol]' pair, and cannot have overlapping\n'portRange's.\n\nFor internal forwarding rules within the same VPC network, two or more\nforwarding rules cannot use the same '[IPAddress, IPProtocol]' pair, and\ncannot have overlapping 'portRange's.\n\n@pattern: \\d+(?:-\\d+)?",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "psc_connection_id": {
+          "description": "The PSC connection id of the PSC Forwarding Rule.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "psc_connection_status": {
+          "description": "The PSC connection status of the PSC Forwarding Rule. Possible values: 'STATUS_UNSPECIFIED', 'PENDING', 'ACCEPTED', 'REJECTED', 'CLOSED'",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "self_link": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_directory_registrations": {
+          "description": "Service Directory resources to register this forwarding rule with.\n\nCurrently, only supports a single Service Directory resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Service Directory resources to register this forwarding rule with.\n\nCurrently, only supports a single Service Directory resource.",
+                      "fields": {
+                        "namespace": {
+                          "description": "Service Directory namespace to register the forwarding rule under.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "service_directory_region": {
+                          "description": "[Optional] Service Directory region to register this global forwarding rule under.\nDefault to \"us-central1\". Only used for PSC for Google APIs. All PSC for\nGoogle APIs Forwarding Rules on the same network should use the same Service\nDirectory region.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "source_ip_ranges": {
+          "description": "If not empty, this Forwarding Rule will only forward the traffic when the source IP address matches one of the IP addresses or CIDR ranges set here. Note that a Forwarding Rule can only have up to 64 source IP ranges, and this field can only be used with a regional Forwarding Rule whose scheme is EXTERNAL. Each sourceIpRange entry should be either an IP address (for example, 1.2.3.4) or a CIDR range (for example, 1.2.3.0/24).",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "subnetwork": {
+          "description": "This field identifies the subnetwork that the load balanced IP should\nbelong to for this Forwarding Rule, used in internal load balancing and\nnetwork load balancing with IPv6.\n\nIf the network specified is in auto subnet mode, this field is optional.\nHowever, a subnetwork must be specified if the network is in custom subnet\nmode or when creating external forwarding rule with IPv6.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "target": {
+          "description": "The URL of the target resource to receive the matched traffic.  For\nregional forwarding rules, this target must be in the same region as the\nforwarding rule. For global forwarding rules, this target must be a global\nload balancing resource.\n\nThe forwarded traffic must be of a type appropriate to the target object.\n*  For load balancers, see the \"Target\" column in [Port specifications](https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts#ip_address_specifications).\n*  For Private Service Connect forwarding rules that forward traffic to Google APIs, provide the name of a supported Google API bundle:\n  *  'vpc-sc' - [ APIs that support VPC Service Controls](https://cloud.google.com/vpc-service-controls/docs/supported-products).\n  *  'all-apis' - [All supported Google APIs](https://cloud.google.com/vpc/docs/private-service-connect#supported-apis).\n\nFor Private Service Connect forwarding rules that forward traffic to managed services, the target must be a service attachment.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "terraform_labels": {
+          "description": "The combination of labels configured directly on the resource\n and default labels configured on the provider.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "timeouts": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "record": {
+                  "fields": {
+                    "create": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "delete": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "update": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
