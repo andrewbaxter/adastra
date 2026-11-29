@@ -362,18 +362,6 @@ fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
     };
 }
 
-fn prune(observed: &Value, shape: &Value) -> Value {
-    return match (observed, shape) {
-        (Value::Object(o), Value::Object(s)) => {
-            Value::Object(o.iter().filter_map(|(k, v)| s.get(k).map(|s| (k.clone(), prune(v, s)))).collect())
-        },
-        (Value::Array(o), Value::Array(s)) if o.len() == s.len() => {
-            Value::Array(o.iter().zip(s).map(|(v, s)| prune(v, s)).collect())
-        },
-        _ => observed.clone(),
-    };
-}
-
 fn fail(e: anyhow::Error) -> OpError {
     return OpError::Failed(format!("{e:#}"));
 }
@@ -543,20 +531,7 @@ impl ResourceType for ExterraType {
                 self.block_on(p.import(&self.desc.resource_type, &id))?
             },
         };
-        let inputs = match m.get("shape").and_then(Value::as_object) {
-            Some(shape) => {
-                let mut inputs = self.inputs_from_state(provider, &rs.state, Some(shape));
-                if let Some(o) = inputs.as_object_mut() {
-                    for (k, v) in o.iter_mut() {
-                        if let Some(s) = shape.get(k) {
-                            *v = prune(v, s);
-                        }
-                    }
-                }
-                inputs
-            },
-            None => self.inputs_from_state(provider, &rs.state, None),
-        };
+        let inputs = self.inputs_from_state(provider, &rs.state, m.get("shape").and_then(Value::as_object));
         return Ok(Observed {
             inputs: inputs,
             provider_state: Self::provider_state(&rs),

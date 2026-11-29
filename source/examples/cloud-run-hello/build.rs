@@ -5,11 +5,13 @@ fn main() {
     let source = adastra_exterra::ProviderSource::new("hashicorp/google", "8.12.0").unwrap();
     let types =
         [
+            "data.google_site_verification_token",
             "google_cloud_run_domain_mapping",
             "google_cloud_run_v2_service",
             "google_cloud_run_v2_service_iam_member",
             "google_dns_record_set",
             "google_project_service",
+            "google_site_verification_web_resource",
         ];
     let descs = adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ })).unwrap();
     let code = adastra_exterra::codegen::generate_all(&descs).unwrap();
