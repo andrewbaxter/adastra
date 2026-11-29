@@ -6,4 +6,5 @@ if [ ! -x "$lint" ]; then
     exit 1
 fi
 cd "$(git rev-parse --show-toplevel)"
+source/examples/download-providers.sh
 exec "$lint"
