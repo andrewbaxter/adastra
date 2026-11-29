@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 fn main() {
-    println!("cargo::rerun-if-changed=build.rs");
-    let source = adastra_exterra::ProviderSource::new("hashicorp/google", "8.12.0").unwrap();
-    let types =
-        [
+    let providers = Path::new("../providers");
+    adastra_exterra::download(providers, &["hashicorp/google@8.12.0"]).unwrap();
+    adastra_exterra::generate(
+        providers,
+        "hashicorp/google@8.12.0",
+        &[
             "google_certificate_manager_certificate",
             "google_certificate_manager_certificate_map",
             "google_certificate_manager_certificate_map_entry",
@@ -20,9 +22,6 @@ fn main() {
             "google_compute_url_map",
             "google_dns_record_set",
             "google_project_service",
-        ];
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let descs = rt.block_on(adastra_exterra::fetch::describe(&source, &types, &serde_json::json!({ }))).unwrap();
-    let code = adastra_exterra::codegen::generate_all(&descs).unwrap();
-    std::fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("google.rs"), code).unwrap();
+        ],
+    ).unwrap();
 }

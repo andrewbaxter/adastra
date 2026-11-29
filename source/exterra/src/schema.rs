@@ -19,7 +19,6 @@ use {
 pub const DATA_PREFIX: &str = "data.";
 pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
 pub const PROVIDER_KEY: &str = "provider";
-pub const TYPE_PREFIX: &str = "exterra";
 
 fn canonical(v: &Value, out: &mut String) {
     match v {
@@ -49,13 +48,6 @@ fn canonical(v: &Value, out: &mut String) {
         },
         other => out.push_str(&other.to_string()),
     }
-}
-
-pub fn description(maskoid: &Maskoid) -> Option<&str> {
-    return match unwrap_option(maskoid) {
-        Maskoid::Record(r) => r.description.as_deref(),
-        _ => None,
-    };
 }
 
 #[derive(Clone, Debug)]
@@ -98,7 +90,23 @@ pub struct Flags {
 }
 
 pub fn flags(maskoid: &Maskoid) -> Result<Flags, SchemaError> {
-    let Some(meta) = metadata(maskoid) else {
+    let meta = match maskoid {
+        Maskoid::Any(p) |
+        Maskoid::Bool(p) |
+        Maskoid::Float(p) |
+        Maskoid::Int(p) |
+        Maskoid::Null(p) |
+        Maskoid::String(p) => p
+            .metadata
+            .as_ref(),
+        Maskoid::ConstString(c) => c.metadata.as_ref(),
+        Maskoid::List(e) | Maskoid::Option(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => e.metadata.as_ref(),
+        Maskoid::Record(r) => r.metadata.as_ref(),
+        Maskoid::Ref(r) => r.metadata.as_ref(),
+        Maskoid::TaggedUnion(t) => t.metadata.as_ref(),
+        Maskoid::Tuple(t) => t.metadata.as_ref(),
+    };
+    let Some(meta) = meta else {
         return Ok(Flags::default());
     };
     let Some(m) = meta.as_object() else {
@@ -136,25 +144,6 @@ pub fn kind(maskoid: &Maskoid) -> &'static str {
         Maskoid::StringMap(_) => "string_map",
         Maskoid::TaggedUnion(_) => "tagged_union",
         Maskoid::Tuple(_) => "tuple",
-    };
-}
-
-pub fn metadata(maskoid: &Maskoid) -> Option<&Value> {
-    return match maskoid {
-        Maskoid::Any(p) |
-        Maskoid::Bool(p) |
-        Maskoid::Float(p) |
-        Maskoid::Int(p) |
-        Maskoid::Null(p) |
-        Maskoid::String(p) => p
-            .metadata
-            .as_ref(),
-        Maskoid::ConstString(c) => c.metadata.as_ref(),
-        Maskoid::List(e) | Maskoid::Option(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => e.metadata.as_ref(),
-        Maskoid::Record(r) => r.metadata.as_ref(),
-        Maskoid::Ref(r) => r.metadata.as_ref(),
-        Maskoid::TaggedUnion(t) => t.metadata.as_ref(),
-        Maskoid::Tuple(t) => t.metadata.as_ref(),
     };
 }
 
@@ -200,8 +189,25 @@ impl ProviderSource {
         return format!("{}/{}/{}", self.registry, self.namespace, self.name);
     }
 
+    pub fn parse(reference: &str) -> Result<ProviderSource, SchemaError> {
+        let Some((source, version)) = reference.rsplit_once('@') else {
+            return Err(
+                SchemaError(
+                    format!(
+                        "provider {reference:?} is not `[registry/]namespace/name@version`, such as `hashicorp/null@3.2.4`"
+                    ),
+                ),
+            );
+        };
+        return ProviderSource::new(source, version);
+    }
+
+    pub fn reference(&self) -> String {
+        return format!("{}@{}", self.address(), self.version);
+    }
+
     pub fn type_id(&self, resource_type: &str) -> TypeId {
-        return TypeId(format!("{TYPE_PREFIX}:{}:{resource_type}", self.address()));
+        return TypeId(format!("exterra:{}:{resource_type}", self.address()));
     }
 }
 
@@ -214,7 +220,6 @@ impl fmt::Display for ProviderSource {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceDescription {
-    pub describe_config: Value,
     pub params: Maskoid,
     pub provider: Maskoid,
     pub resource_type: String,

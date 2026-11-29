@@ -1,5 +1,3 @@
-#![cfg(feature = "runtime")]
-
 use {
     adastra::{
         InstanceId,
@@ -7,10 +5,10 @@ use {
         OpContext,
         ResourceType,
     },
-    adastra_exterra::{
-        ExterraType,
+    crate::{
         Host,
-        ResourceDescription,
+        runtime::ExterraType,
+        schema::ResourceDescription,
     },
     serde_json::json,
     std::path::Path,

@@ -15,5 +15,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [build-dependencies]
-adastra-exterra = { path = "..", default-features = false, features = ["codegen"] }
+adastra-exterra = { path = ".." }
 serde_json = "1"

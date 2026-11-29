@@ -5,7 +5,6 @@
   "name": "fake",
   "version": "0.0.0"
  },
- "describe_config": {},
  "resource_type": "null_resource",
  "provider": {
   "record": {

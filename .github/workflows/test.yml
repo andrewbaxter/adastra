@@ -15,15 +15,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             source/target
-            ~/.cache/adastra/providers
+            source/examples/providers
           key: test-${{ hashFiles('source/Cargo.lock') }}
           restore-keys: test-
       - name: Test
         working-directory: source
         env:
           TF_LOG: off
-          # The examples' build scripts describe the Google provider from its binary, which
-          # configures it; any token satisfies configuration, and describing makes no API calls.
+          # The examples' build scripts download the Google provider to source/examples/providers and
+          # describe it from its binary, which configures it; any token satisfies configuration, and
+          # describing makes no API calls.
           GOOGLE_OAUTH_ACCESS_TOKEN: unused
         # tests/s3.rs runs against a real service only when ADASTRA_TEST_S3_BUCKET is set
         run: cargo test --workspace --all-features

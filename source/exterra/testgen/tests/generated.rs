@@ -1,6 +1,6 @@
 use {
     adastra::*,
-    adastra_exterra_testgen::{
+    adastra_exterra_testgen::fake::{
         fake_db_instance::{
             FakeDbInstance,
             FakeDbInstanceInputsUsersInputFields,

@@ -4,3 +4,4 @@
 /gcp-testing-key.json
 /gcp-testing-hmac.json
 .worktrees
+/source/examples/providers/

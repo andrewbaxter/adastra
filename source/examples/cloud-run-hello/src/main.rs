@@ -1,7 +1,3 @@
-mod google {
-    include!(concat!(env!("OUT_DIR"), "/google.rs"));
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -135,7 +131,10 @@ use {
             GoogleSiteVerificationWebResourceInputsSiteInputFields,
         },
     },
+    std::path::Path,
 };
+
+adastra_exterra::import!(google);
 
 const DNS_PROJECT: &str = "my-project";
 const DNS_ZONE: &str = "my-zone";
@@ -254,7 +253,11 @@ fn graph() -> Graph {
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
     let mut registry = Registry::new();
-    google::register(&Host::new(None)?, &mut registry).await?;
+    google::register(
+        &Host::new(None)?,
+        &mut registry,
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers")),
+    ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph(), &registry, &store, &Options::default()).await?;
     if let Some(s) = store.load().await?.0.current(&"service".into()) {
