@@ -1,0 +1,3418 @@
+{
+  "source": {
+    "registry": "registry.terraform.io",
+    "namespace": "hashicorp",
+    "name": "google",
+    "version": "8.12.0"
+  },
+  "describe_config": {},
+  "resource_type": "google_compute_health_check",
+  "provider": {
+    "record": {
+      "fields": {
+        "access_approval_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "access_context_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "access_token": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "active_directory_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "add_terraform_attribution_label": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "agent_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "agent_registry_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "agentic_applications_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "alloydb_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apigee_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apihub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apikeys_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "app_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "apphub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "artifact_registry_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "assured_workloads_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "backup_dr_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "batching": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "fields": {
+                        "enable_batching": {
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "bool": {}
+                              }
+                            }
+                          }
+                        },
+                        "send_after": {
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "beyondcorp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "big_query_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_hive_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "biglake_iceberg_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_analytics_hub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_connection_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_data_transfer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_datapolicy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_datapolicyv2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigquery_reservation_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "bigtable_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_budgets_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "billing_project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "binary_authorization_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "blockchain_node_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "certificate_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "ces_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "chronicle_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_asset_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_build_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_functions_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_ids_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_quotas_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_resource_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_run_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_run_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_scheduler_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_security_compliance_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_support_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloud_tasks_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloudbuildv2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "clouddeploy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "clouddomains_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "cloudfunctions2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "colab_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "composer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "compute_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "contact_center_insights_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_analysis_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_attached_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_aws_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_azure_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "container_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "core_billing_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "credentials": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_catalog_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_fusion_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_lineage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_loss_prevention_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "data_pipeline_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "database_migration_service_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataflow_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataform_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataplex_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_gdc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dataproc_metastore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "datastream_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "default_labels": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string_map": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "deployment_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "design_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "developer_connect_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dialogflow_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dialogflow_cx_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "discovery_engine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "dns_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "document_ai_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "document_ai_warehouse_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "edgecontainer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "edgenetwork_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "essential_contacts_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "eventarc_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "external_credentials": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "fields": {
+                        "audience": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        },
+                        "identity_token": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        },
+                        "service_account_email": {
+                          "maskoid": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "filestore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_app_check_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_app_hosting_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_data_connect_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebase_remote_config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firebaserules_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "firestore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gemini_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gemini_data_analytics_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_backup_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_hub2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gke_hub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "gkeonprem_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "healthcare_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "hypercomputecluster_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_beta_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_credentials_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iam_workforce_pool_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "iap_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "identity_platform_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "impersonate_service_account": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "impersonate_service_account_delegates": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "integration_connectors_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "integrations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "kms_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "license_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "logging_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "looker_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "lustre_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "managed_kafka_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "memcache_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "memorystore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "migration_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "model_armor_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "model_armor_global_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "monitoring_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "netapp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_connectivity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_connectivityv1_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_managementv1_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_security_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "network_services_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "observability_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "oracle_database_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "org_policy_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_config_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_config_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "os_login_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parallelstore_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parameter_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "parameter_manager_regional_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "poll_interval": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "prefer_global_endpoints": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "prefer_regional_endpoints": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "privateca_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "privileged_access_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "public_ca_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "pubsub_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "pubsub_lite_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "recaptcha_enterprise_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "redis_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "region": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "request_reason": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "request_timeout": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "resource_manager_v3_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "saas_runtime_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "scopes": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "secret_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "secret_manager_regional_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "secure_source_manager_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "security_center_v2_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "securityposture_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_directory_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_management_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_networking_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "service_usage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "site_verification_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "source_repo_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "spanner_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "sql_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_batch_operations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_control_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_ftp_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_insights_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "storage_transfer_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "tags_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "tags_location_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "terraform_attribution_label_addition_strategy": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "transcoder_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "universe_domain": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "user_project_override": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "bool": {}
+              }
+            }
+          }
+        },
+        "vector_search_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vertex_ai_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vmwareengine_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "vpc_access_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workbench_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workflows_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workload_identity_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "workstations_custom_endpoint": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "zone": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "params": {
+    "record": {
+      "fields": {
+        "check_interval_sec": {
+          "description": "How often (in seconds) to send a health check. The default value is 5\nseconds.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "description": "Whether Terraform will be prevented from destroying the instance. Defaults to \"DELETE\".\nWhen a 'terraform destroy' or 'terraform apply' would delete the instance,\nthe command will fail if this field is set to \"PREVENT\" in Terraform state.\nWhen set to \"ABANDON\", the command will remove the resource from Terraform\nmanagement without updating or deleting the resource in the API.\nWhen set to \"DELETE\", deleting the resource is allowed.\n",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "description": {
+          "description": "An optional description of this resource. Provide this property when\nyou create the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "grpc_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "grpc_service_name": {
+                          "description": "The gRPC service name for the health check.\nThe value of grpcServiceName has the following meanings by convention:\n  - Empty serviceName means the overall status of all services at the backend.\n  - Non-empty serviceName means the health of that gRPC service, as defined by the owner of the service.\nThe grpcServiceName can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The port number for the health check request.\nMust be specified if portName and portSpecification are not set\nor if port_specification is USE_FIXED_PORT. Valid values are 1 through 65535.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, gRPC health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "grpc_tls_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "grpc_service_name": {
+                          "description": "The gRPC service name for the health check.\nThe value of grpcServiceName has the following meanings by convention:\n  - Empty serviceName means the overall status of all services at the backend.\n  - Non-empty serviceName means the health of that gRPC service, as defined by the owner of the service.\nThe grpcServiceName can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The port number for the health check request.\nMust be specified if port_specification is USE_FIXED_PORT. Valid values are 1 through 65535.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': Not supported for GRPC with TLS health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, gRPC with TLS health check follows behavior specified in the 'port' field. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "healthy_threshold": {
+          "description": "A so-far unhealthy instance will be marked healthy after this many\nconsecutive successes. The default value is 2.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "http2_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTP2 health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTP2 health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTP2 health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTP2 health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "http_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTP health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTP health check request.\nThe default value is 80.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTP health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTP health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "https_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTPS health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTPS health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTPS health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTPS health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "id": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "log_config": {
+          "description": "Configure logging on this health check.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Configure logging on this health check.",
+                      "fields": {
+                        "enable": {
+                          "description": "Indicates whether or not to export logs. This is false by default,\nwhich means no health check logging will be done.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "bool": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "name": {
+          "description": "Name of the resource. Provided by the client when the resource is\ncreated. The name must be 1-63 characters long, and comply with\nRFC1035.  Specifically, the name must be 1-63 characters long and\nmatch the regular expression '[a-z]([-a-z0-9]*[a-z0-9])?' which means\nthe first character must be a lowercase letter, and all following\ncharacters must be a dash, lowercase letter, or digit, except the\nlast character, which cannot be a dash.",
+          "maskoid": {
+            "string": {}
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              },
+              "metadata": {
+                "computed": true
+              }
+            }
+          }
+        },
+        "source_regions": {
+          "description": "The list of cloud regions from which health checks are performed. If\nany regions are specified, then exactly 3 regions should be specified.\nThe region names must be valid names of Google Cloud regions. This can\nonly be set for global health check. If this list is non-empty, then\nthere are restrictions on what other health check fields are supported\nand what other resources can use this health check:\n\n* SSL, HTTP2, and GRPC protocols are not supported.\n\n* The TCP request field is not supported.\n\n* The proxyHeader field for HTTP, HTTPS, and TCP is not supported.\n\n* The checkIntervalSec field must be at least 30.\n\n* The health check cannot be used with BackendService nor with managed\ninstance group auto-healing.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ssl_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "port": {
+                          "description": "The TCP port number for the SSL health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, SSL health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request": {
+                          "description": "The application data to send once the SSL connection has been\nestablished (default value is empty). If both request and response are\nempty, the connection establishment alone will indicate health. The request\ndata can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "tcp_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "port": {
+                          "description": "The TCP port number for the TCP health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, TCP health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request": {
+                          "description": "The application data to send once the TCP connection has been\nestablished (default value is empty). If both request and response are\nempty, the connection establishment alone will indicate health. The request\ndata can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "timeout_sec": {
+          "description": "How long (in seconds) to wait before claiming failure.\nThe default value is 5 seconds.  It is invalid for timeoutSec to have\ngreater value than checkIntervalSec.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "timeouts": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "record": {
+                  "fields": {
+                    "create": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "delete": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "update": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unhealthy_threshold": {
+          "description": "A so-far healthy instance will be marked unhealthy after this many\nconsecutive failures. The default value is 2.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "state": {
+    "record": {
+      "fields": {
+        "check_interval_sec": {
+          "description": "How often (in seconds) to send a health check. The default value is 5\nseconds.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "creation_timestamp": {
+          "description": "Creation timestamp in RFC3339 text format.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "deletion_policy": {
+          "description": "Whether Terraform will be prevented from destroying the instance. Defaults to \"DELETE\".\nWhen a 'terraform destroy' or 'terraform apply' would delete the instance,\nthe command will fail if this field is set to \"PREVENT\" in Terraform state.\nWhen set to \"ABANDON\", the command will remove the resource from Terraform\nmanagement without updating or deleting the resource in the API.\nWhen set to \"DELETE\", deleting the resource is allowed.\n",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "description": {
+          "description": "An optional description of this resource. Provide this property when\nyou create the resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "grpc_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "grpc_service_name": {
+                          "description": "The gRPC service name for the health check.\nThe value of grpcServiceName has the following meanings by convention:\n  - Empty serviceName means the overall status of all services at the backend.\n  - Non-empty serviceName means the health of that gRPC service, as defined by the owner of the service.\nThe grpcServiceName can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The port number for the health check request.\nMust be specified if portName and portSpecification are not set\nor if port_specification is USE_FIXED_PORT. Valid values are 1 through 65535.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, gRPC health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "grpc_tls_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "grpc_service_name": {
+                          "description": "The gRPC service name for the health check.\nThe value of grpcServiceName has the following meanings by convention:\n  - Empty serviceName means the overall status of all services at the backend.\n  - Non-empty serviceName means the health of that gRPC service, as defined by the owner of the service.\nThe grpcServiceName can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The port number for the health check request.\nMust be specified if port_specification is USE_FIXED_PORT. Valid values are 1 through 65535.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': Not supported for GRPC with TLS health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, gRPC with TLS health check follows behavior specified in the 'port' field. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "healthy_threshold": {
+          "description": "A so-far unhealthy instance will be marked healthy after this many\nconsecutive successes. The default value is 2.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "http2_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTP2 health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTP2 health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTP2 health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTP2 health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "http_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTP health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTP health check request.\nThe default value is 80.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTP health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTP health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "https_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "host": {
+                          "description": "The value of the host header in the HTTPS health check request.\nIf left empty (default value), the public IP on behalf of which this health\ncheck is performed will be used.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port": {
+                          "description": "The TCP port number for the HTTPS health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, HTTPS health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request_path": {
+                          "description": "The request path of the HTTPS health check request.\nThe default value is /.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "id": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "log_config": {
+          "description": "Configure logging on this health check.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "Configure logging on this health check.",
+                      "fields": {
+                        "enable": {
+                          "description": "Indicates whether or not to export logs. This is false by default,\nwhich means no health check logging will be done.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "bool": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "name": {
+          "description": "Name of the resource. Provided by the client when the resource is\ncreated. The name must be 1-63 characters long, and comply with\nRFC1035.  Specifically, the name must be 1-63 characters long and\nmatch the regular expression '[a-z]([-a-z0-9]*[a-z0-9])?' which means\nthe first character must be a lowercase letter, and all following\ncharacters must be a dash, lowercase letter, or digit, except the\nlast character, which cannot be a dash.",
+          "maskoid": {
+            "string": {}
+          }
+        },
+        "project": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "self_link": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "source_regions": {
+          "description": "The list of cloud regions from which health checks are performed. If\nany regions are specified, then exactly 3 regions should be specified.\nThe region names must be valid names of Google Cloud regions. This can\nonly be set for global health check. If this list is non-empty, then\nthere are restrictions on what other health check fields are supported\nand what other resources can use this health check:\n\n* SSL, HTTP2, and GRPC protocols are not supported.\n\n* The TCP request field is not supported.\n\n* The proxyHeader field for HTTP, HTTPS, and TCP is not supported.\n\n* The checkIntervalSec field must be at least 30.\n\n* The health check cannot be used with BackendService nor with managed\ninstance group auto-healing.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ssl_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "port": {
+                          "description": "The TCP port number for the SSL health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, SSL health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request": {
+                          "description": "The application data to send once the SSL connection has been\nestablished (default value is empty). If both request and response are\nempty, the connection establishment alone will indicate health. The request\ndata can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "tcp_health_check": {
+          "description": "A nested object resource.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "list": {
+                  "element": {
+                    "record": {
+                      "description": "A nested object resource.",
+                      "fields": {
+                        "port": {
+                          "description": "The TCP port number for the TCP health check request.\nThe default value is 443.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "float": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_name": {
+                          "description": "Port name as defined in InstanceGroup#NamedPort#name. If both port and\nport_name are defined, port takes precedence.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "port_specification": {
+                          "description": "Specifies how port is selected for health checking, can be one of the\nfollowing values:\n\n  * 'USE_FIXED_PORT': The port number in 'port' is used for health checking.\n\n  * 'USE_NAMED_PORT': The 'portName' is used for health checking.\n\n  * 'USE_SERVING_PORT': For NetworkEndpointGroup, the port specified for each\n  network endpoint is used for health checking. For other backends, the\n  port or named port specified in the Backend Service is used for health\n  checking.\n\nIf not specified, TCP health check follows behavior specified in 'port' and\n'portName' fields. Possible values: [\"USE_FIXED_PORT\", \"USE_NAMED_PORT\", \"USE_SERVING_PORT\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "proxy_header": {
+                          "description": "Specifies the type of proxy header to append before sending data to the\nbackend. Default value: \"NONE\" Possible values: [\"NONE\", \"PROXY_V1\"]",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "request": {
+                          "description": "The application data to send once the TCP connection has been\nestablished (default value is empty). If both request and response are\nempty, the connection establishment alone will indicate health. The request\ndata can only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        },
+                        "response": {
+                          "description": "The bytes to match against the beginning of the response data. If left empty\n(the default value), any response will indicate health. The response data\ncan only be ASCII.",
+                          "maskoid": {
+                            "option": {
+                              "element": {
+                                "string": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "max_items": 1
+              }
+            }
+          }
+        },
+        "timeout_sec": {
+          "description": "How long (in seconds) to wait before claiming failure.\nThe default value is 5 seconds.  It is invalid for timeoutSec to have\ngreater value than checkIntervalSec.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        },
+        "timeouts": {
+          "maskoid": {
+            "option": {
+              "element": {
+                "record": {
+                  "fields": {
+                    "create": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "delete": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "update": {
+                      "maskoid": {
+                        "option": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "type": {
+          "description": "The type of the health check. One of HTTP, HTTPS, TCP, or SSL.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "string": {}
+              }
+            }
+          }
+        },
+        "unhealthy_threshold": {
+          "description": "A so-far healthy instance will be marked unhealthy after this many\nconsecutive failures. The default value is 2.",
+          "maskoid": {
+            "option": {
+              "element": {
+                "float": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

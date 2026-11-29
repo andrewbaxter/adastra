@@ -350,7 +350,7 @@ fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
         },
         (Maskoid::Record(r), Value::Object(seen)) => {
             let before = prior.and_then(Value::as_object);
-            Value::Object(seen.iter().map(|(k, v)| {
+            Value::Object(seen.iter().filter(|(k, _)| before.is_none_or(|b| b.contains_key(*k))).map(|(k, v)| {
                 let folded = match r.fields.get(k) {
                     Some(f) => fold(&f.maskoid, v, before.and_then(|b| b.get(k))),
                     None => v.clone(),
@@ -466,7 +466,13 @@ impl ResourceType for ExterraType {
         if rs.state.is_null() {
             return Ok(None);
         }
-        let inputs = self.inputs_from_state(provider, &rs.state, Some(&params));
+        let mut inputs = self.inputs_from_state(provider, &rs.state, Some(&params));
+        if inputs != instance.inputs {
+            let plan = self.block_on(p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)))?;
+            if !plan.changed && plan.requires_replace.is_empty() {
+                inputs = instance.inputs.clone();
+            }
+        }
         return Ok(Some(Observed {
             inputs: inputs,
             provider_state: Self::provider_state(&rs),

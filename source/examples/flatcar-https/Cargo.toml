@@ -1,0 +1,21 @@
+[package]
+name = "flatcar-https"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Example: a hello world website on a Flatcar VM behind a Google load balancer with a Certificate Manager certificate, managed by adastra"
+
+[lints]
+workspace = true
+
+[dependencies]
+adastra = { path = "../.." }
+adastra-exterra = { path = "../../exterra" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[build-dependencies]
+adastra-exterra = { path = "../../exterra" }
+serde_json = "1"

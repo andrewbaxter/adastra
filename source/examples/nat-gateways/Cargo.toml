@@ -1,0 +1,20 @@
+[package]
+name = "nat-gateways"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Example: NAT gateway VMs with static egress addresses, replaced one at a time, managed by adastra"
+
+[lints]
+workspace = true
+
+[dependencies]
+adastra = { path = "../.." }
+adastra-exterra = { path = "../../exterra" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+adastra-exterra = { path = "../../exterra" }
+serde_json = "1"
