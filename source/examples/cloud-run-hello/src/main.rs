@@ -90,13 +90,14 @@ fn main() -> Result<(), anyhow::Error> {
         .build(&mut graph);
     let mut registry = Registry::new();
     google::register(&Host::new(None)?, &mut registry)?;
-    let mut state = if Path::new(STATE).exists() {
+    let state = if Path::new(STATE).exists() {
         State::from_json(serde_json::from_str(&std::fs::read_to_string(STATE)?)?)?
     } else {
         State::new()
     };
-    let result = adastra::apply(&graph, &mut state, &registry);
-    std::fs::write(STATE, serde_json::to_string_pretty(&state.to_json())?)?;
+    let outcome = adastra::apply(&graph, state, &registry);
+    std::fs::write(STATE, serde_json::to_string_pretty(&outcome.state.to_json())?)?;
+    let (state, result) = outcome.into_parts();
     println!("{:?}", result?);
     if let Some(s) = state.current(&"service".into()) {
         println!("Service URL: {}", s.outputs["uri"]);

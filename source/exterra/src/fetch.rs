@@ -1,15 +1,8 @@
 use std::io::Read;
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::PathBuf;
 use serde_json::Value;
 use sha2::Digest;
-use crate::runtime::Host;
-use crate::schema::{
-    ProviderSource,
-    ResourceDescription,
-};
+use crate::schema::ProviderSource;
 
 impl ProviderSource {
     pub fn cache_root() -> Result<PathBuf, anyhow::Error> {
@@ -90,7 +83,9 @@ impl ProviderSource {
         let mut bytes = Vec::new();
         archive.by_index(*index)?.read_to_end(&mut bytes)?;
         std::fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!("{prefix}.{}.tmp", std::process::id()));
+        static DOWNLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let tmp = dir.join(format!("{prefix}.{}.{unique}.tmp", std::process::id()));
         std::fs::write(&tmp, bytes)?;
         #[cfg(unix)]
         {
@@ -98,36 +93,11 @@ impl ProviderSource {
 
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
         }
-        std::fs::rename(&tmp, &binary)?;
+        if binary.exists() {
+            std::fs::remove_file(&tmp)?;
+        } else {
+            std::fs::rename(&tmp, &binary)?;
+        }
         return Ok(binary);
     }
-}
-
-pub fn describe(
-    source: &ProviderSource,
-    types: &[&str],
-    config: &Value,
-    cache: Option<&Path>,
-) -> Result<Vec<ResourceDescription>, anyhow::Error> {
-    if let Some(dir) = cache {
-        return types.iter().map(|t| {
-            let path = dir.join(format!("{t}.json"));
-            let text = std::fs::read_to_string(&path).map_err(|e| {
-                anyhow::anyhow!(
-                    "{}: {e}; write it with `adastra-exterra-describe <provider-binary> {} '{config}' {t}`",
-                    path.display(),
-                    dir.display()
-                )
-            })?;
-            let d: ResourceDescription =
-                serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-            if d.resource_type != *t {
-                anyhow::bail!("{} describes {}, not {t}", path.display(), d.resource_type);
-            }
-            return Ok(d);
-        }).collect();
-    }
-    let binary = source.binary()?;
-    let host = Host::new(None)?;
-    return types.iter().map(|t| host.describe(&binary, config, t)).collect();
 }

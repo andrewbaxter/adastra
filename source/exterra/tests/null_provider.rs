@@ -1,45 +1,50 @@
 #![cfg(feature = "runtime")]
 
 use adastra::*;
-use adastra_exterra::Host;
+use adastra_exterra::{
+    Host,
+    ProviderSource,
+};
 use serde_json::json;
 use std::path::PathBuf;
 
-fn binary() -> Option<PathBuf> {
-    let p = std::env::var_os("ADASTRA_NULL_PROVIDER")?;
+const NULL_TYPE: &str = "exterra:hashicorp/null:null_resource";
+
+fn source() -> ProviderSource {
+    return ProviderSource::new("hashicorp/null", "3.2.4").unwrap();
+}
+
+fn binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    return Some(PathBuf::from(p));
+    return source().binary().unwrap();
 }
 
 fn null_node(triggers: serde_json::Value) -> NodeDef {
     return NodeDef::new(
         "n",
-        "null:null_resource",
+        NULL_TYPE,
         Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(triggers))]),
     );
 }
 
 #[test]
 fn null_resource_lifecycle_through_exterra() {
-    let Some(bin) = binary() else {
-        eprintln!("ADASTRA_NULL_PROVIDER not set; skipping");
-        return;
-    };
+    let bin = binary();
     let host = Host::new(None).unwrap();
     let types = host.list_resource_types(&bin, &json!({ })).unwrap();
     assert_eq!(types, vec!["null_resource", "data.null_data_source"]);
-    let descs = host.describe_all(&bin, &json!({ })).unwrap();
+    let descs = host.describe_all(&source(), &bin, &json!({ })).unwrap();
     assert_eq!(descs.len(), 2);
     assert!(descs[1].is_data_source());
-    let ds_code = adastra_exterra::codegen::generate(&descs[1], "null:data.null_data_source", None).unwrap();
+    let ds_code = adastra_exterra::codegen::generate(&descs[1], None).unwrap();
     assert!(ds_code.contains("pub struct DataNullDataSource"));
-    let code = adastra_exterra::codegen::generate(&descs[0], "null:null_resource", None).unwrap();
+    let code = adastra_exterra::codegen::generate(&descs[0], None).unwrap();
     assert!(code.contains("pub fn triggers(self"));
     let mut reg = Registry::new();
-    let ids = host.register_all(&mut reg, "null", &bin, descs).unwrap();
-    assert_eq!(ids, vec![TypeId::from("null:null_resource"), TypeId::from("null:data.null_data_source")]);
+    let ids = host.register_all(&mut reg, &bin, descs).unwrap();
+    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:hashicorp/null:data.null_data_source")]);
     let mut state = State::new();
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
@@ -109,21 +114,18 @@ fn null_resource_lifecycle_through_exterra() {
 
 #[test]
 fn operations_on_one_provider_run_concurrently() {
-    let Some(bin) = binary() else {
-        eprintln!("ADASTRA_NULL_PROVIDER not set; skipping");
-        return;
-    };
+    let bin = binary();
     let host = Host::new(None).unwrap();
-    let descs = host.describe_all(&bin, &json!({ })).unwrap();
+    let descs = host.describe_all(&source(), &bin, &json!({ })).unwrap();
     let mut reg = Registry::new();
-    host.register_all(&mut reg, "null", &bin, descs).unwrap();
+    host.register_all(&mut reg, &bin, descs).unwrap();
     let mut g = Graph::new();
     for i in 0 .. 8 {
         g =
             g.root_node(
                 NodeDef::new(
                     format!("n{i}"),
-                    "null:null_resource",
+                    NULL_TYPE,
                     Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(json!({
                         "i": i.to_string()
                     })))]),
@@ -146,17 +148,36 @@ fn operations_on_one_provider_run_concurrently() {
 
 #[test]
 fn verified_registration_checks_the_binary_schema() {
-    let Some(bin) = binary() else {
-        eprintln!("ADASTRA_NULL_PROVIDER not set; skipping");
-        return;
-    };
+    let bin = binary();
     let host = Host::new(None).unwrap();
-    let d = host.describe(&bin, &json!({ }), "null_resource").unwrap();
+    let d = host.describe(&source(), &bin, &json!({ }), "null_resource").unwrap();
     let mut reg = Registry::new();
-    let ids = host.register_verified(&mut reg, "null", &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
-    assert_eq!(ids, vec![TypeId::from("null:null_resource")]);
+    let ids = host.register_verified(&mut reg, &source(), &bin, "{}", &[("null_resource", &d.hash())]).unwrap();
+    assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
     let mut other = Registry::new();
-    let err = host.register_verified(&mut other, "null", &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
-    assert!(err.to_string().contains("different schema"), "{err}");
-    assert!(!other.contains(&TypeId::from("null:null_resource")));
+    let err = host.register_verified(&mut other, &source(), &bin, "{}", &[("null_resource", "0000")]).unwrap_err();
+    assert!(err.to_string().contains("different shape"), "{err}");
+    assert!(!other.contains(&TypeId::from(NULL_TYPE)));
+}
+
+fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+}
+
+fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
+    return adastra::apply_with(graph, std::mem::take(state), reg, opts).store(state);
+}
+
+fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).store(state);
+}
+
+fn import(
+    graph: &Graph,
+    state: &mut State,
+    reg: &Registry,
+    node: &NodeId,
+    id: &Json,
+) -> Result<InstanceId, ApplyError> {
+    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
 }

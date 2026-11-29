@@ -15,7 +15,8 @@ use adastra_exterra::{
 use serde_json::json;
 
 fn fake_db() -> ExterraType {
-    let text = std::fs::read_to_string(format!("{}/fixtures/fake_db.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let text =
+        std::fs::read_to_string(format!("{}/fixtures/fake_db_instance.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let desc: ResourceDescription = serde_json::from_str(&text).unwrap();
     return ExterraType::new(Host::new(None).unwrap(), Path::new("/nonexistent/provider"), desc).unwrap();
 }
@@ -64,12 +65,14 @@ fn local_problems_are_reported_before_any_provider_runs() {
 
 #[test]
 fn registering_a_type_twice_through_the_host_is_an_error() {
-    let text = std::fs::read_to_string(format!("{}/fixtures/fake_db.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let text =
+        std::fs::read_to_string(format!("{}/fixtures/fake_db_instance.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let desc: ResourceDescription = serde_json::from_str(&text).unwrap();
     let host = Host::new(None).unwrap();
     let mut reg = adastra::Registry::new();
     let bin = Path::new("/nonexistent/provider");
-    host.register_all(&mut reg, "x", bin, vec![desc.clone()]).unwrap();
-    let again = host.register_all(&mut reg, "x", bin, vec![desc]).unwrap_err();
+    let ids = host.register_all(&mut reg, bin, vec![desc.clone()]).unwrap();
+    assert_eq!(ids, vec![adastra::TypeId::from("exterra:test/fake:fake_db_instance")]);
+    let again = host.register_all(&mut reg, bin, vec![desc]).unwrap_err();
     assert!(again.to_string().contains("registered twice"), "{again}");
 }

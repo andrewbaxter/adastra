@@ -1,8 +1,4 @@
 use std::collections::HashMap;
-use std::hash::{
-    BuildHasher,
-    Hasher,
-};
 use sha2::{
     Digest,
     Sha256,
@@ -31,13 +27,8 @@ use crate::value::{
 };
 
 pub fn fresh_salt() -> String {
-    let mut salt = Vec::new();
-    for i in 0u64 .. 2 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i);
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-        salt.extend_from_slice(&h.finish().to_le_bytes());
-    }
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).expect("the operating system provides random bytes");
     return hex(&salt);
 }
 
@@ -60,7 +51,7 @@ pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError>
     for ns in state.nodes.values() {
         for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
             if !schemas.contains_key(&d.type_id) {
-                schemas.insert(d.type_id.clone(), registry.get(&d.type_id)?.schema());
+                schemas.insert(d.type_id.clone(), registry.schema(&d.type_id)?);
             }
         }
     }

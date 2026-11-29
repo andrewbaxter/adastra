@@ -52,8 +52,17 @@ impl Graph {
     }
 
     pub fn validate(&self, registry: &Registry) -> Result<ValidGraph, ApplyError> {
+        return self.validate_within(registry, &|_| false);
+    }
+
+    pub fn validate_within(
+        &self,
+        registry: &Registry,
+        outer: &dyn Fn(&NodeId) -> bool,
+    ) -> Result<ValidGraph, ApplyError> {
         let mut nodes: BTreeMap<NodeId, NodeDef> = BTreeMap::new();
         for def in &self.nodes {
+            def.id.check().map_err(ApplyError::Invalid)?;
             if nodes.insert(def.id.clone(), def.clone()).is_some() {
                 return Err(ApplyError::Invalid(format!("duplicate node id {}", def.id)));
             }
@@ -77,9 +86,7 @@ impl Graph {
             }
         }
         for def in nodes.values() {
-            if !registry.contains(&def.type_id) {
-                return Err(ApplyError::UnknownType(def.type_id.clone()));
-            }
+            registry.kind(&def.type_id)?;
             for o in &def.overrides {
                 if o.policy == Some(ChangePolicy::Update) {
                     return Err(
@@ -95,7 +102,7 @@ impl Graph {
             }
             for expr in [&def.inputs, &def.delete_params] {
                 for (_, r) in expr.refs() {
-                    if !nodes.contains_key(&r.node) {
+                    if !nodes.contains_key(&r.node) && !outer(&r.node) {
                         return Err(ApplyError::Invalid(format!("{} references unknown node {}", def.id, r.node)));
                     }
                 }
@@ -108,7 +115,7 @@ impl Graph {
                         ),
                     );
                 }
-                if !nodes.contains_key(edge.before.node()) {
+                if !nodes.contains_key(edge.before.node()) && !outer(edge.before.node()) {
                     return Err(
                         ApplyError::Invalid(
                             format!("{}: edge references unknown node {}", def.id, edge.before.node()),
@@ -143,9 +150,7 @@ impl Graph {
             marks.insert(id.clone(), Mark::Open);
             stack.push(id.clone());
             if let Some(def) = nodes.get(id) {
-                let mut targets = def.inputs.ref_nodes();
-                targets.extend(def.delete_params.ref_nodes());
-                for t in targets {
+                for t in def.inputs.ref_nodes() {
                     visit(&t, nodes, marks, stack)?;
                 }
             }
@@ -157,6 +162,25 @@ impl Graph {
         let mut marks = BTreeMap::new();
         for id in nodes.keys() {
             visit(id, &nodes, &mut marks, &mut Vec::new())?;
+        }
+        for def in nodes.values() {
+            for target in def.delete_params.ref_nodes() {
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![target.clone()];
+                while let Some(id) = stack.pop() {
+                    if id == def.id {
+                        return Err(ApplyError::ReferenceCycle(vec![def.id.clone(), target, def.id.clone()]));
+                    }
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    if let Some(d) = nodes.get(&id) {
+                        for expr in [&d.inputs, &d.delete_params] {
+                            stack.extend(expr.strong_ref_nodes());
+                        }
+                    }
+                }
+            }
         }
         let mut wanted = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.root.to_vec();

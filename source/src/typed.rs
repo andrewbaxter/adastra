@@ -1,5 +1,4 @@
 use std::fmt;
-use std::marker::PhantomData;
 use serde::de::{
     DeserializeOwned,
     IgnoredAny,
@@ -156,6 +155,15 @@ where
     }
 }
 
+impl<R: Resource> TypedCreated<R> {
+    pub fn partial(self, error: impl Into<String>) -> OpError {
+        return match Typed::<R>::created(self) {
+            Ok(c) => c.partial(error),
+            Err(e) => e,
+        };
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedInstance<R: Resource> {
     pub id: InstanceId,
@@ -233,15 +241,11 @@ impl From<Empty> for Field<Empty> {
 
 pub struct Typed<R: Resource> {
     inner: R,
-    _p: PhantomData<fn() -> R>,
 }
 
 impl<R: Resource> Typed<R> {
     pub fn new(inner: R) -> Self {
-        return Typed {
-            inner: inner,
-            _p: PhantomData,
-        };
+        return Typed { inner: inner };
     }
 
     pub fn boxed(inner: R) -> Box<dyn ResourceType> {

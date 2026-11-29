@@ -15,4 +15,5 @@ pub use schema::{
     ProviderSource,
     ResourceDescription,
     SchemaError,
+    read_descriptions,
 };

@@ -1,13 +1,20 @@
-use std::marker::PhantomData;
 use serde::Serialize;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use crate::error::{
     ApplyError,
     OpError,
 };
+use crate::graph::Graph;
 use crate::node::{
     ChangePolicy,
+    NodeDef,
+    NodeId,
     TypeId,
+};
+use crate::refs::{
+    RefBase,
+    Referable,
 };
 use crate::resource::{
     Created,
@@ -16,62 +23,89 @@ use crate::resource::{
     Registry,
     ResourceType,
     Schema,
+    Shape,
 };
 use crate::value::{
+    Field,
     Json,
+    Path,
+    Pattern,
     Value,
 };
 
-pub struct Stateless<F> {
-    f: F,
-    schema: Schema,
-}
+pub trait Pure: Send + Sync + 'static {
+    const TYPE_ID: &'static str;
+    type Inputs: DeserializeOwned + Shape;
+    type Outputs: Serialize + Shape;
 
-impl<F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static> Stateless<F> {
-    pub fn new(f: F) -> Stateless<F> {
-        return Stateless {
-            f: f,
-            schema: Schema::new(ChangePolicy::Update),
-        };
+    fn compute(&self, ctx: &OpContext, inputs: Self::Inputs) -> Result<Self::Outputs, OpError>;
+
+    fn type_id() -> TypeId {
+        return TypeId::from(Self::TYPE_ID);
     }
 
-    pub fn with_schema(mut self, schema: Schema) -> Stateless<F> {
-        self.schema = schema;
-        return self;
-    }
-
-    pub fn boxed(f: F) -> Box<dyn ResourceType> {
-        return Box::new(Stateless::new(f));
-    }
-}
-
-impl Stateless<()> {
-    pub fn typed<I, O, G>(g: G) -> Stateless<impl Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static>
-    where
-        I: DeserializeOwned,
-        O: Serialize,
-        G: Fn(I) -> Result<O, OpError> + Send + Sync + 'static {
-        let _p: PhantomData<fn() -> (I, O)> = PhantomData;
-        return Stateless::new(move |inputs: &Json| {
-            let i: I = serde_json::from_value(inputs.clone()).map_err(|e| {
-                return OpError::Failed(format!("inputs do not match the function's type: {e}"));
-            })?;
-            let o = g(i)?;
-            return serde_json::to_value(
-                o,
-            ).map_err(|e| OpError::Failed(format!("outputs cannot be serialized: {e}")));
-        });
-    }
-}
-
-impl<F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static> ResourceType for Stateless<F> {
     fn schema(&self) -> Schema {
-        return self.schema.clone();
+        let mut schema = Schema::new(ChangePolicy::Update);
+        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
+        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
+        return schema;
     }
 
-    fn create(&self, _ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+    fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
+        return NodeDef::new(id, Self::TYPE_ID, inputs);
+    }
+
+    fn build(
+        graph: &mut Graph,
+        id: impl Into<NodeId>,
+        inputs: impl Into<Field<Self::Inputs>>,
+    ) -> <Self::Outputs as Referable>::Ref
+    where
+        Self::Outputs: Referable {
+        let def = Self::node(id, inputs);
+        let refs = Self::Outputs::reference(RefBase {
+            node: def.id.clone(),
+            path: Path::root(),
+            weak: false,
+        });
+        graph.add_root(def);
+        return refs;
+    }
+}
+
+pub struct Stateless<P: Pure> {
+    inner: P,
+}
+
+impl<P: Pure> Stateless<P> {
+    pub fn new(inner: P) -> Stateless<P> {
+        return Stateless { inner: inner };
+    }
+
+    pub fn boxed(inner: P) -> Box<dyn ResourceType> {
+        return Box::new(Stateless::new(inner));
+    }
+
+    pub fn inner(&self) -> &P {
+        return &self.inner;
+    }
+}
+
+impl<P: Pure> ResourceType for Stateless<P> {
+    fn schema(&self) -> Schema {
+        return self.inner.schema();
+    }
+
+    fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        let inputs: P::Inputs = P::Inputs::deserialize(inputs).map_err(|e| {
+            return OpError::Failed(format!("{}: inputs do not match the type: {e}", P::TYPE_ID));
+        })?;
+        let outputs = self.inner.compute(ctx, inputs)?;
+        let outputs = serde_json::to_value(outputs).map_err(|e| {
+            return OpError::Failed(format!("{}: outputs cannot be serialized: {e}", P::TYPE_ID));
+        })?;
         return Ok(Created {
-            outputs: Value::from((self.f)(inputs)?),
+            outputs: Value::from(outputs),
             provider_state: Value::Null,
         });
     }
@@ -86,9 +120,12 @@ impl<F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static> ResourceType
 }
 
 impl Registry {
-    pub fn with_stateless<
-        F: Fn(&Json) -> Result<Json, OpError> + Send + Sync + 'static,
-    >(self, type_id: impl Into<TypeId>, f: F) -> Result<Registry, ApplyError> {
-        return self.with(type_id, Stateless::boxed(f));
+    pub fn register_pure<P: Pure>(&mut self, pure: P) -> Result<(), ApplyError> {
+        return self.register(P::TYPE_ID, Stateless::boxed(pure));
+    }
+
+    pub fn with_pure<P: Pure>(mut self, pure: P) -> Result<Registry, ApplyError> {
+        self.register_pure(pure)?;
+        return Ok(self);
     }
 }

@@ -34,9 +34,12 @@ use serde_json::{
 };
 use crate::schema::{
     DATA_PREFIX,
+    Maskoid,
     PROVIDER_KEY,
+    ProviderSource,
     ResourceDescription,
     fields,
+    unwrap_option,
 };
 
 pub type Error = anyhow::Error;
@@ -80,17 +83,19 @@ impl Host {
 
     pub fn describe(
         &self,
+        source: &ProviderSource,
         binary: &Path,
         config: &Value,
         resource_type: &str,
     ) -> Result<ResourceDescription, anyhow::Error> {
         let p = self.provider(binary, config)?;
-        let binding =
-            |s: schemask_core::v1::SchemaskV1, name: &str| -> Result<crate::schema::Maskoid, anyhow::Error> {
-                let mut s = s;
-                return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
-            };
+        let binding = |s: schemask_core::v1::SchemaskV1, name: &str| -> Result<Maskoid, anyhow::Error> {
+            let mut s = s;
+            return s.bindings.remove(name).ok_or_else(|| anyhow::anyhow!("schemask lacks binding {name}"));
+        };
         return Ok(ResourceDescription {
+            source: source.clone(),
+            describe_config: config.clone(),
             resource_type: resource_type.to_string(),
             provider: binding(p.provider_schemask()?, "Params")?,
             params: binding(p.params_schemask(resource_type)?, "Params")?,
@@ -98,10 +103,15 @@ impl Host {
         });
     }
 
-    pub fn describe_all(&self, binary: &Path, config: &Value) -> Result<Vec<ResourceDescription>, anyhow::Error> {
+    pub fn describe_all(
+        &self,
+        source: &ProviderSource,
+        binary: &Path,
+        config: &Value,
+    ) -> Result<Vec<ResourceDescription>, anyhow::Error> {
         let mut out = Vec::new();
         for rt in self.list_resource_types(binary, config)? {
-            out.push(self.describe(binary, config, &rt)?);
+            out.push(self.describe(source, binary, config, &rt)?);
         }
         return Ok(out);
     }
@@ -109,26 +119,23 @@ impl Host {
     pub fn register(
         self: &Arc<Self>,
         registry: &mut Registry,
-        type_id: impl Into<TypeId>,
         binary: &Path,
         desc: ResourceDescription,
-    ) -> Result<(), anyhow::Error> {
-        registry.register(type_id, Box::new(ExterraType::new(self.clone(), binary, desc)?))?;
-        return Ok(());
+    ) -> Result<TypeId, anyhow::Error> {
+        let id = desc.type_id();
+        registry.register(id.clone(), Box::new(ExterraType::new(self.clone(), binary, desc)?))?;
+        return Ok(id);
     }
 
     pub fn register_all(
         self: &Arc<Self>,
         registry: &mut Registry,
-        prefix: &str,
         binary: &Path,
         descs: Vec<ResourceDescription>,
     ) -> Result<Vec<TypeId>, anyhow::Error> {
         let mut ids = Vec::new();
         for d in descs {
-            let id = TypeId(format!("{prefix}:{}", d.resource_type));
-            self.register(registry, id.clone(), binary, d)?;
-            ids.push(id);
+            ids.push(self.register(registry, binary, d)?);
         }
         return Ok(ids);
     }
@@ -136,7 +143,7 @@ impl Host {
     pub fn register_verified(
         self: &Arc<Self>,
         registry: &mut Registry,
-        prefix: &str,
+        source: &ProviderSource,
         binary: &Path,
         describe_config: &str,
         schemas: &[(&str, &str)],
@@ -144,17 +151,17 @@ impl Host {
         let config: Value = serde_json::from_str(describe_config)?;
         let mut descs = Vec::new();
         for (resource_type, want) in schemas {
-            let d = self.describe(binary, &config, resource_type)?;
+            let d = self.describe(source, binary, &config, resource_type)?;
             let got = d.hash();
             if got != *want {
                 anyhow::bail!(
-                    "{resource_type} from {} has a different schema than the code was generated from (hash {got}, expected {want}); use the provider version the code was generated for, or regenerate it",
+                    "{resource_type} from {} has a different shape than the code was generated from (hash {got}, expected {want}); use the provider version the code was generated for, or regenerate it",
                     binary.display()
                 );
             }
             descs.push(d);
         }
-        return self.register_all(registry, prefix, binary, descs);
+        return self.register_all(registry, binary, descs);
     }
 }
 
@@ -285,6 +292,7 @@ impl ExterraType {
     fn inputs_from_state(&self, provider: Value, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
         let mut out = Map::new();
         out.insert(PROVIDER_KEY.to_string(), provider);
+        let params = fields(&self.desc.params, &self.desc.resource_type).unwrap_or_default();
         if let Some(s) = state.as_object() {
             for name in &self.settable {
                 let wanted = match keep {
@@ -292,7 +300,12 @@ impl ExterraType {
                     None => s.get(name).is_some_and(|v| !v.is_null()),
                 };
                 if wanted && let Some(v) = s.get(name) {
-                    out.insert(name.clone(), v.clone());
+                    let prior = keep.and_then(|k| k.get(name));
+                    let folded = match params.iter().find(|f| f.name == name) {
+                        Some(f) => fold(f.maskoid, v, prior),
+                        None => v.clone(),
+                    };
+                    out.insert(name.clone(), folded);
                 }
             }
         }
@@ -300,8 +313,78 @@ impl ExterraType {
     }
 }
 
+fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
+    return match (unwrap_option(maskoid), observed) {
+        (Maskoid::Set(_), Value::Array(seen)) => {
+            let Some(Value::Array(before)) = prior else {
+                return observed.clone();
+            };
+            let mut a: Vec<String> = seen.iter().map(Value::to_string).collect();
+            let mut b: Vec<String> = before.iter().map(Value::to_string).collect();
+            a.sort();
+            b.sort();
+            if a == b {
+                Value::Array(before.clone())
+            } else {
+                observed.clone()
+            }
+        },
+        (Maskoid::List(e), Value::Array(seen)) => {
+            let before = prior.and_then(Value::as_array).filter(|b| b.len() == seen.len());
+            Value::Array(
+                seen
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| fold(&e.element, v, before.and_then(|b| b.get(i))))
+                    .collect(),
+            )
+        },
+        (Maskoid::StringMap(e), Value::Object(seen)) => {
+            let before = prior.and_then(Value::as_object);
+            Value::Object(
+                seen
+                    .iter()
+                    .map(|(k, v)| (k.clone(), fold(&e.element, v, before.and_then(|b| b.get(k)))))
+                    .collect(),
+            )
+        },
+        (Maskoid::Record(r), Value::Object(seen)) => {
+            let before = prior.and_then(Value::as_object);
+            Value::Object(seen.iter().map(|(k, v)| {
+                let folded = match r.fields.get(k) {
+                    Some(f) => fold(&f.maskoid, v, before.and_then(|b| b.get(k))),
+                    None => v.clone(),
+                };
+                return (k.clone(), folded);
+            }).collect())
+        },
+        _ => observed.clone(),
+    };
+}
+
 fn fail(e: anyhow::Error) -> OpError {
     return OpError::Failed(format!("{e:#}"));
+}
+
+fn applied(r: Result<ResourceState, anyhow::Error>) -> Result<Created, OpError> {
+    let e = match r {
+        Ok(rs) => return Ok(ExterraType::created(rs)),
+        Err(e) => e,
+    };
+    if let Some(rr) = e.downcast_ref::<exterra::RequiresReplace>() {
+        let shown: Vec<String> = rr.paths.iter().map(|p| p.join("/")).collect();
+        return Err(OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))));
+    }
+    return match e.downcast::<exterra::ApplyFailed>() {
+        Ok(failed) => {
+            let message = format!("{:#}", failed.error);
+            match failed.state {
+                Some(rs) => Err(ExterraType::created(rs).partial(message)),
+                None => Err(OpError::Failed(message)),
+            }
+        },
+        Err(e) => Err(fail(e)),
+    };
 }
 
 impl ResourceType for ExterraType {
@@ -321,8 +404,7 @@ impl ResourceType for ExterraType {
             });
         }
         let p = self.provider(&provider)?;
-        let rs = self.block_on(p.create(&self.desc.resource_type, Params(params)))?;
-        return Ok(Self::created(rs));
+        return applied(self.host.rt.block_on(p.create(&self.desc.resource_type, Params(params))));
     }
 
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
@@ -352,16 +434,7 @@ impl ResourceType for ExterraType {
                 provider_state: AValue::from(instance.provider_state.clone()),
             });
         }
-        return match self.host.rt.block_on(p.modify(&self.desc.resource_type, rs, Params(params))) {
-            Ok(rs) => Ok(Self::created(rs)),
-            Err(e) => match e.downcast_ref::<exterra::RequiresReplace>() {
-                Some(rr) => {
-                    let shown: Vec<String> = rr.paths.iter().map(|p| p.join("/")).collect();
-                    Err(OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))))
-                },
-                None => Err(fail(e)),
-            },
-        };
+        return applied(self.host.rt.block_on(p.modify(&self.desc.resource_type, rs, Params(params))));
     }
 
     fn delete(&self, _ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {

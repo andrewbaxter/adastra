@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::fmt;
 use serde::{
     Deserialize,
@@ -35,6 +38,12 @@ pub struct HeldRef {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expanded {
+    pub roots: Vec<NodeId>,
+    pub outputs: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     pub id: InstanceId,
     pub def: NodeDef,
@@ -43,6 +52,21 @@ pub struct Instance {
     pub provider_state: Value,
     pub refs: Vec<HeldRef>,
     pub generation: u64,
+    pub partial: bool,
+    #[serde(deserialize_with = "crate::value::present")]
+    pub expansion: Option<Expanded>,
+}
+
+impl Instance {
+    pub fn ref_nodes(&self) -> BTreeSet<NodeId> {
+        let mut out = self.def.inputs.ref_nodes();
+        out.extend(self.def.delete_params.ref_nodes());
+        if let Some(x) = &self.expansion {
+            out.extend(x.outputs.ref_nodes());
+            out.extend(x.roots.iter().cloned());
+        }
+        return out;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +101,15 @@ impl NodeState {
         return self.instances().find(|i| i.id == id);
     }
 
+    pub fn ref_nodes(&self) -> BTreeSet<NodeId> {
+        let mut out = self.def.inputs.ref_nodes();
+        out.extend(self.def.delete_params.ref_nodes());
+        for i in self.instances() {
+            out.extend(i.ref_nodes());
+        }
+        return out;
+    }
+
     pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
         return self.current.iter_mut().chain(self.previous.iter_mut()).find(|i| i.id == id);
     }
@@ -102,7 +135,8 @@ pub struct Redaction {
     pub salt: String,
 }
 
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
+const OLDEST_MIGRATABLE: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -181,6 +215,14 @@ impl State {
                         r.node = new.clone();
                     }
                 }
+                if let Some(x) = &mut inst.expansion {
+                    rename_in_expr(&mut x.outputs, old, new);
+                    for r in &mut x.roots {
+                        if &*r == old {
+                            *r = new.clone();
+                        }
+                    }
+                }
             }
         }
         return Ok(());
@@ -213,10 +255,8 @@ impl State {
             let Some(ns) = out.nodes.get(&id) else {
                 continue;
             };
-            let mut targets = Vec::new();
+            let mut targets = ns.ref_nodes();
             for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
-                targets.extend(d.inputs.ref_nodes());
-                targets.extend(d.delete_params.ref_nodes());
                 targets.extend(d.edges.iter().map(|e| e.before.node().clone()));
             }
             for t in targets {
@@ -267,11 +307,35 @@ impl State {
         return serde_json::to_value(self).expect("state serializes");
     }
 
-    pub fn from_json(v: Json) -> Result<State, ApplyError> {
-        let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
-        if state.version > STATE_VERSION {
-            return Err(ApplyError::Version(state.version, STATE_VERSION));
+    pub fn from_json(mut v: Json) -> Result<State, ApplyError> {
+        let version = match v.get("version").and_then(Json::as_u64) {
+            Some(n) => n as u32,
+            None => return Err(ApplyError::Corrupt("state has no integer version".into())),
+        };
+        if version > STATE_VERSION {
+            return Err(ApplyError::Version(version, STATE_VERSION));
         }
+        if version < OLDEST_MIGRATABLE {
+            return Err(ApplyError::TooOld(version, OLDEST_MIGRATABLE));
+        }
+        if version == 2 {
+            fn mark(inst: &mut Json) {
+                inst["partial"] = Json::Bool(false);
+                inst["expansion"] = Json::Null;
+            }
+
+            for ns in v["nodes"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+                for key in ["current", "previous"] {
+                    match ns.get_mut(key) {
+                        Some(Json::Array(a)) => a.iter_mut().for_each(mark),
+                        Some(Json::Null) | None => { },
+                        Some(one) => mark(one),
+                    }
+                }
+            }
+            v["version"] = Json::from(STATE_VERSION);
+        }
+        let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
         return Ok(state);
     }
 }

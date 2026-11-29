@@ -8,6 +8,7 @@ use crate::error::{
     ApplyError,
     OpError,
 };
+use crate::graph::Graph;
 use crate::node::{
     ChangePolicy,
     FieldOverride,
@@ -16,6 +17,7 @@ use crate::node::{
 };
 use crate::state::InstanceId;
 use crate::value::{
+    Expr,
     Json,
     PatSeg,
     Path,
@@ -232,6 +234,42 @@ pub struct Created {
     pub provider_state: Value,
 }
 
+impl Created {
+    pub fn partial(self, error: impl Into<String>) -> OpError {
+        return OpError::Partial(Box::new(self), error.into());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expansion {
+    pub graph: Graph,
+    pub outputs: Expr,
+}
+
+pub trait Expander: Send + Sync {
+    fn schema(&self) -> Schema;
+    fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError>;
+}
+
+pub enum Kind<'a> {
+    Resource(&'a dyn ResourceType),
+    Expander(&'a dyn Expander),
+}
+
+impl Kind<'_> {
+    pub fn schema(&self) -> Schema {
+        return match self {
+            Kind::Resource(r) => r.schema(),
+            Kind::Expander(e) => e.schema(),
+        };
+    }
+}
+
+enum Entry {
+    Resource(Box<dyn ResourceType>),
+    Expander(Box<dyn Expander>),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observed {
     pub inputs: Json,
@@ -279,7 +317,7 @@ pub trait ResourceType: Send + Sync {
 
 #[derive(Default)]
 pub struct Registry {
-    types: HashMap<TypeId, Box<dyn ResourceType>>,
+    types: HashMap<TypeId, Entry>,
 }
 
 impl Registry {
@@ -287,13 +325,24 @@ impl Registry {
         return Registry::default();
     }
 
-    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<(), ApplyError> {
-        let type_id = type_id.into();
+    fn insert(&mut self, type_id: TypeId, entry: Entry) -> Result<(), ApplyError> {
         if self.types.contains_key(&type_id) {
             return Err(ApplyError::DuplicateType(type_id));
         }
-        self.types.insert(type_id, ty);
+        self.types.insert(type_id, entry);
         return Ok(());
+    }
+
+    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<(), ApplyError> {
+        return self.insert(type_id.into(), Entry::Resource(ty));
+    }
+
+    pub fn register_expander(
+        &mut self,
+        type_id: impl Into<TypeId>,
+        ex: Box<dyn Expander>,
+    ) -> Result<(), ApplyError> {
+        return self.insert(type_id.into(), Entry::Expander(ex));
     }
 
     pub fn with(mut self, type_id: impl Into<TypeId>, ty: Box<dyn ResourceType>) -> Result<Registry, ApplyError> {
@@ -301,12 +350,32 @@ impl Registry {
         return Ok(self);
     }
 
+    pub fn with_expander(
+        mut self,
+        type_id: impl Into<TypeId>,
+        ex: Box<dyn Expander>,
+    ) -> Result<Registry, ApplyError> {
+        self.register_expander(type_id, ex)?;
+        return Ok(self);
+    }
+
+    pub fn kind(&self, type_id: &TypeId) -> Result<Kind<'_>, ApplyError> {
+        return match self.types.get(type_id) {
+            Some(Entry::Resource(r)) => Ok(Kind::Resource(r.as_ref())),
+            Some(Entry::Expander(e)) => Ok(Kind::Expander(e.as_ref())),
+            None => Err(ApplyError::UnknownType(type_id.clone())),
+        };
+    }
+
     pub fn get(&self, type_id: &TypeId) -> Result<&dyn ResourceType, ApplyError> {
-        return self
-            .types
-            .get(type_id)
-            .map(|b| b.as_ref())
-            .ok_or_else(|| ApplyError::UnknownType(type_id.clone()));
+        return match self.kind(type_id)? {
+            Kind::Resource(r) => Ok(r),
+            Kind::Expander(_) => Err(ApplyError::NotAResource(type_id.clone())),
+        };
+    }
+
+    pub fn schema(&self, type_id: &TypeId) -> Result<Schema, ApplyError> {
+        return Ok(self.kind(type_id)?.schema());
     }
 
     pub fn contains(&self, type_id: &TypeId) -> bool {

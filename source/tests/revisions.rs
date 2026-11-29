@@ -195,33 +195,62 @@ fn expiring_values_dirty_readers_by_policy() {
     assert!(!text.contains("tok-"), "{text}");
 }
 
+inputs!{
+    #[derive(Clone, Debug)] struct JoinInputs => JoinFields {
+        parts: Vec < String >,
+    }
+}
+
+outputs!{
+    #[derive(Clone, Debug)] struct JoinOutputs => JoinRefs {
+        value: String,
+    }
+}
+struct Join;
+
+impl Pure for Join {
+    const TYPE_ID: &'static str = "join";
+    type Inputs = JoinInputs;
+    type Outputs = JoinOutputs;
+
+    fn compute(&self, _ctx: &OpContext, inputs: JoinInputs) -> Result<JoinOutputs, OpError> {
+        return Ok(JoinOutputs { value: inputs.parts.join("-") });
+    }
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct SecretInputs => SecretFields {
+        value: String[sensitive],
+    }
+}
+
+outputs!{
+    #[derive(Clone, Debug)] struct SecretOutputs => SecretRefs {
+        upper: String[sensitive],
+    }
+}
+struct Upper;
+
+impl Pure for Upper {
+    const TYPE_ID: &'static str = "upper";
+    type Inputs = SecretInputs;
+    type Outputs = SecretOutputs;
+
+    fn compute(&self, _ctx: &OpContext, inputs: SecretInputs) -> Result<SecretOutputs, OpError> {
+        return Ok(SecretOutputs { upper: inputs.value.to_uppercase() });
+    }
+}
+
 #[test]
 fn stateless_helpers_compute_in_plans_and_applies() {
     let cloud = Cloud::new();
-    let reg = registry(&cloud).with_stateless("join", |inputs: &Json| {
-        let parts: Vec<String> =
-            inputs["parts"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
-        return Ok(json!({
-            "value": parts.join("-")
-        }));
-    }).unwrap();
-    let g =
-        Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])))
-            .node(
-                NodeDef::new(
-                    "name",
-                    "join",
-                    Expr::map([("parts", Expr::list(vec![Expr::lit("vm"), Expr::lit("prod")]))]),
-                ),
-            )
-            .root_node(
-                NodeDef::new(
-                    "vm",
-                    "thing",
-                    Expr::map([("size", Expr::lit(1)), ("name", Expr::strong("name", "value"))]),
-                ),
-            );
+    let reg = registry(&cloud).with_pure(Join).unwrap();
+    let mut g = Graph::new().node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])));
+    let name = Join::build(&mut g, "name", JoinFields { parts: Field::list(["vm", "prod"]) });
+    g.root = Vec::new();
+    g.add_root(
+        NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))])).input::<String>("name", name.value()),
+    );
     let state = State::new();
     let lines: Vec<String> = plan(&g, &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
     assert!(lines.iter().any(|l| l == r#"create vm {"name":"vm-prod","size":1}"#), "{lines:?}");
@@ -231,14 +260,25 @@ fn stateless_helpers_compute_in_plans_and_applies() {
     assert_eq!(report.created, 2, "net is not wanted; the helper and vm are");
     assert_eq!(cloud.take_log(), vec![r#"create vm {"name":"vm-prod","size":1}"#]);
     assert!(plan(&g, &state, &reg).unwrap().is_empty());
-    let typed =
-        Registry::new()
-            .with("upper", Box::new(Stateless::typed(|s: String| Ok::<_, OpError>(s.to_uppercase()))))
-            .unwrap();
-    let g = Graph::new().root_node(NodeDef::new("u", "upper", Expr::lit("abc")));
+    let typed = registry(&cloud).with_pure(Upper).unwrap();
+    let mut g = Graph::new();
+    let u = Upper::build(&mut g, "u", SecretFields { value: "abc".into() });
+    g.add_root(
+        NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))])).input::<String>("name", u.upper()),
+    );
     let mut state = State::new();
-    run(&g, &mut state, &typed).unwrap();
-    assert_eq!(state.current(&"u".into()).unwrap().outputs, json!("ABC"));
+    let (r, events) = run_collect(&g, &mut state, &typed);
+    r.unwrap();
+    assert_eq!(state.current(&"u".into()).unwrap().outputs, json!({
+        "upper": "ABC"
+    }));
+    let created_vm = events.iter().find_map(|e| match e {
+        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
+        _ => None,
+    }).unwrap();
+    assert_eq!(created_vm["name"], json!("<redacted>"), "declared sensitive outputs redact their readers");
+    let public = sanitize(&state, &typed).unwrap();
+    assert!(public.current(&"u".into()).unwrap().outputs["upper"].redacted().is_some());
 }
 
 #[test]
@@ -251,7 +291,7 @@ fn protect_refuses_deletes_before_any_provider_call() {
     cloud.take_log();
     let g2 = Graph::new().root_node(NodeDef::new("db", "thing", Expr::map([("image", Expr::lit("b"))])));
     let opts = Options::default().log(Log::silent()).protect("db");
-    assert!(matches!(plan_with(&g2, &state, &reg, &opts), Err(ApplyError::Protected(n)) if n.0 == "db"));
+    assert!(matches!(plan_with(&g2, &state, &reg, &opts), Err(ApplyError::Protected(n)) if n.to_string() == "db"));
     let before = reload(&state);
     assert!(matches!(apply_with(&g2, &mut state, &reg, &opts), Err(ApplyError::Protected(_))));
     assert!(cloud.take_log().is_empty());
@@ -430,4 +470,12 @@ fn state_version_and_cancellation() {
     let (r, events) = run_collect(&g2, &mut state, &reg);
     assert!(matches!(r, Err(ApplyError::Op { action: Op::Update, .. })));
     assert!(events.iter().any(|e| matches!(e, Event::Failed { action: Op::Update, .. })));
+}
+
+fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
+    return adastra::apply_with(graph, std::mem::take(state), reg, opts).store(state);
+}
+
+fn refresh_with(state: &mut State, reg: &Registry, opts: &Options) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh_with(std::mem::take(state), reg, opts).store(state);
 }

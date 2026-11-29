@@ -16,7 +16,7 @@ fn creates_in_reference_order_and_is_idempotent() {
         Graph::new().node(thing("net").descriptor("the network")).root_node(thing("vm").descriptor("a vm"));
     let graph = Graph {
         nodes: graph.nodes.into_iter().map(|mut n| {
-            if n.id.0 == "vm" {
+            if n.id.to_string() == "vm" {
                 n.inputs = Expr::map([("size", Expr::lit(1)), ("net", Expr::strong("net", "id"))]);
             }
             return n;
@@ -208,7 +208,7 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
         cloud.take_log(),
         vec![r#"create cred {"scope":"gke"}"#, r#"create vm {"token":"tok-1-0"}"#, "delete cred-1"]
     );
-    assert!(events.iter().any(|e| matches!(e, Event::Demanded { node, .. } if node.0 == "cred")));
+    assert!(events.iter().any(|e| matches!(e, Event::Demanded { node, .. } if node.to_string() == "cred")));
     let cred = state.node(&"cred".into()).unwrap();
     assert!(cred.current.is_none());
     assert_eq!(cred.last_inputs, Some(json!({
@@ -218,7 +218,7 @@ fn temporary_credential_is_collected_and_recreated_for_delete() {
     assert!(!text.contains("tok-"), "{text}");
     assert!(state.current(&"vm".into()).unwrap().inputs["token"].expired().is_some());
     let created_vm = events.iter().find_map(|e| match e {
-        Event::Created { node, inputs, .. } if node.0 == "vm" => Some(inputs.clone()),
+        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
         _ => None,
     }).unwrap();
     assert_eq!(created_vm, json!({
@@ -427,7 +427,7 @@ fn failed_create_leaves_consistent_state_and_resumes() {
     let vm = state.node(&"vm".into()).unwrap();
     assert_eq!(vm.current.as_ref().unwrap().outputs["id"], json!("vm-2"));
     assert!(vm.previous.is_empty());
-    assert!(events.iter().any(|e| matches!(e, Event::Restored { node, .. } if node.0 == "vm")));
+    assert!(events.iter().any(|e| matches!(e, Event::Restored { node, .. } if node.to_string() == "vm")));
     cloud.take_log();
     let mut state = reload(&state);
     let report = run(&mk("b"), &mut state, &reg).unwrap();
@@ -567,4 +567,212 @@ fn state_round_trips_through_json() {
             );
     run(&graph, &mut state, &reg).unwrap();
     assert_eq!(reload(&state), state);
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct FanoutInputs => FanoutFields {
+        names: Vec < String >,
+        size: i64,
+    }
+}
+
+outputs!{
+    #[derive(Clone, Debug)] struct FanoutOutputs => FanoutRefs {
+        ids: std:: collections:: BTreeMap < String,
+        String >,
+    }
+}
+
+struct Fanout {
+    net: Option<NodeId>,
+}
+
+impl Expand for Fanout {
+    const TYPE_ID: &'static str = "fanout";
+    type Inputs = FanoutInputs;
+    type Outputs = FanoutOutputs;
+
+    fn expand(&self, _ctx: &OpContext, inputs: FanoutInputs) -> Result<(Graph, Field<FanoutOutputs>), OpError> {
+        let mut g = Graph::new();
+        let mut ids = std::collections::BTreeMap::new();
+        for name in &inputs.names {
+            let mut def = NodeDef::new(name.as_str(), "thing", Expr::map([("size", Expr::lit(inputs.size))]));
+            if let Some(net) = &self.net {
+                def = def.input::<String>("net", Field::strong(net.clone(), "id"));
+            }
+            g.add_root(def);
+            ids.insert(name.clone(), Field::<String>::strong(name.as_str(), "id"));
+        }
+        return Ok((g, Field::record().field("ids", Field::<String>::map(ids)).finish()));
+    }
+}
+
+inputs!{
+    #[derive(Clone, Debug)] struct GridInputs => GridFields {
+        rows: Vec < String >,
+        cols: Vec < String >,
+    }
+}
+
+outputs!{
+    #[derive(Clone, Debug)] struct GridOutputs => GridRefs {
+        rows: std:: collections:: BTreeMap < String,
+        FanoutOutputs >,
+    }
+}
+struct Grid;
+
+impl Expand for Grid {
+    const TYPE_ID: &'static str = "grid";
+    type Inputs = GridInputs;
+    type Outputs = GridOutputs;
+
+    fn expand(&self, _ctx: &OpContext, inputs: GridInputs) -> Result<(Graph, Field<GridOutputs>), OpError> {
+        let mut g = Graph::new();
+        let mut rows = std::collections::BTreeMap::new();
+        for row in &inputs.rows {
+            let refs = Fanout::build(&mut g, row.as_str(), FanoutFields {
+                names: Field::list(inputs.cols.iter().map(|c| Field::<String>::lit(c))),
+                size: 1.into(),
+            });
+            rows.insert(row.clone(), refs.all());
+        }
+        return Ok((g, Field::record().field("rows", Field::<FanoutOutputs>::map(rows)).finish()));
+    }
+}
+
+fn pool(names: &[&str], size: i64) -> Graph {
+    let mut g = Graph::new();
+    let refs = Fanout::build(&mut g, "pool", FanoutFields {
+        names: Field::list(names.iter().map(|n| Field::<String>::lit(n))),
+        size: size.into(),
+    });
+    g.add_root(
+        NodeDef::new(
+            "lb",
+            "thing",
+            Expr::default(),
+        ).input::<std::collections::BTreeMap<String, String>>("members", refs.ids().all()),
+    );
+    return g;
+}
+
+#[test]
+fn expander_fans_out_into_children_and_reexpands_incrementally() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud).with_expand(Fanout { net: None }).unwrap();
+    let mut state = State::new();
+    let report = run(&pool(&["a", "b"], 1), &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 3,
+        ..Default::default()
+    });
+    assert_eq!(
+        cloud.take_log(),
+        vec![
+            r#"create pool/a {"size":1}"#,
+            r#"create pool/b {"size":1}"#,
+            r#"create lb {"members":{"a":"pool/a-1","b":"pool/b-2"}}"#,
+        ]
+    );
+    let p = state.current(&"pool".into()).unwrap();
+    assert_eq!(p.outputs["ids"]["a"], json!("pool/a-1"));
+    assert_eq!(p.expansion.as_ref().unwrap().roots, vec![NodeId::from("pool/a"), NodeId::from("pool/b")]);
+    let mut state = reload(&state);
+    assert_eq!(run(&pool(&["a", "b"], 1), &mut state, &reg).unwrap(), Report::default());
+    assert!(cloud.take_log().is_empty());
+    let lines: Vec<String> =
+        plan(&pool(&["a", "b", "c"], 1), &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("create pool/c"), "{lines:?}");
+    assert!(lines[1].starts_with("replace lb"), "{lines:?}");
+    let report = run(&pool(&["a", "b", "c"], 1), &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        created: 2,
+        deleted: 1,
+        ..Default::default()
+    });
+    let log = cloud.take_log();
+    assert_eq!(log[0], r#"create pool/c {"size":1}"#);
+    assert_eq!(log.len(), 3, "{log:?}");
+    let report = run(&pool(&["a"], 2), &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        updated: 1,
+        created: 1,
+        deleted: 3,
+        forgotten: 2,
+    });
+    let log = cloud.take_log();
+    assert_eq!(log[0], r#"update pool/a {"size":2}"#, "{log:?}");
+    assert!(log.contains(&"delete pool/b-2".to_string()) && log.contains(&"delete pool/c-4".to_string()), "{log:?}");
+    assert!(state.node(&"pool/b".into()).is_none(), "children leave state with their instances");
+    let report = run(&Graph::new(), &mut state, &reg).unwrap();
+    assert_eq!(report, Report {
+        deleted: 2,
+        forgotten: 3,
+        ..Default::default()
+    });
+    let log = cloud.take_log();
+    assert_eq!(log, vec!["delete lb-6", "delete pool/a-1"]);
+    assert!(state.nodes.is_empty());
+}
+
+#[test]
+fn expanders_nest_and_children_may_reference_outer_nodes() {
+    let cloud = Cloud::new();
+    let reg =
+        registry(&cloud).with_expand(Fanout { net: Some("net".into()) }).unwrap().with_expand(Grid).unwrap();
+    let mut state = State::new();
+    let mut g = Graph::new().node(thing("net"));
+    let grid = Grid::build(&mut g, "grid", GridFields {
+        rows: Field::list(["r1", "r2"]),
+        cols: Field::list(["c1"]),
+    });
+    g.add_root(
+        NodeDef::new(
+            "lb",
+            "thing",
+            Expr::default(),
+        ).input::<String>("member", grid.rows().get("r2").ids().get("c1")),
+    );
+    let report = run(&g, &mut state, &reg).unwrap();
+    assert_eq!(report.created, 4);
+    let log = cloud.take_log();
+    assert_eq!(log[0], r#"create net {"size":1}"#);
+    assert!(log.contains(&r#"create grid/r1/c1 {"net":"net-1","size":1}"#.to_string()), "{log:?}");
+    assert!(log.contains(&r#"create lb {"member":"grid/r2/c1-3"}"#.to_string()), "{log:?}");
+    assert!(state.current(&"grid/r2".into()).unwrap().expansion.is_some());
+    let report = run(&Graph::new(), &mut state, &reg).unwrap();
+    assert_eq!(report.deleted, 4);
+    let log = cloud.take_log();
+    assert_eq!(log[0], "delete lb-4");
+    assert_eq!(log.last().unwrap(), "delete net-1", "{log:?}");
+    assert!(state.nodes.is_empty());
+}
+
+#[test]
+fn expander_with_unknown_inputs_leaves_children_alone_in_plans() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud).with_expand(Fanout { net: None }).unwrap();
+    let mut state = State::new();
+    let mk = |image: &str| {
+        let mut g = Graph::new().node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])));
+        Fanout::build(&mut g, "pool", FanoutFields {
+            names: Field::list([Field::<String>::strong("net", "id")]),
+            size: 1.into(),
+        });
+        return g;
+    };
+    run(&mk("a"), &mut state, &reg).unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"create net {"image":"a"}"#, r#"create pool/net-1 {"size":1}"#]);
+    let lines: Vec<String> =
+        plan(&mk("b"), &state, &reg).unwrap().actions.iter().map(|a| a.to_string()).collect();
+    assert_eq!(lines.len(), 2, "replace net and delete the old one; children unknown: {lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("pool/")), "{lines:?}");
+    let report = run(&mk("b"), &mut state, &reg).unwrap();
+    assert_eq!((report.created, report.deleted), (2, 2));
+    let log = cloud.take_log();
+    assert_eq!(log[0], r#"create net {"image":"b"}"#);
+    assert!(log.contains(&r#"create pool/net-3 {"size":1}"#.to_string()), "{log:?}");
+    assert!(log.contains(&"delete pool/net-1-2".to_string()), "{log:?}");
 }

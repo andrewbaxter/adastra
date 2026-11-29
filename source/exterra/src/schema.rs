@@ -4,6 +4,7 @@ use adastra::{
     PatSeg,
     Pattern,
     Schema,
+    TypeId,
 };
 pub use schemask_core::v1::Maskoid;
 use serde::{
@@ -15,6 +16,7 @@ use sha2::Digest;
 
 pub const PROVIDER_KEY: &str = "provider";
 pub const DATA_PREFIX: &str = "data.";
+pub const TYPE_PREFIX: &str = "exterra";
 pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,19 @@ impl ProviderSource {
     }
 }
 
+impl ProviderSource {
+    pub fn address(&self) -> String {
+        if self.registry == DEFAULT_REGISTRY {
+            return format!("{}/{}", self.namespace, self.name);
+        }
+        return format!("{}/{}/{}", self.registry, self.namespace, self.name);
+    }
+
+    pub fn type_id(&self, resource_type: &str) -> TypeId {
+        return TypeId(format!("{TYPE_PREFIX}:{}:{resource_type}", self.address()));
+    }
+}
+
 impl fmt::Display for ProviderSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return write!(f, "{}/{}/{} {}", self.registry, self.namespace, self.name, self.version);
@@ -71,6 +86,8 @@ impl fmt::Display for ProviderSource {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceDescription {
+    pub source: ProviderSource,
+    pub describe_config: Value,
     pub resource_type: String,
     pub provider: Maskoid,
     pub params: Maskoid,
@@ -82,8 +99,17 @@ impl ResourceDescription {
         return self.resource_type.starts_with(DATA_PREFIX);
     }
 
+    pub fn type_id(&self) -> TypeId {
+        return self.source.type_id(&self.resource_type);
+    }
+
     pub fn hash(&self) -> String {
-        let v = serde_json::to_value(self).expect("a description serializes to JSON");
+        let v = serde_json::json!({
+            "resource_type": self.resource_type,
+            "provider": skeleton(&self.provider),
+            "params": skeleton(&self.params),
+            "state": skeleton(&self.state),
+        });
         let mut text = String::new();
         canonical(&v, &mut text);
         return format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
@@ -113,6 +139,87 @@ impl ResourceDescription {
         }
         return Ok(schema);
     }
+}
+
+pub fn read_descriptions(dir: &std::path::Path) -> Result<Vec<ResourceDescription>, SchemaError> {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| SchemaError(format!("{}: {e}", dir.display())))? {
+        let path = entry.map_err(|e| SchemaError(format!("{}: {e}", dir.display())))?.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    if paths.is_empty() {
+        return Err(
+            SchemaError(
+                format!(
+                    "{}: no description files; write them with `adastra-exterra-describe <namespace/name@version> {}`",
+                    dir.display(),
+                    dir.display()
+                ),
+            ),
+        );
+    }
+    let mut out = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(&path).map_err(|e| SchemaError(format!("{}: {e}", path.display())))?;
+        let d: ResourceDescription =
+            serde_json::from_str(&text).map_err(|e| SchemaError(format!("{}: {e}", path.display())))?;
+        let want = format!("{}.json", d.resource_type);
+        if path.file_name().is_none_or(|f| f != want.as_str()) {
+            return Err(
+                SchemaError(format!("{} describes {}; it should be named {want}", path.display(), d.resource_type)),
+            );
+        }
+        out.push(d);
+    }
+    return Ok(out);
+}
+
+fn skeleton(maskoid: &Maskoid) -> Value {
+    let fl = flags(maskoid).unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    out.insert("kind".to_string(), Value::String(kind(maskoid).to_string()));
+    for (name, on) in [("sensitive", fl.sensitive), ("write_only", fl.write_only), ("computed", fl.computed)] {
+        if on {
+            out.insert(name.to_string(), Value::Bool(true));
+        }
+    }
+    let fields = |fs: &std::collections::BTreeMap<String, schemask_core::v1::MaskoidField>| -> Value {
+        return Value::Object(fs.iter().map(|(k, f)| (k.clone(), skeleton(&f.maskoid))).collect());
+    };
+    match maskoid {
+        Maskoid::Any(_) |
+        Maskoid::Null(_) |
+        Maskoid::Bool(_) |
+        Maskoid::Int(_) |
+        Maskoid::Float(_) |
+        Maskoid::String(_) => {
+        },
+        Maskoid::ConstString(c) => {
+            out.insert("value".to_string(), Value::String(c.value.clone()));
+        },
+        Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+            out.insert("element".to_string(), skeleton(&e.element));
+        },
+        Maskoid::Record(r) => {
+            out.insert("fields".to_string(), fields(&r.fields));
+        },
+        Maskoid::TaggedUnion(t) => {
+            out.insert("variants".to_string(), fields(&t.variants));
+        },
+        Maskoid::Tuple(t) => {
+            out.insert(
+                "elements".to_string(),
+                Value::Array(t.elements.iter().map(|e| skeleton(&e.maskoid)).collect()),
+            );
+        },
+        Maskoid::Ref(r) => {
+            out.insert("name".to_string(), Value::String(r.name.clone()));
+        },
+    }
+    return Value::Object(out);
 }
 
 fn canonical(v: &Value, out: &mut String) {

@@ -397,7 +397,7 @@ fn create_update_replace_and_delete_through_typed_calls() {
     assert_eq!(buckets.log.lock().unwrap().len(), before);
     let g = Graph {
         nodes: graph(&[("env", "prod")]).nodes.into_iter().map(|mut n| {
-            if let (true, Expr::Map(m)) = (n.id.0 == "readme", &mut n.inputs) {
+            if let (true, Expr::Map(m)) = (n.id.to_string() == "readme", &mut n.inputs) {
                 m.insert("body".into(), Expr::lit("changed"));
             }
             return n;
@@ -541,4 +541,22 @@ fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
         "force": true
     })).is_err());
     assert!(serde_json::from_value::<Empty>(json!(null)).is_err());
+}
+
+fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
+    return adastra::apply(graph, std::mem::take(state), reg).store(state);
+}
+
+fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
+    return adastra::refresh(std::mem::take(state), reg).store(state);
+}
+
+fn import(
+    graph: &Graph,
+    state: &mut State,
+    reg: &Registry,
+    node: &NodeId,
+    id: &Json,
+) -> Result<InstanceId, ApplyError> {
+    return adastra::import(graph, std::mem::take(state), reg, node, id).store(state).map(Option::unwrap);
 }

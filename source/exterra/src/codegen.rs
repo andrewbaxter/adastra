@@ -309,20 +309,16 @@ impl<'a> Emitter<'a> {
     }
 }
 
-pub fn generate(
-    desc: &ResourceDescription,
-    type_id: &str,
-    struct_name: Option<&str>,
-) -> Result<String, SchemaError> {
-    return emit(desc, type_id, struct_name, None);
+pub fn generate(desc: &ResourceDescription, struct_name: Option<&str>) -> Result<String, SchemaError> {
+    return emit(desc, struct_name, None);
 }
 
 fn emit(
     desc: &ResourceDescription,
-    type_id: &str,
     struct_name: Option<&str>,
     shared_provider: Option<&str>,
 ) -> Result<String, SchemaError> {
+    let type_id = desc.type_id().0;
     let name = struct_name.map(str::to_string).unwrap_or_else(|| camel(&desc.resource_type));
     let provider_name = shared_provider.map(|p| format!("super::{p}")).unwrap_or_else(|| format!("{name}Provider"));
     let inputs_name = format!("{name}Inputs");
@@ -423,17 +419,43 @@ fn emit(
     return Ok(e.out);
 }
 
-pub fn generate_all(
-    descs: &[ResourceDescription],
-    type_id_prefix: &str,
-    source: &ProviderSource,
-    describe_config: &Value,
-) -> Result<String, SchemaError> {
+pub fn generate_all(descs: &[ResourceDescription]) -> Result<String, SchemaError> {
+    let Some(first) = descs.first() else {
+        return Err(SchemaError("no descriptions to generate from".to_string()));
+    };
+    let source: &ProviderSource = &first.source;
+    let describe_config: &Value = &first.describe_config;
+    for d in descs {
+        if d.source != *source {
+            return Err(
+                SchemaError(
+                    format!(
+                        "{} was described from {} but {} from {source}",
+                        d.resource_type,
+                        d.source,
+                        first.resource_type
+                    ),
+                ),
+            );
+        }
+        if d.describe_config != *describe_config {
+            return Err(
+                SchemaError(
+                    format!(
+                        "{} was described with configuration {} but {} with {describe_config}",
+                        d.resource_type,
+                        d.describe_config,
+                        first.resource_type
+                    ),
+                ),
+            );
+        }
+    }
     let mut o = String::new();
     let mut shared = None;
     let provider_json = |d: &ResourceDescription| serde_json::to_value(&d.provider).expect("a shape serializes");
-    if let Some(first) = descs.first() && descs.iter().all(|d| provider_json(d) == provider_json(first)) {
-        let name = format!("{}Provider", camel(type_id_prefix));
+    if descs.iter().all(|d| provider_json(d) == provider_json(first)) {
+        let name = format!("{}Provider", camel(&source.name));
         let mut e = Emitter {
             out: String::new(),
             nested: Vec::new(),
@@ -444,9 +466,8 @@ pub fn generate_all(
         shared = Some(name);
     }
     for d in descs {
-        let type_id = format!("{type_id_prefix}:{}", d.resource_type);
         let _ = writeln!(o, "pub mod {} {{", ident(&d.resource_type.replace('.', "_"), &[]));
-        for line in emit(d, &type_id, None, shared.as_deref())?.lines() {
+        for line in emit(d, None, shared.as_deref())?.lines() {
             if line.is_empty() {
                 let _ = writeln!(o);
             } else {
@@ -491,7 +512,7 @@ pub fn generate_all(
     let _ = writeln!(o, "    registry: &mut ::adastra::Registry,");
     let _ = writeln!(o, "    binary: &::std::path::Path,");
     let _ = writeln!(o, ") -> Result<Vec<::adastra::TypeId>, ::adastra_exterra::Error> {{");
-    let _ = writeln!(o, "    host.register_verified(registry, {type_id_prefix:?}, binary, DESCRIBE_CONFIG, SCHEMAS)");
+    let _ = writeln!(o, "    host.register_verified(registry, &provider(), binary, DESCRIBE_CONFIG, SCHEMAS)");
     let _ = writeln!(o, "}}");
     return Ok(o);
 }

@@ -1,0 +1,361 @@
+use std::collections::BTreeMap;
+use crate::error::{
+    ApplyError,
+    Op,
+};
+use crate::node::{
+    ChangePolicy,
+    NodeDef,
+    NodeId,
+};
+use crate::resource::{
+    InstanceView,
+    Kind,
+};
+use crate::sanitize::salted_hash;
+use crate::state::{
+    Expanded,
+    HeldRef,
+    Instance,
+};
+use crate::value::{
+    Expr,
+    Path,
+    Reference,
+    Seg,
+    Target,
+    Value,
+};
+use super::Change;
+use super::diff::Partial;
+use super::engine::{
+    Engine,
+    Plan,
+};
+
+impl Engine<'_> {
+    pub(super) fn expansion_of(&self, n: &NodeId) -> Option<&Expanded> {
+        if let Some(x) = self.work.get(n).and_then(|w| w.expansion.as_ref()) {
+            return Some(x);
+        }
+        return self.state.current(n).and_then(|c| c.expansion.as_ref());
+    }
+
+    pub(super) fn target_expiring(&self, node: &NodeId, target: &Target) -> bool {
+        let Some(w) = self.work.get(node) else {
+            return false;
+        };
+        if let Some(x) = self.expansion_of(node) {
+            let Target::Output(path) = target else {
+                return false;
+            };
+            let expr = &x.outputs;
+            let mut cur = expr;
+            for (i, seg) in path.0.iter().enumerate() {
+                match (cur, seg) {
+                    (Expr::Ref(r), _) => {
+                        let Target::Output(p) = &r.target else {
+                            return false;
+                        };
+                        let mut full = p.clone();
+                        full.0.extend(path.0[i..].iter().cloned());
+                        return self.target_expiring(&r.node, &Target::Output(full));
+                    },
+                    (Expr::Map(m), Seg::Key(k)) => match m.get(k) {
+                        Some(e) => cur = e,
+                        None => return false,
+                    },
+                    (Expr::List(items), Seg::Index(ix)) => match items.get(*ix) {
+                        Some(e) => cur = e,
+                        None => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            return cur.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+        }
+        return self.schema_for(&w.def.type_id).target_expiring(target);
+    }
+
+    pub(super) fn node_has_expiring(&self, node: &NodeId) -> bool {
+        if let Some(x) = self.expansion_of(node) {
+            return x.outputs.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+        }
+        return self.work.get(node).is_some_and(|w| self.schema_for(&w.def.type_id).has_expiring_outputs());
+    }
+
+    pub(super) fn is_expander(&self, n: &NodeId) -> bool {
+        let Some(w) = self.work.get(n) else {
+            return false;
+        };
+        return matches!(self.registry.kind(&w.def.type_id), Ok(Kind::Expander(_)));
+    }
+
+    pub(super) fn partial(
+        &self,
+        expr: &Expr,
+        prefix: &mut Path,
+        pre: &BTreeMap<Path, Option<Value>>,
+    ) -> Result<Partial, ApplyError> {
+        return Ok(match expr {
+            Expr::Lit(v) => Partial::Known(v.clone()),
+            Expr::List(items) => Partial::List(items.iter().enumerate().map(|(i, e)| {
+                prefix.0.push(Seg::Index(i));
+                let p = self.partial(e, prefix, pre);
+                prefix.0.pop();
+                return p;
+            }).collect::<Result<_, _>>()?),
+            Expr::Map(m) => Partial::Map(m.iter().map(|(k, e)| {
+                prefix.0.push(Seg::Key(k.clone()));
+                let p = self.partial(e, prefix, pre);
+                prefix.0.pop();
+                return p.map(|p| (k.clone(), p));
+            }).collect::<Result<_, _>>()?),
+            Expr::Ref(r) => {
+                match pre.get(prefix) {
+                    Some(Some(v)) => return Ok(Partial::Known(v.clone())),
+                    Some(None) => return Ok(Partial::Unknown),
+                    None => { },
+                }
+                let Some(w) = self.work.get(&r.node) else {
+                    return Ok(Partial::Unknown);
+                };
+                if self.target_expiring(&r.node, &r.target) {
+                    return Ok(match w.plan {
+                        Some(Plan::Fresh { dirty: false }) if !w.acted => Partial::Skip,
+                        _ => Partial::Unknown,
+                    });
+                }
+                let settled = || -> Result<Partial, ApplyError> {
+                    let Some(c) = self.state.current(&r.node) else {
+                        return Ok(Partial::Unknown);
+                    };
+                    let path = match &r.target {
+                        Target::Generation => return Ok(Partial::Known(Value::from(c.generation))),
+                        Target::Output(p) => p,
+                    };
+                    return match c.outputs.marker_on_path(path) {
+                        Some(m) if m.is_unknown() => Ok(Partial::Unknown),
+                        Some(m) if c.outputs.at(path) == Some(m) => Ok(Partial::Known(m.clone())),
+                        Some(_) => Ok(Partial::Unknown),
+                        None => match c.outputs.at(path) {
+                            Some(v) => Ok(Partial::Known(v.clone())),
+                            None => Err(ApplyError::OutputMissing {
+                                node: r.node.clone(),
+                                path: path.clone(),
+                            }),
+                        },
+                    };
+                };
+                match w.plan {
+                    None => Partial::Unknown,
+                    Some(Plan::Clean) => settled()?,
+                    Some(Plan::Fresh { dirty }) => {
+                        if w.acted {
+                            settled()?
+                        } else if dirty {
+                            Partial::Unknown
+                        } else {
+                            Partial::Skip
+                        }
+                    },
+                    Some(Plan::Update) | Some(Plan::Replace) | Some(Plan::Expand) => {
+                        if w.acted {
+                            settled()?
+                        } else {
+                            Partial::Unknown
+                        }
+                    },
+                }
+            },
+        });
+    }
+
+    pub(super) fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
+        let schema = self.schema_for(&def.type_id);
+        return changed
+            .iter()
+            .map(|c| schema.input_policy(&c.path, &def.overrides))
+            .filter(|p| *p != ChangePolicy::Inert)
+            .max();
+    }
+
+    pub(super) fn expiring_refs(&self, def: &NodeDef) -> Vec<(Path, Reference)> {
+        return def
+            .inputs
+            .refs()
+            .into_iter()
+            .filter(|(_, r)| self.target_expiring(&r.node, &r.target))
+            .map(|(p, r)| (p, r.clone()))
+            .collect();
+    }
+
+    pub(super) fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        for (p, _) in self.expiring_refs(def) {
+            let marker = match inputs.at(&p) {
+                Some(v) if v.is_marker() => v.clone(),
+                Some(v) => Value::Expired(salted_hash(&self.salt, v)),
+                None => Value::Expired(salted_hash(&self.salt, &Value::Null)),
+            };
+            inputs.set(&p, marker);
+        }
+        return inputs;
+    }
+
+    pub(super) fn blank_expiring(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        for (p, _) in self.expiring_refs(def) {
+            inputs.set(&p, Value::Null);
+        }
+        return inputs;
+    }
+
+    pub(super) fn resolve_live(&mut self, expr: &Expr) -> Result<Value, ApplyError> {
+        return Ok(match expr {
+            Expr::Lit(v) => v.clone(),
+            Expr::List(items) => Value::Array(
+                items.iter().map(|e| self.resolve_live(e)).collect::<Result<_, _>>()?,
+            ),
+            Expr::Map(m) => {
+                let mut out = BTreeMap::new();
+                for (k, e) in m {
+                    out.insert(k.clone(), self.resolve_live(e)?);
+                }
+                Value::Object(out)
+            },
+            Expr::Ref(r) => {
+                let t = &r.node;
+                let cur = self.state.current(t).cloned().ok_or_else(|| {
+                    return ApplyError::Corrupt(format!("{t} has no current instance to read"));
+                })?;
+                let path = match &r.target {
+                    Target::Generation => return Ok(Value::from(cur.generation)),
+                    Target::Output(p) => p,
+                };
+                let outs = match self.live.get(&cur.id) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let cur = &cur;
+                        let v = 'live: {
+                            if let Some(x) = &cur.expansion {
+                                if !self.node_has_expiring(t) {
+                                    break 'live cur.outputs.clone();
+                                }
+                                break 'live self.resolve_live(&x.outputs.clone())?;
+                            }
+                            if !self.schema_for(&cur.def.type_id).has_expiring_outputs() {
+                                break 'live cur.outputs.clone();
+                            }
+                            let Some(view) = self.instance_view(cur)? else {
+                                break 'live cur.outputs.clone();
+                            };
+                            let ty = self.registry.get(&cur.def.type_id)?;
+                            let fetched =
+                                ty.fetch(&self.ctx(t), &view).map_err(|e| self.op_err(t, Op::Fetch, e))?;
+                            Value::from(fetched)
+                        };
+                        self.live.insert(cur.id, v.clone());
+                        v
+                    },
+                };
+                if self.dry() && outs.marker_on_path(path).is_some() {
+                    return Ok(Value::Unknown);
+                }
+                match outs.at(path).cloned() {
+                    Some(v) => v,
+                    None if self.dry() => Value::Unknown,
+                    None => {
+                        return Err(ApplyError::OutputMissing {
+                            node: r.node.clone(),
+                            path: path.clone(),
+                        });
+                    },
+                }
+            },
+        });
+    }
+
+    pub(super) fn instance_view(&mut self, inst: &Instance) -> Result<Option<InstanceView>, ApplyError> {
+        let mut inputs = inst.inputs.clone();
+        for (p, r) in self.expiring_refs(&inst.def) {
+            let v = self.resolve_live(&Expr::Ref(r))?;
+            inputs.set(&p, v);
+        }
+        let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
+        return match view {
+            Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
+                id: inst.id,
+                inputs: inputs,
+                outputs: outputs,
+                provider_state: provider_state,
+            })),
+            None if self.dry() => Ok(None),
+            None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
+        };
+    }
+
+    pub(super) fn held_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<HeldRef> {
+        let mut out: Vec<HeldRef> = Vec::new();
+        let mut push = |h: HeldRef| {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        };
+        for (_, r) in def.inputs.refs() {
+            push(HeldRef {
+                node: r.node.clone(),
+                instance: self.state.current(&r.node).map(|c| c.id),
+                strong: !r.weak,
+            });
+        }
+        for (_, r) in def.delete_params.refs() {
+            let instance = if r.weak {
+                None
+            } else {
+                self.state.current(&r.node).map(|c| c.id)
+            };
+            push(HeldRef {
+                node: r.node.clone(),
+                instance: instance,
+                strong: !r.weak,
+            });
+        }
+        if let Some(x) = expansion {
+            for root in &x.roots {
+                push(HeldRef {
+                    node: root.clone(),
+                    instance: self.state.current(root).map(|c| c.id),
+                    strong: true,
+                });
+            }
+            for (_, r) in x.outputs.refs() {
+                push(HeldRef {
+                    node: r.node.clone(),
+                    instance: self.state.current(&r.node).map(|c| c.id),
+                    strong: !r.weak,
+                });
+            }
+        }
+        return out;
+    }
+
+    pub(super) fn redact(&self, def: &NodeDef, inputs: &Value) -> Value {
+        let mut out = inputs.clone();
+        for (p, v) in inputs.leaves() {
+            if self.sensitive_at(def, &p) && !v.is_marker() {
+                out.set(&p, Value::String("<redacted>".into()));
+            }
+        }
+        return out;
+    }
+
+    pub(super) fn sensitive_at(&self, def: &NodeDef, p: &Path) -> bool {
+        if self.schema_for(&def.type_id).input_sensitive(p, &def.overrides) {
+            return true;
+        }
+        return def.inputs.refs().iter().any(|(rp, r)| {
+            return (p.starts_with(rp) || rp.starts_with(p)) && self.work.get(&r.node).is_some_and(|w| {
+                return self.schema_for(&w.def.type_id).target_sensitive(&r.target);
+            });
+        });
+    }
+}

@@ -1,4 +1,11 @@
 {
+  "source": {
+    "registry": "registry.terraform.io",
+    "namespace": "hashicorp",
+    "name": "google",
+    "version": "8.12.0"
+  },
+  "describe_config": {},
   "resource_type": "google_dns_record_set",
   "provider": {
     "record": {

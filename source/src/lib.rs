@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod error;
+pub mod expand;
 pub mod fixup;
 pub mod graph;
 pub mod node;
@@ -17,6 +18,7 @@ pub use apply::{
     Change,
     Closure,
     Options,
+    Outcome,
     PlanReport,
     RefreshReport,
     Report,
@@ -32,6 +34,10 @@ pub use error::{
     ApplyError,
     Op,
     OpError,
+};
+pub use expand::{
+    Expand,
+    TypedExpander,
 };
 pub use fixup::{
     import,
@@ -64,8 +70,11 @@ pub use refs::{
 };
 pub use resource::{
     Created,
+    Expander,
+    Expansion,
     InputAttrs,
     InstanceView,
+    Kind,
     Observed,
     OpContext,
     OutputAttrs,
@@ -76,6 +85,7 @@ pub use resource::{
 };
 pub use sanitize::sanitize;
 pub use state::{
+    Expanded,
     HeldRef,
     Instance,
     InstanceId,
@@ -84,7 +94,10 @@ pub use state::{
     STATE_VERSION,
     State,
 };
-pub use stateless::Stateless;
+pub use stateless::{
+    Pure,
+    Stateless,
+};
 pub use typed::{
     Empty,
     Resource,

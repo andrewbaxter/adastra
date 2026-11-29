@@ -4,6 +4,7 @@ use crate::node::{
     NodeId,
     TypeId,
 };
+use crate::resource::Created;
 use crate::value::Path;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub enum OpError {
     Failed(String),
     #[error("update requires replacement: {0}")]
     RequiresReplace(String),
+    #[error("{1}; the partial result was recorded")]
+    Partial(Box<Created>, String),
     #[error("unsupported: {0}")]
     Unsupported(String),
 }
@@ -42,6 +45,7 @@ pub enum Op {
     Refresh,
     Fetch,
     Import,
+    Expand,
 }
 
 impl fmt::Display for Op {
@@ -53,6 +57,7 @@ impl fmt::Display for Op {
             Op::Refresh => "refresh",
             Op::Fetch => "fetch",
             Op::Import => "import",
+            Op::Expand => "expand",
         });
     }
 }
@@ -96,4 +101,8 @@ pub enum ApplyError {
     Cancelled,
     #[error("state version {0} is newer than this library supports ({1})")]
     Version(u32, u32),
+    #[error("state version {0} is too old to migrate; this library migrates from version {1}")]
+    TooOld(u32, u32),
+    #[error("{0} is not a resource type; expanders have no instances to operate on")]
+    NotAResource(TypeId),
 }

@@ -55,9 +55,19 @@ impl Cloud {
         return Ok(());
     }
 
+    fn check_partial(&self, action: &str, node: &NodeId) -> bool {
+        let key = format!("partial {action} {node}");
+        let mut f = self.fail.lock().unwrap();
+        if let Some(pos) = f.iter().position(|x| *x == key) {
+            f.remove(pos);
+            return true;
+        }
+        return false;
+    }
+
     fn work(&self, node: &NodeId) {
         let gate = self.hold.lock().unwrap().clone();
-        if let Some((held, release)) = gate && held == node.0 {
+        if let Some((held, release)) = gate && held == node.to_string() {
             let until = std::time::Instant::now() + Duration::from_secs(5);
             while !release.load(Ordering::SeqCst) {
                 if std::time::Instant::now() > until {
@@ -129,18 +139,22 @@ impl ResourceType for Mock {
         if self.schema.has_expiring_outputs() {
             outputs["token"] = json!(format!("tok-{n}-0"));
         }
-        return Ok(Created {
+        let created = Created {
             outputs: outputs.into(),
             provider_state: json!({
                 "serial": n
             }).into(),
-        });
+        };
+        if self.cloud.check_partial("create", &ctx.node) {
+            return Err(created.partial("injected timeout after creation"));
+        }
+        return Ok(created);
     }
 
     fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         if ctx.dry {
             self.cloud.plans.lock().unwrap().push(format!("plan-update {} {}", ctx.node, inputs));
-            if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.0) {
+            if self.cloud.force_replace.lock().unwrap().contains(&ctx.node.to_string()) {
                 return Err(OpError::RequiresReplace("provider says so".into()));
             }
             let mut outputs = Value::from(inputs.clone());
@@ -157,7 +171,7 @@ impl ResourceType for Mock {
         self.cloud.check_fail("update", &ctx.node)?;
         {
             let mut f = self.cloud.force_replace.lock().unwrap();
-            if let Some(pos) = f.iter().position(|x| *x == ctx.node.0) {
+            if let Some(pos) = f.iter().position(|x| *x == ctx.node.to_string()) {
                 f.remove(pos);
                 self.cloud.log(format!("refuse-update {}", ctx.node));
                 return Err(OpError::RequiresReplace("provider says so".into()));
@@ -168,10 +182,14 @@ impl ResourceType for Mock {
         let mut outputs = inputs.clone();
         outputs.as_object_mut().map(|m| m.remove("token"));
         outputs["id"] = instance.outputs["id"].clone();
-        return Ok(Created {
+        let created = Created {
             outputs: outputs.into(),
             provider_state: instance.provider_state.clone().into(),
-        });
+        };
+        if self.cloud.check_partial("update", &ctx.node) {
+            return Err(created.partial("injected timeout after update"));
+        }
+        return Ok(created);
     }
 
     fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
@@ -254,12 +272,12 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
 }
 
 pub fn run(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Report, ApplyError> {
-    return apply(graph, state, reg);
+    return apply(graph, std::mem::take(state), reg).store(state);
 }
 
 pub fn run_collect(graph: &Graph, state: &mut State, reg: &Registry) -> (Result<Report, ApplyError>, Vec<Event>) {
     let c = Collect::default();
-    let r = apply_with(graph, state, reg, &Options::default().log(c.log()));
+    let r = apply_with(graph, std::mem::take(state), reg, &Options::default().log(c.log())).store(state);
     return (r, c.events());
 }
 
