@@ -1,56 +1,45 @@
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use crate::error::{
-    ApplyError,
-    OpError,
-};
-use crate::graph::Graph;
-use crate::node::{
-    ChangePolicy,
-    NodeDef,
-    NodeId,
-    TypeId,
-};
-use crate::refs::{
-    RefBase,
-    Referable,
-};
-use crate::resource::{
-    Expander,
-    Expansion,
-    OpContext,
-    Registry,
-    Schema,
-    Shape,
-};
-use crate::value::{
-    Field,
-    Json,
-    Path,
-    Pattern,
+use {
+    crate::{
+        error::{
+            ApplyError,
+            OpError,
+        },
+        graph::Graph,
+        node::{
+            ChangePolicy,
+            NodeDef,
+            NodeId,
+            TypeId,
+        },
+        refs::{
+            RefBase,
+            Referable,
+        },
+        resource::{
+            Expander,
+            Expansion,
+            OpContext,
+            Registry,
+            Schema,
+            Shape,
+        },
+        value::{
+            Field,
+            Json,
+            Path,
+            Pattern,
+        },
+    },
+    serde::{
+        Deserialize,
+        de::DeserializeOwned,
+    },
 };
 
 pub trait Expand: Send + Sync + 'static {
     const TYPE_ID: &'static str;
     type Inputs: DeserializeOwned + Shape;
     type Outputs: Shape;
-
-    fn expand(&self, ctx: &OpContext, inputs: Self::Inputs) -> Result<(Graph, Field<Self::Outputs>), OpError>;
-
-    fn type_id() -> TypeId {
-        return TypeId::from(Self::TYPE_ID);
-    }
-
-    fn schema(&self) -> Schema {
-        let mut schema = Schema::new(ChangePolicy::Update);
-        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
-        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
-        return schema;
-    }
-
-    fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
-        return NodeDef::new(id, Self::TYPE_ID, inputs);
-    }
 
     fn build(
         graph: &mut Graph,
@@ -68,6 +57,22 @@ pub trait Expand: Send + Sync + 'static {
         graph.add_root(def);
         return refs;
     }
+    fn expand(&self, ctx: &OpContext, inputs: Self::Inputs) -> Result<(Graph, Field<Self::Outputs>), OpError>;
+
+    fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
+        return NodeDef::new(id, Self::TYPE_ID, inputs);
+    }
+
+    fn schema(&self) -> Schema {
+        let mut schema = Schema::new(ChangePolicy::Update);
+        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
+        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
+        return schema;
+    }
+
+    fn type_id() -> TypeId {
+        return TypeId::from(Self::TYPE_ID);
+    }
 }
 
 pub struct TypedExpander<E: Expand> {
@@ -75,20 +80,16 @@ pub struct TypedExpander<E: Expand> {
 }
 
 impl<E: Expand> TypedExpander<E> {
-    pub fn new(inner: E) -> TypedExpander<E> {
-        return TypedExpander { inner: inner };
-    }
-
     pub fn boxed(inner: E) -> Box<dyn Expander> {
         return Box::new(TypedExpander::new(inner));
+    }
+
+    pub fn new(inner: E) -> TypedExpander<E> {
+        return TypedExpander { inner: inner };
     }
 }
 
 impl<E: Expand> Expander for TypedExpander<E> {
-    fn schema(&self) -> Schema {
-        return self.inner.schema();
-    }
-
     fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError> {
         let inputs: E::Inputs = E::Inputs::deserialize(inputs).map_err(|e| {
             return OpError::Failed(format!("{}: inputs do not match the type: {e}", E::TYPE_ID));
@@ -98,6 +99,10 @@ impl<E: Expand> Expander for TypedExpander<E> {
             graph: graph,
             outputs: outputs.expr,
         });
+    }
+
+    fn schema(&self) -> Schema {
+        return self.inner.schema();
     }
 }
 

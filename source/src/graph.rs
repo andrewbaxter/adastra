@@ -1,42 +1,32 @@
-use std::collections::{
-    BTreeMap,
-    BTreeSet,
+use {
+    crate::{
+        error::ApplyError,
+        node::{
+            ChangePolicy,
+            Edge,
+            NodeDef,
+            NodeId,
+        },
+        resource::Registry,
+    },
+    serde::{
+        Deserialize,
+        Serialize,
+    },
+    std::collections::{
+        BTreeMap,
+        BTreeSet,
+    },
 };
-use serde::{
-    Deserialize,
-    Serialize,
-};
-use crate::error::ApplyError;
-use crate::node::{
-    ChangePolicy,
-    Edge,
-    NodeDef,
-    NodeId,
-};
-use crate::resource::Registry;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Graph {
-    pub root: Vec<NodeId>,
-    pub nodes: Vec<NodeDef>,
     pub edges: Vec<Edge>,
+    pub nodes: Vec<NodeDef>,
+    pub root: Vec<NodeId>,
 }
 
 impl Graph {
-    pub fn new() -> Graph {
-        return Graph::default();
-    }
-
-    pub fn node(mut self, def: NodeDef) -> Graph {
-        self.nodes.push(def);
-        return self;
-    }
-
-    pub fn root_node(mut self, def: NodeDef) -> Graph {
-        self.add_root(def);
-        return self;
-    }
-
     pub fn add(&mut self, def: NodeDef) {
         self.nodes.push(def);
     }
@@ -48,6 +38,20 @@ impl Graph {
 
     pub fn edge(mut self, after: crate::node::EventRef, before: crate::node::EventRef) -> Graph {
         self.edges.push(Edge::new(after, before));
+        return self;
+    }
+
+    pub fn new() -> Graph {
+        return Graph::default();
+    }
+
+    pub fn node(mut self, def: NodeDef) -> Graph {
+        self.nodes.push(def);
+        return self;
+    }
+
+    pub fn root_node(mut self, def: NodeDef) -> Graph {
+        self.add_root(def);
         return self;
     }
 
@@ -127,8 +131,8 @@ impl Graph {
 
         #[derive(Clone, Copy, PartialEq)]
         enum Mark {
-            Open,
             Done,
+            Open,
         }
 
         fn visit(
@@ -208,7 +212,7 @@ impl Graph {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidGraph {
-    pub root: Vec<NodeId>,
     pub nodes: BTreeMap<NodeId, NodeDef>,
+    pub root: Vec<NodeId>,
     pub wanted: BTreeSet<NodeId>,
 }

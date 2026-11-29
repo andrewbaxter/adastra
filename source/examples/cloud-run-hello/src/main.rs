@@ -1,44 +1,138 @@
-use std::path::Path;
-use adastra::{
-    EventRef,
-    Field,
-    Graph,
-    Refs,
-    Registry,
-    State,
-};
-use adastra_exterra::Host;
-use crate::google::GoogleProviderFields;
-use crate::google::data_google_site_verification_token::DataGoogleSiteVerificationToken;
-use crate::google::google_cloud_run_domain_mapping::{
-    GoogleCloudRunDomainMapping,
-    GoogleCloudRunDomainMappingInputsMetadataInputFields,
-    GoogleCloudRunDomainMappingInputsSpecInputFields,
-};
-use crate::google::google_cloud_run_v2_service::{
-    GoogleCloudRunV2Service,
-    GoogleCloudRunV2ServiceInputsTemplateInputContainersInputFields,
-    GoogleCloudRunV2ServiceInputsTemplateInputFields,
-};
-use crate::google::google_cloud_run_v2_service_iam_member::GoogleCloudRunV2ServiceIamMember;
-use crate::google::google_dns_record_set::GoogleDnsRecordSet;
-use crate::google::google_project_service::GoogleProjectService;
-use crate::google::google_site_verification_web_resource::{
-    GoogleSiteVerificationWebResource,
-    GoogleSiteVerificationWebResourceInputsSiteInputFields,
-};
-
 mod google {
     include!(concat!(env!("OUT_DIR"), "/google.rs"));
 }
 
-const PROJECT: &str = "my-project";
-const REGION: &str = "us-central1";
-const VERIFIED_DOMAIN: &str = "example.com";
-const DOMAIN: &str = "hello.example.com";
+#[cfg(test)]
+mod tests {
+    use {
+        adastra::{
+            ChangePolicy,
+            Created,
+            Graph,
+            InstanceView,
+            Json,
+            Log,
+            OpContext,
+            OpError,
+            Options,
+            Registry,
+            ResourceType,
+            Schema,
+            State,
+            Value,
+        },
+        serde_json::json,
+        std::sync::{
+            Arc,
+            Mutex,
+        },
+    };
+
+    struct Mock {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ResourceType for Mock {
+        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+            self.log.lock().unwrap().push(format!("create {}", ctx.node));
+            let mut outputs = inputs.clone();
+            outputs["token"] = json!("google-site-verification=x");
+            outputs["status"] = json!([{
+                "resource_records":[{
+                    "rrdata": "ghs.googlehosted.com."
+                }]
+            }]);
+            return Ok(Created {
+                outputs: Value::from(outputs),
+                provider_state: Value::Null,
+            });
+        }
+
+        fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+            self.log.lock().unwrap().push(format!("delete {}", ctx.node));
+            return Ok(());
+        }
+
+        fn schema(&self) -> Schema {
+            return Schema::new(ChangePolicy::Update);
+        }
+
+        fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
+            return Err(OpError::RequiresReplace("not expected".into()));
+        }
+    }
+
+    #[test]
+    fn verification_record_is_created_before_and_deleted_before_the_verification() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let graph = super::graph();
+        let mut registry = Registry::new();
+        for def in &graph.nodes {
+            if !registry.contains(&def.type_id) {
+                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+            }
+        }
+        let options = Options {
+            log: Log::silent(),
+            ..Options::default()
+        };
+        let take = || std::mem::take(&mut *log.lock().unwrap());
+        let at = |log: &[String], entry: &str| log.iter().position(|l| l == entry).unwrap();
+        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
+        result.unwrap();
+        let created = take();
+        assert!(at(&created, "create verification_dns") < at(&created, "create verification"), "{created:?}");
+        assert!(at(&created, "create verification") < at(&created, "create domain"), "{created:?}");
+        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        result.unwrap();
+        let deleted = take();
+        assert!(at(&deleted, "delete verification_dns") < at(&deleted, "delete verification"), "{deleted:?}");
+        assert!(at(&deleted, "delete domain") < at(&deleted, "delete verification"), "{deleted:?}");
+        assert!(state.nodes.is_empty());
+    }
+}
+
+use {
+    adastra::{
+        EventRef,
+        Field,
+        Graph,
+        Refs,
+        Registry,
+        State,
+    },
+    adastra_exterra::Host,
+    crate::google::{
+        GoogleProviderFields,
+        data_google_site_verification_token::DataGoogleSiteVerificationToken,
+        google_cloud_run_domain_mapping::{
+            GoogleCloudRunDomainMapping,
+            GoogleCloudRunDomainMappingInputsMetadataInputFields,
+            GoogleCloudRunDomainMappingInputsSpecInputFields,
+        },
+        google_cloud_run_v2_service::{
+            GoogleCloudRunV2Service,
+            GoogleCloudRunV2ServiceInputsTemplateInputContainersInputFields,
+            GoogleCloudRunV2ServiceInputsTemplateInputFields,
+        },
+        google_cloud_run_v2_service_iam_member::GoogleCloudRunV2ServiceIamMember,
+        google_dns_record_set::GoogleDnsRecordSet,
+        google_project_service::GoogleProjectService,
+        google_site_verification_web_resource::{
+            GoogleSiteVerificationWebResource,
+            GoogleSiteVerificationWebResourceInputsSiteInputFields,
+        },
+    },
+    std::path::Path,
+};
+
 const DNS_PROJECT: &str = "my-project";
 const DNS_ZONE: &str = "my-zone";
+const DOMAIN: &str = "hello.example.com";
+const PROJECT: &str = "my-project";
+const REGION: &str = "us-central1";
 const STATE: &str = "state.json";
+const VERIFIED_DOMAIN: &str = "example.com";
 
 fn graph() -> Graph {
     let provider = GoogleProviderFields {
@@ -179,92 +273,4 @@ fn main() -> Result<(), anyhow::Error> {
         println!("Service URL: {}", s.outputs["uri"]);
     }
     return Ok(());
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{
-        Arc,
-        Mutex,
-    };
-    use adastra::{
-        ChangePolicy,
-        Created,
-        Graph,
-        InstanceView,
-        Json,
-        Log,
-        OpContext,
-        OpError,
-        Options,
-        Registry,
-        ResourceType,
-        Schema,
-        State,
-        Value,
-    };
-    use serde_json::json;
-
-    struct Mock {
-        log: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl ResourceType for Mock {
-        fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
-        }
-
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-            self.log.lock().unwrap().push(format!("create {}", ctx.node));
-            let mut outputs = inputs.clone();
-            outputs["token"] = json!("google-site-verification=x");
-            outputs["status"] = json!([{
-                "resource_records":[{
-                    "rrdata": "ghs.googlehosted.com."
-                }]
-            }]);
-            return Ok(Created {
-                outputs: Value::from(outputs),
-                provider_state: Value::Null,
-            });
-        }
-
-        fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
-            return Err(OpError::RequiresReplace("not expected".into()));
-        }
-
-        fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
-            self.log.lock().unwrap().push(format!("delete {}", ctx.node));
-            return Ok(());
-        }
-    }
-
-    #[test]
-    fn verification_record_is_created_before_and_deleted_before_the_verification() {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let graph = super::graph();
-        let mut registry = Registry::new();
-        for def in &graph.nodes {
-            if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
-            }
-        }
-        let options = Options {
-            log: Log::silent(),
-            ..Options::default()
-        };
-        let take = || std::mem::take(&mut *log.lock().unwrap());
-        let at = |log: &[String], entry: &str| log.iter().position(|l| l == entry).unwrap();
-        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
-        result.unwrap();
-        let created = take();
-        assert!(at(&created, "create verification_dns") < at(&created, "create verification"), "{created:?}");
-        assert!(at(&created, "create verification") < at(&created, "create domain"), "{created:?}");
-        let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
-        result.unwrap();
-        let deleted = take();
-        assert!(at(&deleted, "delete verification_dns") < at(&deleted, "delete verification"), "{deleted:?}");
-        assert!(at(&deleted, "delete domain") < at(&deleted, "delete verification"), "{deleted:?}");
-        assert!(state.nodes.is_empty());
-    }
 }

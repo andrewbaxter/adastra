@@ -1,42 +1,164 @@
-use std::collections::BTreeSet;
-use std::path::Path;
-use adastra::{
-    EventRef,
-    Field,
-    Graph,
-    NodeId,
-    Options,
-    Refs,
-    Registry,
-    State,
-};
-use adastra_exterra::Host;
-use crate::google::GoogleProviderFields;
-use crate::google::google_compute_address::GoogleComputeAddress;
-use crate::google::google_compute_firewall::{
-    GoogleComputeFirewall,
-    GoogleComputeFirewallInputsAllowInputFields,
-};
-use crate::google::google_compute_instance::{
-    GoogleComputeInstance,
-    GoogleComputeInstanceInputsBootDiskInputFields,
-    GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
-    GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
-    GoogleComputeInstanceInputsNetworkInterfaceInputFields,
-};
-use crate::google::google_compute_network::GoogleComputeNetwork;
-use crate::google::google_compute_route::GoogleComputeRoute;
-use crate::google::google_compute_subnetwork::GoogleComputeSubnetwork;
-
 mod google {
     include!(concat!(env!("OUT_DIR"), "/google.rs"));
 }
 
+#[cfg(test)]
+mod tests {
+    use {
+        adastra::{
+            ChangePolicy,
+            Created,
+            Graph,
+            InstanceView,
+            Json,
+            Log,
+            OpContext,
+            OpError,
+            Options,
+            Registry,
+            ResourceType,
+            Schema,
+            State,
+            Value,
+        },
+        serde_json::json,
+        std::sync::{
+            Arc,
+            Mutex,
+        },
+    };
+
+    #[test]
+    fn gateways_are_replaced_one_at_a_time_and_keep_their_addresses() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let graph = super::graph("debian-12");
+        let mut registry = Registry::new();
+        for def in &graph.nodes {
+            if !registry.contains(&def.type_id) {
+                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
+            }
+        }
+        let options = Options {
+            parallelism: 4,
+            protect: (0 .. 3).map(|i| format!("address_{i}").as_str().into()).collect(),
+            log: Log::silent(),
+            ..Options::default()
+        };
+        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
+        result.unwrap();
+        let created = std::mem::take(&mut *log.lock().unwrap());
+        let client = created.iter().position(|l| l == "create client").unwrap();
+        assert!(created.iter().take(client).filter(|l| l.starts_with("create route_")).count() == 3, "{created:?}");
+        let address = state.current(&"address_1".into()).unwrap().outputs["address"].clone();
+        let (state, result) =
+            adastra::apply_with(&super::graph("debian-13"), state, &registry, &options).into_parts();
+        result.unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "delete route_0",
+                "delete gateway_0",
+                "create gateway_0",
+                "create route_0",
+                "delete route_1",
+                "delete gateway_1",
+                "create gateway_1",
+                "create route_1",
+                "delete route_2",
+                "delete gateway_2",
+                "create gateway_2",
+                "create route_2",
+            ]
+        );
+        assert_eq!(state.current(&"address_1".into()).unwrap().outputs["address"], address);
+        let (_, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
+        assert!(result.is_err());
+    }
+
+    struct Mock {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ResourceType for Mock {
+        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+            let mut log = self.log.lock().unwrap();
+            log.push(format!("create {}", ctx.node));
+            let id = format!("{}-{}", ctx.node, log.len());
+            let mut outputs = inputs.clone();
+            outputs["project"] = json!("p");
+            outputs["self_link"] = json!(id);
+            outputs["address"] = json!(format!("203.0.113.{}", log.len()));
+            return Ok(Created {
+                outputs: Value::from(outputs),
+                provider_state: Value::Null,
+            });
+        }
+
+        fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+            self.log.lock().unwrap().push(format!("delete {}", ctx.node));
+            return Ok(());
+        }
+
+        fn schema(&self) -> Schema {
+            return Schema::new(ChangePolicy::Update);
+        }
+
+        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+            for key in ["name", "boot_disk", "next_hop_instance"] {
+                if instance.inputs.get(key) != inputs.get(key) {
+                    return Err(OpError::RequiresReplace(key.into()));
+                }
+            }
+            self.log.lock().unwrap().push(format!("update {}", ctx.node));
+            return Ok(Created {
+                outputs: Value::from(instance.outputs.clone()),
+                provider_state: Value::Null,
+            });
+        }
+    }
+}
+
+use {
+    adastra::{
+        EventRef,
+        Field,
+        Graph,
+        NodeId,
+        Options,
+        Refs,
+        Registry,
+        State,
+    },
+    adastra_exterra::Host,
+    crate::google::{
+        GoogleProviderFields,
+        google_compute_address::GoogleComputeAddress,
+        google_compute_firewall::{
+            GoogleComputeFirewall,
+            GoogleComputeFirewallInputsAllowInputFields,
+        },
+        google_compute_instance::{
+            GoogleComputeInstance,
+            GoogleComputeInstanceInputsBootDiskInputFields,
+            GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
+            GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
+            GoogleComputeInstanceInputsNetworkInterfaceInputFields,
+        },
+        google_compute_network::GoogleComputeNetwork,
+        google_compute_route::GoogleComputeRoute,
+        google_compute_subnetwork::GoogleComputeSubnetwork,
+    },
+    std::{
+        collections::BTreeSet,
+        path::Path,
+    },
+};
+
 const PROJECT: &str = "my-project";
 const REGION: &str = "us-central1";
-const ZONES: [&str; 3] = ["us-central1-a", "us-central1-b", "us-central1-c"];
-const SUBNET: &str = "10.20.0.0/24";
 const STATE: &str = "state.json";
+const SUBNET: &str = "10.20.0.0/24";
+const ZONES: [&str; 3] = ["us-central1-a", "us-central1-b", "us-central1-c"];
 
 fn boot_disk(image: &str) -> Field<Vec<google::google_compute_instance::GoogleComputeInstanceInputsBootDiskInput>> {
     return Field::list([GoogleComputeInstanceInputsBootDiskInputFields {
@@ -198,118 +320,4 @@ fn main() -> Result<(), anyhow::Error> {
         }
     }
     return Ok(());
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{
-        Arc,
-        Mutex,
-    };
-    use adastra::{
-        ChangePolicy,
-        Created,
-        Graph,
-        InstanceView,
-        Json,
-        Log,
-        OpContext,
-        OpError,
-        Options,
-        Registry,
-        ResourceType,
-        Schema,
-        State,
-        Value,
-    };
-    use serde_json::json;
-
-    struct Mock {
-        log: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl ResourceType for Mock {
-        fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
-        }
-
-        fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-            let mut log = self.log.lock().unwrap();
-            log.push(format!("create {}", ctx.node));
-            let id = format!("{}-{}", ctx.node, log.len());
-            let mut outputs = inputs.clone();
-            outputs["project"] = json!("p");
-            outputs["self_link"] = json!(id);
-            outputs["address"] = json!(format!("203.0.113.{}", log.len()));
-            return Ok(Created {
-                outputs: Value::from(outputs),
-                provider_state: Value::Null,
-            });
-        }
-
-        fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-            for key in ["name", "boot_disk", "next_hop_instance"] {
-                if instance.inputs.get(key) != inputs.get(key) {
-                    return Err(OpError::RequiresReplace(key.into()));
-                }
-            }
-            self.log.lock().unwrap().push(format!("update {}", ctx.node));
-            return Ok(Created {
-                outputs: Value::from(instance.outputs.clone()),
-                provider_state: Value::Null,
-            });
-        }
-
-        fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
-            self.log.lock().unwrap().push(format!("delete {}", ctx.node));
-            return Ok(());
-        }
-    }
-
-    #[test]
-    fn gateways_are_replaced_one_at_a_time_and_keep_their_addresses() {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let graph = super::graph("debian-12");
-        let mut registry = Registry::new();
-        for def in &graph.nodes {
-            if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Box::new(Mock { log: log.clone() })).unwrap();
-            }
-        }
-        let options = Options {
-            parallelism: 4,
-            protect: (0 .. 3).map(|i| format!("address_{i}").as_str().into()).collect(),
-            log: Log::silent(),
-            ..Options::default()
-        };
-        let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).into_parts();
-        result.unwrap();
-        let created = std::mem::take(&mut *log.lock().unwrap());
-        let client = created.iter().position(|l| l == "create client").unwrap();
-        assert!(created.iter().take(client).filter(|l| l.starts_with("create route_")).count() == 3, "{created:?}");
-        let address = state.current(&"address_1".into()).unwrap().outputs["address"].clone();
-        let (state, result) =
-            adastra::apply_with(&super::graph("debian-13"), state, &registry, &options).into_parts();
-        result.unwrap();
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![
-                "delete route_0",
-                "delete gateway_0",
-                "create gateway_0",
-                "create route_0",
-                "delete route_1",
-                "delete gateway_1",
-                "create gateway_1",
-                "create route_1",
-                "delete route_2",
-                "delete gateway_2",
-                "create gateway_2",
-                "create route_2",
-            ]
-        );
-        assert_eq!(state.current(&"address_1".into()).unwrap().outputs["address"], address);
-        let (_, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).into_parts();
-        assert!(result.is_err());
-    }
 }

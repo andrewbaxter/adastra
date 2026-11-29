@@ -50,6 +50,7 @@ dependencies = [
 name = "adastra-exterra"
 version = "0.1.0"
 dependencies = [
+ "aargvark",
  "adastra",
  "anyhow",
  "base64 0.22.1",

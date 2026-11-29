@@ -24,6 +24,12 @@ jobs:
           path: source/target/rust-ai-lint
           key: rust-ai-lint-${{ hashFiles('source/Cargo.lock') }}
           restore-keys: rust-ai-lint-
+      - uses: actions/cache@v4
+        with:
+          # The examples' build scripts describe providers from their binaries
+          path: ~/.cache/adastra/providers
+          key: providers-${{ hashFiles('source/examples/*/build.rs') }}
+          restore-keys: providers-
       - name: Lint
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}

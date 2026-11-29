@@ -1,6 +1,7 @@
 pub mod codegen;
 #[cfg(feature = "runtime")]
 pub mod fetch;
+pub mod migrate;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 pub mod schema;
@@ -15,5 +16,4 @@ pub use schema::{
     ProviderSource,
     ResourceDescription,
     SchemaError,
-    read_descriptions,
 };

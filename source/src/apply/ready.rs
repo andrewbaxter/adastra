@@ -1,23 +1,36 @@
-use std::collections::HashMap;
-use std::fmt;
-use crate::error::ApplyError;
-use crate::node::{
-    ChangePolicy,
-    EventRef,
-    NodeId,
+use {
+    crate::{
+        error::ApplyError,
+        node::{
+            ChangePolicy,
+            EventRef,
+            NodeId,
+        },
+        observe::Event,
+        state::InstanceId,
+    },
+    std::{
+        collections::HashMap,
+        fmt,
+    },
+    super::engine::{
+        Engine,
+        Plan,
+    },
 };
-use crate::observe::Event;
-use crate::state::InstanceId;
-use super::engine::{
-    Engine,
-    Plan,
-};
+
+#[derive(Default)]
+struct Deps {
+    chains: Vec<NodeId>,
+    events: Vec<EventRef>,
+    items: Vec<Item>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
-    Plan(NodeId),
     Act(NodeId),
     Delete(NodeId, InstanceId),
+    Plan(NodeId),
     Refresh(NodeId, InstanceId),
 }
 
@@ -43,60 +56,117 @@ impl fmt::Display for Item {
     }
 }
 
-#[derive(Default)]
-struct Deps {
-    items: Vec<Item>,
-    chains: Vec<NodeId>,
-    events: Vec<EventRef>,
-}
-
 impl Engine<'_> {
-    pub(super) fn is_pending(&self, item: &Item) -> bool {
-        return match item {
-            Item::Plan(n) => self.work[n].plan.is_none(),
-            Item::Act(n) => {
-                let w = &self.work[n];
-                return matches!(w.plan, Some(p) if p != Plan:: Clean) && w.active() && !w.acted;
-            },
-            Item::Delete(n, i) => {
-                if !self.mode.deletes() {
-                    return false;
-                }
-                let Some(ns) = self.state.nodes.get(n) else {
-                    return false;
-                };
-                if ns.instance(*i).is_none() {
-                    return false;
-                }
-                let is_current = ns.current.as_ref().is_some_and(|c| c.id == *i);
-                return !is_current || !self.work[n].active();
-            },
-            Item::Refresh(n, i) => {
-                let exists = self.state.nodes.get(n).is_some_and(|ns| ns.instance(*i).is_some());
-                return exists && !self.refreshed.contains(i) && !self.live.contains_key(i);
-            },
-        };
-    }
-
-    pub(super) fn gc_candidates(&self) -> Vec<Item> {
-        let mut out = Vec::new();
-        for (n, w) in &self.work {
-            if w.wanted || !w.demanded {
+    pub(super) fn blockers(&self, item: &Item) -> Vec<Item> {
+        let d = self.deps(item);
+        let mut out = d.items;
+        for t in &d.chains {
+            self.chain_items(t, &mut out);
+        }
+        for ev in &d.events {
+            let m = ev.node().clone();
+            let Some(w) = self.work.get(&m) else {
                 continue;
-            }
-            let settled = match w.plan {
-                None => false,
-                Some(Plan::Clean) => true,
-                Some(_) => w.acted,
             };
-            if !settled {
+            if w.plan.is_none() {
+                out.push(Item::Plan(m));
                 continue;
             }
-            if let Some(c) = self.state.current(n) {
-                out.push(Item::Delete(n.clone(), c.id));
+            match ev {
+                EventRef::Node(_) => {
+                    if w.plan != Some(Plan::Clean) && w.active() && !w.acted {
+                        out.push(Item::Act(m));
+                    }
+                },
+                EventRef::Delete(_) => {
+                    if let Some(sc) = w.start_current {
+                        let live = self.state.nodes.get(&m).is_some_and(|ns| ns.instance(sc).is_some());
+                        if live && (w.deposed_now == Some(sc) || !w.wanted) {
+                            out.push(Item::Delete(m, sc));
+                        }
+                    }
+                },
+                EventRef::PreviousDelete(_) => {
+                    if let Some(ns) = self.state.nodes.get(&m) {
+                        for p in &ns.previous {
+                            out.push(Item::Delete(m.clone(), p.id));
+                        }
+                    }
+                },
             }
         }
+        out.sort();
+        out.dedup();
         return out;
+    }
+
+    fn chain_items(&self, t: &NodeId, out: &mut Vec<Item>) {
+        let w = &self.work[t];
+        if !w.active() {
+            out.push(Item::Plan(t.clone()));
+            return;
+        }
+        match w.plan {
+            None => {
+                out.push(Item::Plan(t.clone()));
+                return;
+            },
+            Some(Plan::Clean) => { },
+            Some(_) if !w.acted => {
+                out.push(Item::Act(t.clone()));
+                return;
+            },
+            Some(_) => { },
+        }
+        if !self.settled_with_expiring(t) {
+            return;
+        }
+        let Some(cur) = self.state.current(t) else {
+            return;
+        };
+        let def = cur.def.clone();
+        for (_, r) in self.expiring_refs(&def) {
+            self.chain_items(&r.node, out);
+        }
+    }
+
+    pub(super) fn demand(&mut self, item: &Item) -> bool {
+        let before = self.demands;
+        let d = self.deps(item);
+        for t in &d.chains {
+            self.demand_chain(t);
+        }
+        return self.demands != before;
+    }
+
+    fn demand_chain(&mut self, t: &NodeId) {
+        let w = self.work.get_mut(t).expect("referenced nodes are known");
+        if !w.active() {
+            w.demanded = true;
+            if !w.acted {
+                w.plan = None;
+                w.changed.clear();
+                w.forced = false;
+            }
+            self.demands += 1;
+            let d = w.def.descriptor.clone();
+            self.log(Event::Demanded {
+                node: t.clone(),
+                descriptor: d,
+            });
+            self.ensure_deposed(t);
+            self.touch(t);
+        }
+        if !self.settled_with_expiring(t) {
+            return;
+        }
+        let Some(cur) = self.state.current(t) else {
+            return;
+        };
+        let def = cur.def.clone();
+        for (_, r) in self.expiring_refs(&def) {
+            self.demand_chain(&r.node);
+        }
     }
 
     fn deps(&self, item: &Item) -> Deps {
@@ -203,143 +273,6 @@ impl Engine<'_> {
         return d;
     }
 
-    fn settled_with_expiring(&self, t: &NodeId) -> bool {
-        let w = &self.work[t];
-        let settled = match w.plan {
-            None => false,
-            Some(Plan::Clean) => true,
-            Some(_) => w.acted,
-        };
-        if !settled {
-            return false;
-        }
-        let Some(cur) = self.state.current(t) else {
-            return false;
-        };
-        return !self.live.contains_key(&cur.id) && self.node_has_expiring(t);
-    }
-
-    fn chain_items(&self, t: &NodeId, out: &mut Vec<Item>) {
-        let w = &self.work[t];
-        if !w.active() {
-            out.push(Item::Plan(t.clone()));
-            return;
-        }
-        match w.plan {
-            None => {
-                out.push(Item::Plan(t.clone()));
-                return;
-            },
-            Some(Plan::Clean) => { },
-            Some(_) if !w.acted => {
-                out.push(Item::Act(t.clone()));
-                return;
-            },
-            Some(_) => { },
-        }
-        if !self.settled_with_expiring(t) {
-            return;
-        }
-        let Some(cur) = self.state.current(t) else {
-            return;
-        };
-        let def = cur.def.clone();
-        for (_, r) in self.expiring_refs(&def) {
-            self.chain_items(&r.node, out);
-        }
-    }
-
-    pub(super) fn blockers(&self, item: &Item) -> Vec<Item> {
-        let d = self.deps(item);
-        let mut out = d.items;
-        for t in &d.chains {
-            self.chain_items(t, &mut out);
-        }
-        for ev in &d.events {
-            let m = ev.node().clone();
-            let Some(w) = self.work.get(&m) else {
-                continue;
-            };
-            if w.plan.is_none() {
-                out.push(Item::Plan(m));
-                continue;
-            }
-            match ev {
-                EventRef::Node(_) => {
-                    if w.plan != Some(Plan::Clean) && w.active() && !w.acted {
-                        out.push(Item::Act(m));
-                    }
-                },
-                EventRef::Delete(_) => {
-                    if let Some(sc) = w.start_current {
-                        let live = self.state.nodes.get(&m).is_some_and(|ns| ns.instance(sc).is_some());
-                        if live && (w.deposed_now == Some(sc) || !w.wanted) {
-                            out.push(Item::Delete(m, sc));
-                        }
-                    }
-                },
-                EventRef::PreviousDelete(_) => {
-                    if let Some(ns) = self.state.nodes.get(&m) {
-                        for p in &ns.previous {
-                            out.push(Item::Delete(m.clone(), p.id));
-                        }
-                    }
-                },
-            }
-        }
-        out.sort();
-        out.dedup();
-        return out;
-    }
-
-    pub(super) fn demand(&mut self, item: &Item) -> bool {
-        let before = self.demands;
-        let d = self.deps(item);
-        for t in &d.chains {
-            self.demand_chain(t);
-        }
-        return self.demands != before;
-    }
-
-    fn demand_chain(&mut self, t: &NodeId) {
-        let w = self.work.get_mut(t).expect("referenced nodes are known");
-        if !w.active() {
-            w.demanded = true;
-            if !w.acted {
-                w.plan = None;
-                w.changed.clear();
-                w.forced = false;
-            }
-            self.demands += 1;
-            let d = w.def.descriptor.clone();
-            self.log(Event::Demanded {
-                node: t.clone(),
-                descriptor: d,
-            });
-            self.ensure_deposed(t);
-            self.touch(t);
-        }
-        if !self.settled_with_expiring(t) {
-            return;
-        }
-        let Some(cur) = self.state.current(t) else {
-            return;
-        };
-        let def = cur.def.clone();
-        for (_, r) in self.expiring_refs(&def) {
-            self.demand_chain(&r.node);
-        }
-    }
-
-    pub(super) fn holds_deposed(&self, reader: &NodeId, target: &NodeId) -> bool {
-        let Some(deposed) = self.work[target].deposed_now else {
-            return false;
-        };
-        return self.state.current(reader).is_some_and(|cur| {
-            return cur.refs.iter().any(|r| r.strong && &r.node == target && r.instance == Some(deposed));
-        });
-    }
-
     pub(super) fn ensure_deposed(&mut self, n: &NodeId) {
         let w = &self.work[n];
         if !w.active() || w.plan != Some(Plan::Replace) || w.deposed_now.is_some() || w.acted {
@@ -358,6 +291,79 @@ impl Engine<'_> {
             });
             self.touch(n);
         }
+    }
+
+    pub(super) fn gc_candidates(&self) -> Vec<Item> {
+        let mut out = Vec::new();
+        for (n, w) in &self.work {
+            if w.wanted || !w.demanded {
+                continue;
+            }
+            let settled = match w.plan {
+                None => false,
+                Some(Plan::Clean) => true,
+                Some(_) => w.acted,
+            };
+            if !settled {
+                continue;
+            }
+            if let Some(c) = self.state.current(n) {
+                out.push(Item::Delete(n.clone(), c.id));
+            }
+        }
+        return out;
+    }
+
+    pub(super) fn holds_deposed(&self, reader: &NodeId, target: &NodeId) -> bool {
+        let Some(deposed) = self.work[target].deposed_now else {
+            return false;
+        };
+        return self.state.current(reader).is_some_and(|cur| {
+            return cur.refs.iter().any(|r| r.strong && &r.node == target && r.instance == Some(deposed));
+        });
+    }
+
+    pub(super) fn is_pending(&self, item: &Item) -> bool {
+        return match item {
+            Item::Plan(n) => self.work[n].plan.is_none(),
+            Item::Act(n) => {
+                let w = &self.work[n];
+                return matches!(w.plan, Some(p) if p != Plan:: Clean) && w.active() && !w.acted;
+            },
+            Item::Delete(n, i) => {
+                if !self.mode.deletes() {
+                    return false;
+                }
+                let Some(ns) = self.state.nodes.get(n) else {
+                    return false;
+                };
+                if ns.instance(*i).is_none() {
+                    return false;
+                }
+                let is_current = ns.current.as_ref().is_some_and(|c| c.id == *i);
+                return !is_current || !self.work[n].active();
+            },
+            Item::Refresh(n, i) => {
+                let exists = self.state.nodes.get(n).is_some_and(|ns| ns.instance(*i).is_some());
+                return exists && !self.refreshed.contains(i) && !self.live.contains_key(i);
+            },
+        };
+    }
+
+    fn settled_with_expiring(&self, t: &NodeId) -> bool {
+        let w = &self.work[t];
+        let settled = match w.plan {
+            None => false,
+            Some(Plan::Clean) => true,
+            Some(_) => w.acted,
+        };
+        if !settled {
+            return false;
+        }
+        let Some(cur) = self.state.current(t) else {
+            return false;
+        };
+        return !self.live.contains_key(&cur.id) && self.node_has_expiring(t);
     }
 
     pub(super) fn stall_error(&self) -> Option<ApplyError> {
@@ -406,10 +412,10 @@ impl Engine<'_> {
                 adj: &'a [Vec<usize>],
                 index: Vec<Option<usize>>,
                 low: Vec<usize>,
-                on_stack: Vec<bool>,
-                stack: Vec<usize>,
                 next: usize,
+                on_stack: Vec<bool>,
                 out: Vec<Vec<usize>>,
+                stack: Vec<usize>,
             }
 
             fn strong(t: &mut T, v: usize) {

@@ -1,29 +1,33 @@
-use std::collections::HashMap;
-use sha2::{
-    Digest,
-    Sha256,
-};
-use crate::error::ApplyError;
-use crate::node::{
-    FieldOverride,
-    NodeDef,
-    NodeId,
-    TypeId,
-};
-use crate::resource::{
-    Registry,
-    Schema,
-};
-use crate::state::{
-    Redaction,
-    State,
-};
-use crate::value::{
-    Expr,
-    Hash,
-    Path,
-    Seg,
-    Value,
+use {
+    crate::{
+        error::ApplyError,
+        node::{
+            FieldOverride,
+            NodeDef,
+            NodeId,
+            TypeId,
+        },
+        resource::{
+            Registry,
+            Schema,
+        },
+        state::{
+            Redaction,
+            State,
+        },
+        value::{
+            Expr,
+            Hash,
+            Path,
+            Seg,
+            Value,
+        },
+    },
+    sha2::{
+        Digest,
+        Sha256,
+    },
+    std::collections::HashMap,
 };
 
 pub fn fresh_salt() -> String {
@@ -32,57 +36,8 @@ pub fn fresh_salt() -> String {
     return hex(&salt);
 }
 
-pub fn salted_hash(salt: &str, v: &Value) -> Hash {
-    let mut h = Sha256::new();
-    h.update(salt.as_bytes());
-    h.update(b"\n");
-    h.update(v.to_string().as_bytes());
-    return Hash(hex(&h.finalize()));
-}
-
-pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError> {
-    if let Some(r) = &state.redaction {
-        let mut out = state.clone();
-        out.redaction = Some(r.clone());
-        return Ok(out);
-    }
-    let redaction = Redaction { salt: fresh_salt() };
-    let mut schemas: HashMap<TypeId, Schema> = HashMap::new();
-    for ns in state.nodes.values() {
-        for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
-            if !schemas.contains_key(&d.type_id) {
-                schemas.insert(d.type_id.clone(), registry.schema(&d.type_id)?);
-            }
-        }
-    }
-    let type_of = |node: &NodeId| -> Option<&Schema> {
-        return state.nodes.get(node).map(|ns| &schemas[&ns.def.type_id]);
-    };
-    let mut out = state.clone();
-    for (id, ns) in &mut out.nodes {
-        let src = &state.nodes[id];
-        if let Some(li) = &src.last_inputs {
-            ns.last_inputs = Some(redact_inputs(&redaction, &schemas, &type_of, &src.def, li));
-        }
-        for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
-            let schema = &schemas[&inst.def.type_id];
-            inst.inputs = redact_inputs(&redaction, &schemas, &type_of, &inst.def, &inst.inputs);
-            redact_def(&redaction, &schemas, &mut inst.def);
-            let mut outputs = inst.outputs.clone();
-            for (p, v) in inst.outputs.leaves() {
-                if schema.output_sensitive(&p) && !v.is_marker() {
-                    outputs.set(&p, redaction.redact(&v));
-                }
-            }
-            inst.outputs = outputs;
-            if !inst.provider_state.is_null() {
-                inst.provider_state = redaction.redact(&inst.provider_state);
-            }
-        }
-        redact_def(&redaction, &schemas, &mut ns.def);
-    }
-    out.redaction = Some(redaction);
-    return Ok(out);
+fn hex(bytes: &[u8]) -> String {
+    return bytes.iter().map(|b| format!("{b:02x}")).collect();
 }
 
 fn redact_def(r: &Redaction, schemas: &HashMap<TypeId, Schema>, def: &mut NodeDef) {
@@ -160,11 +115,60 @@ fn redact_inputs<
     return out;
 }
 
-impl Redaction {
-    pub fn redact(&self, v: &Value) -> Value {
-        return Value::Redacted(self.hash(v));
-    }
+pub fn salted_hash(salt: &str, v: &Value) -> Hash {
+    let mut h = Sha256::new();
+    h.update(salt.as_bytes());
+    h.update(b"\n");
+    h.update(v.to_string().as_bytes());
+    return Hash(hex(&h.finalize()));
+}
 
+pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError> {
+    if let Some(r) = &state.redaction {
+        let mut out = state.clone();
+        out.redaction = Some(r.clone());
+        return Ok(out);
+    }
+    let redaction = Redaction { salt: fresh_salt() };
+    let mut schemas: HashMap<TypeId, Schema> = HashMap::new();
+    for ns in state.nodes.values() {
+        for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
+            if !schemas.contains_key(&d.type_id) {
+                schemas.insert(d.type_id.clone(), registry.schema(&d.type_id)?);
+            }
+        }
+    }
+    let type_of = |node: &NodeId| -> Option<&Schema> {
+        return state.nodes.get(node).map(|ns| &schemas[&ns.def.type_id]);
+    };
+    let mut out = state.clone();
+    for (id, ns) in &mut out.nodes {
+        let src = &state.nodes[id];
+        if let Some(li) = &src.last_inputs {
+            ns.last_inputs = Some(redact_inputs(&redaction, &schemas, &type_of, &src.def, li));
+        }
+        for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+            let schema = &schemas[&inst.def.type_id];
+            inst.inputs = redact_inputs(&redaction, &schemas, &type_of, &inst.def, &inst.inputs);
+            redact_def(&redaction, &schemas, &mut inst.def);
+            let mut outputs = inst.outputs.clone();
+            for (p, v) in inst.outputs.leaves() {
+                if schema.output_sensitive(&p) && !v.is_marker() {
+                    outputs.set(&p, redaction.redact(&v));
+                }
+            }
+            inst.outputs = outputs;
+            if !inst.provider_state.is_null() {
+                inst.provider_state = redaction.redact(&inst.provider_state);
+            }
+        }
+        redact_def(&redaction, &schemas, &mut ns.def);
+    }
+    out.redaction = Some(redaction);
+    return Ok(out);
+}
+
+impl Redaction {
     pub fn hash(&self, v: &Value) -> Hash {
         return salted_hash(&self.salt, v);
     }
@@ -172,8 +176,8 @@ impl Redaction {
     pub fn matches(&self, marker: &Value, v: &Value) -> bool {
         return marker.redacted().is_some_and(|h| *h == self.hash(v));
     }
-}
 
-fn hex(bytes: &[u8]) -> String {
-    return bytes.iter().map(|b| format!("{b:02x}")).collect();
+    pub fn redact(&self, v: &Value) -> Value {
+        return Value::Redacted(self.hash(v));
+    }
 }
