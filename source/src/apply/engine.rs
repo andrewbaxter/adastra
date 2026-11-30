@@ -73,7 +73,6 @@ use {
         diff::{
             Salts,
             diff,
-            mirror_outputs,
             partial_value,
         },
         ready::{
@@ -415,11 +414,12 @@ impl<'a> Engine<'a> {
         return Ok(None);
     }
 
-    pub(super) fn ctx(&self, n: &NodeId) -> OpContext {
+    pub(super) fn ctx(&self, n: &NodeId, provider_config: Value) -> OpContext {
         return OpContext {
             node: n.clone(),
             descriptor: self.descriptor(n),
             dry: self.dry(),
+            provider_config: provider_config,
         };
     }
 
@@ -650,7 +650,7 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let mut next: Vec<NodeId> = Vec::new();
-            for expr in [&w.def.inputs, &w.def.delete_params] {
+            for expr in [&w.def.inputs, &w.def.delete_params, &w.def.provider_config] {
                 next.extend(expr.strong_ref_nodes());
             }
             if let Some(x) = self.expansion_of(&id) {
@@ -868,7 +868,7 @@ impl<'a> Engine<'a> {
             }
             for (p, r) in self.expiring_refs(&def) {
                 if !active || pre.contains_key(&p) ||
-                    schema.input_policy(&p, &def.overrides) == ChangePolicy::Inert {
+                    schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert {
                     continue;
                 }
                 let t = &self.work[&r.node];
@@ -912,37 +912,37 @@ impl<'a> Engine<'a> {
                     } else {
                         let mut changed = Vec::new();
                         diff(&salts, Some(&cur.inputs), &partial, &mut Path::root(), &mut changed);
-                        effective =
-                            changed
-                                .into_iter()
-                                .filter(|c| schema.input_policy(&c.path, &def.overrides) != ChangePolicy::Inert)
-                                .map(|mut c| {
-                                    let base = c.path.clone();
-                                    let touches = |v: &Option<Value>| {
-                                        return v.as_ref().is_some_and(|v| {
-                                            return v.leaves().into_iter().any(|(p, _)| {
-                                                let mut full = base.clone();
-                                                full.0.extend(p.0);
-                                                return self.sensitive_at(&def, &full);
-                                            });
-                                        });
-                                    };
-                                    c.sensitive =
-                                        self.sensitive_at(&def, &base) || touches(&c.before) || touches(&c.after);
-                                    if c.sensitive {
-                                        for v in [&mut c.before, &mut c.after].into_iter().flatten() {
-                                            if !v.is_unknown() {
-                                                *v = Value::String("<redacted>".into());
-                                            }
-                                        }
+                        let mut acting = Vec::new();
+                        for c in changed {
+                            if schema.input_policy(&def.id, &c.path, &def.overrides)? != ChangePolicy::Inert {
+                                acting.push(c);
+                            }
+                        }
+                        effective = acting.into_iter().map(|mut c| {
+                            let base = c.path.clone();
+                            let touches = |v: &Option<Value>| {
+                                return v.as_ref().is_some_and(|v| {
+                                    return v.leaves().into_iter().any(|(p, _)| {
+                                        let mut full = base.clone();
+                                        full.0.extend(p.0);
+                                        return self.sensitive_at(&def, &full);
+                                    });
+                                });
+                            };
+                            c.sensitive = self.sensitive_at(&def, &base) || touches(&c.before) || touches(&c.after);
+                            if c.sensitive {
+                                for v in [&mut c.before, &mut c.after].into_iter().flatten() {
+                                    if !v.is_unknown() {
+                                        *v = Value::String("<redacted>".into());
                                     }
-                                    return c;
-                                })
-                                .collect();
+                                }
+                            }
+                            return c;
+                        }).collect();
                         if forced {
                             Plan::Replace
                         } else {
-                            match self.classify(&def, &effective) {
+                            match self.classify(&def, &effective)? {
                                 None => Plan::Clean,
                                 Some(ChangePolicy::Update) => Plan::Update,
                                 Some(_) => Plan::Replace,
@@ -955,7 +955,7 @@ impl<'a> Engine<'a> {
                         Some(s) if s.last_inputs.is_some() && s.def.type_id == def.type_id => {
                             let mut changed = Vec::new();
                             diff(&salts, s.last_inputs.as_ref(), &partial, &mut Path::root(), &mut changed);
-                            self.classify(&def, &changed).is_some()
+                            self.classify(&def, &changed)?.is_some()
                         },
                         _ => true,
                     };
@@ -997,7 +997,8 @@ impl<'a> Engine<'a> {
                         ApplyError::Corrupt(format!("{n} is planned as an expansion but is not an expander")),
                     );
                 };
-                let ctx = self.ctx(n);
+                let provider_config = self.resolve_live(&def.provider_config).await?;
+                let ctx = self.ctx(n, provider_config);
                 let expansion = ex.expand(&ctx, &json).await.map_err(|e| self.op_err(n, Op::Expand, e))?;
                 let parent = n;
                 let (defs, expanded) = {
@@ -1033,6 +1034,7 @@ impl<'a> Engine<'a> {
                         def.id = placed.clone();
                         relocate(&mut def.inputs, &place);
                         relocate(&mut def.delete_params, &place);
+                        relocate(&mut def.provider_config, &place);
                         def.edges = def.edges.into_iter().map(|e| {
                             let move_ev = |ev: EventRef| -> EventRef {
                                 return match ev {
@@ -1108,7 +1110,7 @@ impl<'a> Engine<'a> {
                         let schema = self.schema_for(&def.type_id).clone();
                         let expiring = self.expiring_refs(&def);
                         for (p, _) in inputs.leaves() {
-                            if schema.input_policy(&p, &def.overrides) == ChangePolicy::Inert &&
+                            if schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert &&
                                 !expiring.iter().any(|(q, _)| p.starts_with(q)) &&
                                 let Some(v) = cur.inputs.at(&p) {
                                 inputs.set(&p, v.clone());
@@ -1206,7 +1208,8 @@ impl<'a> Engine<'a> {
                     Kind::Expander(_) => None,
                 },
             };
-            let ctx = self.ctx(p.node());
+            let provider_config = self.resolve_live(&def.provider_config).await?;
+            let ctx = self.ctx(p.node(), provider_config);
             jobs.push((p, ty, ctx));
         }
         for (p, _, _) in &jobs {
@@ -1242,8 +1245,14 @@ impl<'a> Engine<'a> {
                     (Prepared::Update { cur, inputs, view, .. }, Some(ty)) => {
                         let (Some(json), Some(view)) = (inputs.to_json(), view) else {
                             if dry {
+                                let mut outputs = cur.outputs.clone();
+                                for (p, v) in inputs.leaves() {
+                                    if cur.outputs.at(&p).is_some() {
+                                        outputs.set(&p, v);
+                                    }
+                                }
                                 return Ok(Outcome::Updated(Created {
-                                    outputs: mirror_outputs(&cur.outputs, inputs),
+                                    outputs: outputs,
                                     provider_state: cur.provider_state.clone(),
                                 }));
                             }

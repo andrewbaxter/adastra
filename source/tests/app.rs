@@ -128,7 +128,7 @@ impl ResourceType for Live {
     }
 
     fn schema(&self) -> Schema {
-        return Schema::new(ChangePolicy::Update);
+        return Schema::new().input(Pattern::root(), ChangePolicy::Update);
     }
 
     async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
@@ -184,7 +184,7 @@ impl ResourceType for Waits {
     }
 
     fn schema(&self) -> Schema {
-        return Schema::new(ChangePolicy::Update);
+        return Schema::new().input(Pattern::root(), ChangePolicy::Update);
     }
 
     async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {

@@ -39,7 +39,12 @@ async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_ar
                 );
             return Graph::new()
                 .node(if dbc {
-                    net.after(EventRef::PreviousDelete(NodeId::new("net")))
+                    net.edge(
+                        Edge::new(
+                            EventRef::Node(NodeId::new("net")),
+                            EventRef::PreviousDelete(NodeId::new("net")),
+                        ),
+                    )
                 } else {
                     net
                 })
@@ -212,9 +217,9 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
             TypeId::new("fw"),
             Mock::new(
                 &cloud,
-                Schema::new(
-                    ChangePolicy::Update,
-                ).input(Pattern::from("rules").any().key("port"), ChangePolicy::Replace),
+                Schema::new()
+                    .input(Pattern::root(), ChangePolicy::Update)
+                    .input(Pattern::from("rules").any().key("port"), ChangePolicy::Replace),
             ),
         )
         .unwrap();
@@ -271,7 +276,12 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
 
 fn named_registry(cloud: &Arc<Cloud>) -> Registry {
     let mut reg = Registry::new();
-    reg.register_untyped(TypeId::new("named"), Mock::new(cloud, Schema::new(ChangePolicy::Replace))).unwrap();
+    reg
+        .register_untyped(
+            TypeId::new("named"),
+            Mock::new(cloud, Schema::new().input(Pattern::root(), ChangePolicy::Replace)),
+        )
+        .unwrap();
     return reg;
 }
 
@@ -570,11 +580,6 @@ async fn state_version_and_cancellation() {
     flag.store(false, Ordering::SeqCst);
     apply_with(&g, &mut state, &reg, &Options::default().log(Log::silent()).cancel(flag)).await.unwrap();
     assert!(state.current(&NodeId::new("a")).is_some());
-    let mut older = state.to_json();
-    older["version"] = json!(3);
-    older["nodes"]["a"]["def"].as_object_mut().unwrap().remove("inline");
-    older["nodes"]["a"]["current"]["def"].as_object_mut().unwrap().remove("inline");
-    assert_eq!(State::from_json(older).unwrap(), state, "version 3 states gain empty inline fields");
     cloud.fail_once("update a");
     let g2 =
         Graph
@@ -593,13 +598,19 @@ async fn type_change_diff_redacts_sensitive_inputs() {
     reg
         .register_untyped(
             TypeId::new("t1"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).sensitive_input("password"),
+            ),
         )
         .unwrap();
     reg
         .register_untyped(
             TypeId::new("t2"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).sensitive_input("password"),
+            ),
         )
         .unwrap();
     let mut state = State::new();

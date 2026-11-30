@@ -1,8 +1,6 @@
 use {
     crate::schema::{
-        Field,
         Maskoid,
-        PROVIDER_KEY,
         ResourceDescription,
         SchemaError,
         fields,
@@ -29,43 +27,64 @@ pub(crate) fn camel(resource_type: &str) -> String {
     return out;
 }
 
-fn doc_lines(description: Option<&str>, notes: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(d) = description {
-        out.extend(d.lines().map(|l| l.replace("```", "` ` `")));
-        out.push(String::new());
-    }
-    out.extend(notes.iter().cloned());
-    return out;
-}
-
 pub(crate) fn emit(desc: &ResourceDescription, shared_provider: Option<&str>) -> Result<String, SchemaError> {
     let type_id = desc.type_id().to_string();
     let name = camel(&desc.resource_type);
-    let provider_name = shared_provider.map(|p| format!("super::{p}")).unwrap_or_else(|| format!("{name}Provider"));
-    let inputs_name = format!("{name}Inputs");
-    let fields_name = format!("{name}Fields");
+    let provider_name = shared_provider.map(str::to_string).unwrap_or_else(|| format!("{name}Provider"));
     let outputs_name = format!("{name}Outputs");
-    let refs_name = format!("{name}Refs");
     let mut e = Emitter {
         out: String::new(),
         nested: Vec::new(),
     };
     if shared_provider.is_none() {
-        e.record(&provider_name, &format!("{provider_name}Fields"), &desc.provider, true, &[], false)?;
+        e.record(&provider_name, "", &desc.provider, true, false)?;
         e.drain_nested()?;
     }
-    e.record(&inputs_name, &fields_name, &desc.params, true, &[(PROVIDER_KEY, &provider_name)], false)?;
+    let params = e.members(&desc.params, &format!("{name}Inputs"), true)?;
     e.drain_nested()?;
-    e.record(&outputs_name, &refs_name, &desc.state, false, &[], desc.is_data_source())?;
+    e.record(&outputs_name, &format!("{name}Ref"), &desc.state, false, desc.is_data_source())?;
     e.drain_nested()?;
     let o = &mut e.out;
+    let _ = writeln!(o, "/// The required configuration of a `{}` node.", desc.resource_type);
+    let _ = writeln!(o, "pub struct Build{name} {{");
+    let _ = writeln!(o, "    pub id: ::adastra::NodeId,");
+    let _ = writeln!(o, "    /// Human-readable, shown in logs.");
+    let _ = writeln!(o, "    pub descriptor: String,");
+    let _ = writeln!(o, "    /// Provider configuration: credentials, region, ...");
+    let _ = writeln!(o, "    pub provider: ::adastra::Field<{provider_name}>,");
+    for m in params.iter().filter(|m| !m.optional) {
+        for line in &m.docs {
+            let _ = writeln!(o, "    /// {line}");
+        }
+        let _ =
+            writeln!(o, "    pub {}: ::adastra::Field<{}>,", ident(&m.key, &["id", "descriptor", "provider"]), m.ty);
+    }
+    let _ = writeln!(o, "}}");
+    let _ = writeln!(o);
+    let _ = writeln!(o, "impl Build{name} {{");
+    let _ = writeln!(o, "    pub fn build(self) -> {name} {{");
     let _ =
         writeln!(
             o,
-            "/// Builder for `{}` nodes. [`Self::build`] adds the node to a graph; `.into()` gives the bare definition.",
-            desc.resource_type
+            "        let def = ::adastra::NodeDef::new::<::adastra::Json>(self.id, self.descriptor, ::adastra::TypeId::new({type_id:?}), ::adastra::Expr::default())"
         );
+    let _ = writeln!(o, "            .provider_config::<{provider_name}>(self.provider)");
+    for m in params.iter().filter(|m| !m.optional) {
+        let _ =
+            writeln!(
+                o,
+                "            .input::<{}>({:?}, self.{})",
+                m.ty,
+                m.key,
+                ident(&m.key, &["id", "descriptor", "provider"])
+            );
+    }
+    let _ = writeln!(o, "            ;");
+    let _ = writeln!(o, "        {name} {{ def }}");
+    let _ = writeln!(o, "    }}");
+    let _ = writeln!(o, "}}");
+    let _ = writeln!(o);
+    let _ = writeln!(o, "/// A `{}` node being configured; [`Self::add`] puts it in a graph.", desc.resource_type);
     let _ = writeln!(o, "#[derive(Clone, Debug)]");
     let _ = writeln!(o, "pub struct {name} {{");
     let _ = writeln!(o, "    def: ::adastra::NodeDef,");
@@ -73,62 +92,41 @@ pub(crate) fn emit(desc: &ResourceDescription, shared_provider: Option<&str>) ->
     let _ = writeln!(o);
     let _ = writeln!(o, "impl {name} {{");
     let _ = writeln!(o, "    pub const TYPE_ID: &'static str = {type_id:?};");
-    let _ = writeln!(o, "    pub const RESOURCE_TYPE: &'static str = {:?};", desc.resource_type);
     let _ = writeln!(o);
-    let _ =
-        writeln!(
-            o,
-            "    /// A node with the given id, human-readable descriptor (shown in logs), and provider configuration (credentials, region, ...)."
-        );
-    let _ =
-        writeln!(
-            o,
-            "    pub fn new(id: ::adastra::NodeId, descriptor: impl Into<String>, provider: impl Into<::adastra::Field<{provider_name}>>) -> Self {{"
-        );
-    let _ =
-        writeln!(
-            o,
-            "        Self {{ def: ::adastra::NodeDef::new(id, descriptor, ::adastra::TypeId::new(Self::TYPE_ID), ::adastra::Expr::default()).input({PROVIDER_KEY:?}, provider) }}"
-        );
-    let _ = writeln!(o, "    }}");
-    let _ = writeln!(o);
-    for f in fields(&desc.params, &inputs_name)? {
-        let method = ident(f.name, &["new", "set", "with", "id", "build", PROVIDER_KEY]);
-        let mut scratch = Emitter {
-            out: String::new(),
-            nested: Vec::new(),
-        };
-        let ty = scratch.rust_type(f.maskoid, &format!("{inputs_name}{}", camel(f.name)), true)?;
-        for line in doc_lines(f.description, &f.maskoid_notes()) {
+    for m in params.iter().filter(|m| m.optional) {
+        for line in &m.docs {
             let _ = writeln!(o, "    /// {line}");
         }
-        if f.deprecated {
-            let _ = writeln!(o, "    /// Deprecated.");
-        }
-        let _ = writeln!(o, "    pub fn {method}(self, value: impl Into<::adastra::Field<{ty}>>) -> Self {{");
-        let _ = writeln!(o, "        Self {{ def: self.def.input::<{ty}>({:?}, value) }}", f.name);
+        let _ =
+            writeln!(
+                o,
+                "    pub fn {}(self, value: impl Into<::adastra::Field<{}>>) -> Self {{",
+                ident(&format!("set_{}", m.key), &[]),
+                m.ty
+            );
+        let _ = writeln!(o, "        Self {{ def: self.def.input::<{}>({:?}, value) }}", m.ty, m.key);
         let _ = writeln!(o, "    }}");
         let _ = writeln!(o);
     }
-    let _ = writeln!(o, "    /// Set any attribute by name, for attributes this schema does not know.");
-    let _ = writeln!(o, "    pub fn set(self, name: &str, value: ::adastra::Expr) -> Self {{");
-    let _ = writeln!(o, "        Self {{ def: self.def.input::<::adastra::Json>(name, value) }}");
+    let _ = writeln!(o, "    pub fn edge(self, edge: ::adastra::Edge) -> Self {{");
+    let _ = writeln!(o, "        Self {{ def: self.def.edge(edge) }}");
     let _ = writeln!(o, "    }}");
     let _ = writeln!(o);
-    let _ = writeln!(o, "    /// Adjust the node definition: descriptor, delete parameters, overrides, edges.");
     let _ =
-        writeln!(o, "    pub fn with(mut self, f: impl FnOnce(::adastra::NodeDef) -> ::adastra::NodeDef) -> Self {{");
-    let _ = writeln!(o, "        self.def = f(self.def);");
-    let _ = writeln!(o, "        self");
+        writeln!(
+            o,
+            "    pub fn policy(self, path: impl Into<::adastra::Pattern>, policy: ::adastra::ChangePolicy) -> Self {{"
+        );
+    let _ = writeln!(o, "        Self {{ def: self.def.policy(path, policy) }}");
     let _ = writeln!(o, "    }}");
     let _ = writeln!(o);
-    let _ = writeln!(o, "    pub fn id(&self) -> &::adastra::NodeId {{");
-    let _ = writeln!(o, "        &self.def.id");
+    let _ = writeln!(o, "    pub fn sensitive(self, path: impl Into<::adastra::Pattern>) -> Self {{");
+    let _ = writeln!(o, "        Self {{ def: self.def.sensitive(path) }}");
     let _ = writeln!(o, "    }}");
     let _ = writeln!(o);
     let _ = writeln!(o, "    /// Adds the node to the graph as a root and returns references to its outputs.");
-    let _ = writeln!(o, "    pub fn build(self, graph: &mut ::adastra::Graph) -> {refs_name} {{");
-    let _ = writeln!(o, "        let refs = <{refs_name} as ::adastra::Refs>::of(self.def.id.clone());");
+    let _ = writeln!(o, "    pub fn add(self, graph: &mut ::adastra::Graph) -> {name}Ref {{");
+    let _ = writeln!(o, "        let refs = <{name}Ref as ::adastra::Refs>::of(self.def.id.clone());");
     let _ = writeln!(o, "        graph.add_root(self.def);");
     let _ = writeln!(o, "        refs");
     let _ = writeln!(o, "    }}");
@@ -150,55 +148,42 @@ struct Emitter<'a> {
 impl<'a> Emitter<'a> {
     fn drain_nested(&mut self) -> Result<(), SchemaError> {
         while let Some(r) = self.nested.pop() {
-            let companion = format!("{}{}", r.name, if r.input {
-                "Fields"
-            } else {
-                "Refs"
-            });
-            self.record(&r.name, &companion, r.maskoid, r.input, &[], false)?;
+            let refs = format!("{}Ref", r.name);
+            self.record(&r.name, &refs, r.maskoid, r.input, false)?;
         }
         return Ok(());
     }
 
-    fn record(
-        &mut self,
-        name: &str,
-        companion: &str,
-        maskoid: &'a Maskoid,
-        input: bool,
-        extra: &[(&str, &str)],
-        expiring: bool,
-    ) -> Result<(), SchemaError> {
-        struct Member {
-            docs: Vec<String>,
-            ident: String,
-            key: String,
-            optional: bool,
-            ref_ty: String,
-            sensitive: bool,
-            ty: String,
-        }
-
+    fn members(&mut self, maskoid: &'a Maskoid, name: &str, input: bool) -> Result<Vec<Member>, SchemaError> {
         let mut members: Vec<Member> = Vec::new();
-        for (key, ty) in extra {
-            members.push(Member {
-                ident: key.to_string(),
-                key: key.to_string(),
-                ty: ty.to_string(),
-                ref_ty: String::new(),
-                docs: Vec::new(),
-                optional: false,
-                sensitive: false,
-            });
-        }
         for f in fields(maskoid, name)? {
             let hint = format!("{name}{}", camel(f.name));
-            let mut docs = doc_lines(f.description, &f.maskoid_notes());
+            let mut docs = Vec::new();
+            if let Some(d) = f.description {
+                docs.extend(d.lines().map(|l| l.replace("```", "` ` `")));
+                docs.push(String::new());
+            }
+            docs.push(format!("Shape: {}.", shape(f.maskoid)));
+            let mut flags = Vec::new();
+            if f.optional {
+                flags.push("optional");
+            }
+            if f.computed {
+                flags.push("computed if omitted");
+            }
+            if f.sensitive {
+                flags.push("sensitive");
+            }
+            if f.write_only {
+                flags.push("write-only");
+            }
+            if !flags.is_empty() {
+                docs.push(format!("Flags: {}.", flags.join(", ")));
+            }
             if f.deprecated {
                 docs.push("Deprecated.".to_string());
             }
             members.push(Member {
-                ident: ident(f.name, &[]),
                 key: f.name.to_string(),
                 ty: self.rust_type(f.maskoid, &hint, input)?,
                 ref_ty: if input {
@@ -211,6 +196,18 @@ impl<'a> Emitter<'a> {
                 sensitive: f.sensitive || f.write_only,
             });
         }
+        return Ok(members);
+    }
+
+    fn record(
+        &mut self,
+        name: &str,
+        refs: &str,
+        maskoid: &'a Maskoid,
+        input: bool,
+        expiring: bool,
+    ) -> Result<(), SchemaError> {
+        let members = self.members(maskoid, name, input)?;
         let o = &mut self.out;
         if let Maskoid::Record(r) = unwrap_option(maskoid) && let Some(d) = &r.description {
             for line in d.lines() {
@@ -223,10 +220,11 @@ impl<'a> Emitter<'a> {
             for line in &m.docs {
                 let _ = writeln!(o, "    /// {line}");
             }
-            if m.ident != m.key {
+            let member = ident(&m.key, &[]);
+            if member != m.key {
                 let _ = writeln!(o, "    #[serde(rename = {:?})]", m.key);
             }
-            let _ = writeln!(o, "    pub {}: {},", m.ident, m.ty);
+            let _ = writeln!(o, "    pub {member}: {},", m.ty);
         }
         let _ = writeln!(o, "}}");
         let _ = writeln!(o);
@@ -269,65 +267,61 @@ impl<'a> Emitter<'a> {
         let _ = writeln!(o, "}}");
         let _ = writeln!(o);
         if input {
-            let required: Vec<&Member> = members.iter().filter(|m| !m.optional).collect();
-            let derive_default = if required.is_empty() {
-                ", Default"
-            } else {
-                ""
-            };
-            let _ = writeln!(o, "/// The fields of a [`{name}`] as node inputs: literals or references.");
-            let _ = writeln!(o, "#[derive(Clone, Debug, PartialEq{derive_default})]");
-            let _ = writeln!(o, "pub struct {companion} {{");
-            for m in &members {
-                let _ = writeln!(o, "    pub {}: ::adastra::Field<{}>,", m.ident, m.ty);
+            let _ = writeln!(o, "/// The required fields of a [`{name}`].");
+            let _ = writeln!(o, "pub struct Build{name} {{");
+            for m in members.iter().filter(|m| !m.optional) {
+                let _ = writeln!(o, "    pub {}: ::adastra::Field<{}>,", ident(&m.key, &[]), m.ty);
             }
             let _ = writeln!(o, "}}");
             let _ = writeln!(o);
-            if !required.is_empty() {
-                let params: Vec<String> =
-                    required
-                        .iter()
-                        .map(|m| format!("{}: impl Into<::adastra::Field<{}>>", m.ident, m.ty))
-                        .collect();
-                let _ = writeln!(o, "impl {companion} {{");
-                let _ = writeln!(o, "    /// The required fields set, every optional field null.");
-                let _ = writeln!(o, "    pub fn new({}) -> Self {{", params.join(", "));
-                let _ = writeln!(o, "        Self {{");
-                for m in &members {
-                    if m.optional {
-                        let _ = writeln!(o, "            {}: ::adastra::Field::null(),", m.ident);
-                    } else {
-                        let _ = writeln!(o, "            {0}: {0}.into(),", m.ident);
-                    }
+            let _ = writeln!(o, "impl Build{name} {{");
+            let _ = writeln!(o, "    pub fn build(self) -> {name}Input {{");
+            let _ = writeln!(o, "        {name}Input {{");
+            let _ = writeln!(o, "            record: ::adastra::Field::<{name}>::record()");
+            for m in members.iter().filter(|m| !m.optional) {
+                let _ = writeln!(o, "                .field({:?}, self.{})", m.key, ident(&m.key, &[]));
+            }
+            let _ = writeln!(o, "                ,");
+            let _ = writeln!(o, "        }}");
+            let _ = writeln!(o, "    }}");
+            let _ = writeln!(o, "}}");
+            let _ = writeln!(o);
+            let _ = writeln!(o, "/// A [`{name}`] being configured; `.into()` gives the field value.");
+            let _ = writeln!(o, "pub struct {name}Input {{");
+            let _ = writeln!(o, "    record: ::adastra::Record<{name}>,");
+            let _ = writeln!(o, "}}");
+            let _ = writeln!(o);
+            let _ = writeln!(o, "impl {name}Input {{");
+            for m in members.iter().filter(|m| m.optional) {
+                for line in &m.docs {
+                    let _ = writeln!(o, "    /// {line}");
                 }
-                let _ = writeln!(o, "        }}");
+                let _ =
+                    writeln!(
+                        o,
+                        "    pub fn {}(self, value: impl Into<::adastra::Field<{}>>) -> Self {{",
+                        ident(&format!("set_{}", m.key), &[]),
+                        m.ty
+                    );
+                let _ = writeln!(o, "        let value: ::adastra::Field<{}> = value.into();", m.ty);
+                let _ = writeln!(o, "        Self {{ record: self.record.field({:?}, value) }}", m.key);
                 let _ = writeln!(o, "    }}");
-                let _ = writeln!(o, "}}");
-                let _ = writeln!(o);
             }
-            let _ = writeln!(o, "impl From<{companion}> for ::adastra::Field<{name}> {{");
-            let arg = if members.is_empty() {
-                "_f"
-            } else {
-                "f"
-            };
-            let _ = writeln!(o, "    fn from({arg}: {companion}) -> Self {{");
-            let _ = writeln!(o, "        ::adastra::Field::record()");
-            for m in &members {
-                let _ = writeln!(o, "            .field({:?}, f.{})", m.key, m.ident);
-            }
-            let _ = writeln!(o, "            .finish()");
+            let _ = writeln!(o, "}}");
+            let _ = writeln!(o);
+            let _ = writeln!(o, "impl From<{name}Input> for ::adastra::Field<{name}> {{");
+            let _ = writeln!(o, "    fn from(i: {name}Input) -> Self {{");
+            let _ = writeln!(o, "        i.record.finish()");
             let _ = writeln!(o, "    }}");
             let _ = writeln!(o, "}}");
         } else {
-            let _ =
-                writeln!(o, "/// Typed references to a [`{name}`]; see [`::adastra::Refs`] for the generic ones.");
+            let _ = writeln!(o, "/// Typed references to a [`{name}`].");
             let _ = writeln!(o, "#[derive(Clone, Debug, PartialEq, Eq)]");
-            let _ = writeln!(o, "pub struct {companion} {{");
+            let _ = writeln!(o, "pub struct {refs} {{");
             let _ = writeln!(o, "    base: ::adastra::RefBase,");
             let _ = writeln!(o, "}}");
             let _ = writeln!(o);
-            let _ = writeln!(o, "impl ::adastra::Refs for {companion} {{");
+            let _ = writeln!(o, "impl ::adastra::Refs for {refs} {{");
             let _ = writeln!(o, "    type Value = {name};");
             let _ = writeln!(o);
             let _ = writeln!(o, "    fn base(&self) -> &::adastra::RefBase {{");
@@ -340,20 +334,26 @@ impl<'a> Emitter<'a> {
             let _ = writeln!(o, "}}");
             let _ = writeln!(o);
             let _ = writeln!(o, "impl ::adastra::Referable for {name} {{");
-            let _ = writeln!(o, "    type Ref = {companion};");
-            let _ = writeln!(o, "    type OptionRef = {companion};");
+            let _ = writeln!(o, "    type Ref = {refs};");
+            let _ = writeln!(o, "    type OptionRef = {refs};");
             let _ = writeln!(o);
-            let _ = writeln!(o, "    fn reference(base: ::adastra::RefBase) -> {companion} {{");
-            let _ = writeln!(o, "        {companion} {{ base }}");
+            let _ = writeln!(o, "    fn reference(base: ::adastra::RefBase) -> {refs} {{");
+            let _ = writeln!(o, "        {refs} {{ base }}");
             let _ = writeln!(o, "    }}");
             let _ = writeln!(o);
-            let _ = writeln!(o, "    fn option_reference(base: ::adastra::RefBase) -> {companion} {{");
-            let _ = writeln!(o, "        {companion} {{ base }}");
+            let _ = writeln!(o, "    fn option_reference(base: ::adastra::RefBase) -> {refs} {{");
+            let _ = writeln!(o, "        {refs} {{ base }}");
+            let _ = writeln!(o, "    }}");
+            let _ = writeln!(o, "}}");
+            let _ = writeln!(o);
+            let _ = writeln!(o, "impl From<{refs}> for ::adastra::Field<{name}> {{");
+            let _ = writeln!(o, "    fn from(r: {refs}) -> Self {{");
+            let _ = writeln!(o, "        r.base.to_field()");
             let _ = writeln!(o, "    }}");
             let _ = writeln!(o, "}}");
             if !members.is_empty() {
                 let _ = writeln!(o);
-                let _ = writeln!(o, "impl {companion} {{");
+                let _ = writeln!(o, "impl {refs} {{");
                 for (i, m) in members.iter().enumerate() {
                     if i > 0 {
                         let _ = writeln!(o);
@@ -361,7 +361,7 @@ impl<'a> Emitter<'a> {
                     for line in &m.docs {
                         let _ = writeln!(o, "    /// {line}");
                     }
-                    let _ = writeln!(o, "    pub fn {}(&self) -> {} {{", m.ident, m.ref_ty);
+                    let _ = writeln!(o, "    pub fn {}(&self) -> {} {{", ident(&m.key, &[]), m.ref_ty);
                     let _ = writeln!(o, "        self.base.field::<{}>({:?})", m.ty, m.key);
                     let _ = writeln!(o, "    }}");
                 }
@@ -379,7 +379,7 @@ impl<'a> Emitter<'a> {
                 format!("::adastra::ListRef<{}>", self.rust_type(&e.element, hint, false)?)
             },
             Maskoid::StringMap(e) => format!("::adastra::MapRef<{}>", self.rust_type(&e.element, hint, false)?),
-            Maskoid::Record(_) => format!("{}Refs", self.rust_type(maskoid, hint, false)?),
+            Maskoid::Record(_) => format!("{}Ref", self.rust_type(maskoid, hint, false)?),
             _ if optional => format!("::adastra::Field<Option<{}>>", self.rust_type(maskoid, hint, false)?),
             _ => format!("::adastra::Field<{}>", self.rust_type(maskoid, hint, false)?),
         });
@@ -411,11 +411,7 @@ impl<'a> Emitter<'a> {
                 out
             },
             Maskoid::Record(_) => {
-                let name = format!("{hint}{}", if input {
-                    "Input"
-                } else {
-                    "Output"
-                });
+                let name = hint.to_string();
                 if !self.nested.iter().any(|r| r.name == name) {
                     self.nested.push(Record {
                         name: name.clone(),
@@ -460,21 +456,13 @@ pub fn generate_all(descs: &[ResourceDescription]) -> Result<String, SchemaError
             out: String::new(),
             nested: Vec::new(),
         };
-        e.record(&provider, &format!("{provider}Fields"), &first.provider, true, &[], false)?;
+        e.record(&provider, "", &first.provider, true, false)?;
         e.drain_nested()?;
         o.push_str(&e.out);
         shared = Some(provider);
     }
     for d in descs {
-        let _ = writeln!(o, "pub mod {} {{", ident(&d.resource_type.replace('.', "_"), &[]));
-        for line in emit(d, shared.as_deref())?.lines() {
-            if line.is_empty() {
-                let _ = writeln!(o);
-            } else {
-                let _ = writeln!(o, "    {line}");
-            }
-        }
-        let _ = writeln!(o, "}}");
+        o.push_str(&emit(d, shared.as_deref())?);
         let _ = writeln!(o);
     }
     let _ = writeln!(o, "/// Each resource type with the hash of the description it was generated from.");
@@ -566,31 +554,17 @@ pub(crate) fn ident(name: &str, reserved: &[&str]) -> String {
     return s;
 }
 
+struct Member {
+    docs: Vec<String>,
+    key: String,
+    optional: bool,
+    ref_ty: String,
+    sensitive: bool,
+    ty: String,
+}
+
 struct Record<'a> {
     input: bool,
     maskoid: &'a Maskoid,
     name: String,
-}
-
-impl Field<'_> {
-    fn maskoid_notes(&self) -> Vec<String> {
-        let mut notes = vec![format!("Shape: {}.", shape(self.maskoid))];
-        let mut flags = Vec::new();
-        if self.optional {
-            flags.push("optional");
-        }
-        if self.computed {
-            flags.push("computed if omitted");
-        }
-        if self.sensitive {
-            flags.push("sensitive");
-        }
-        if self.write_only {
-            flags.push("write-only");
-        }
-        if !flags.is_empty() {
-            notes.push(format!("Flags: {}.", flags.join(", ")));
-        }
-        return notes;
-    }
 }

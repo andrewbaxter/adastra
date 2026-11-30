@@ -3,6 +3,7 @@ pub mod __private {
     pub use {
         crate::inline::inline_node,
         serde,
+        serde_json,
     };
 }
 #[cfg(feature = "app")]

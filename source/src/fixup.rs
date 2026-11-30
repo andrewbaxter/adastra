@@ -22,7 +22,9 @@ use crate::{
         State,
     },
     value::{
+        Expr,
         Json,
+        Target,
         Value,
     },
 };
@@ -64,10 +66,52 @@ pub async fn import_with(
             Ok(t) => t,
             Err(e) => break 'run Err(e),
         };
+
+        fn settled(state: &State, e: &Expr) -> Result<Value, String> {
+            return match e {
+                Expr::Lit(v) => Ok(v.clone()),
+                Expr::List(items) => Ok(
+                    Value::Array(items.iter().map(|i| settled(state, i)).collect::<Result<_, _>>()?),
+                ),
+                Expr::Map(m) => Ok(
+                    Value::Object(
+                        m
+                            .iter()
+                            .map(|(k, i)| Ok((k.clone(), settled(state, i)?)))
+                            .collect::<Result<_, String>>()?,
+                    ),
+                ),
+                Expr::Ref(r) => {
+                    let Some(cur) = state.current(&r.node) else {
+                        return Err(format!("{} has no current instance", r.node));
+                    };
+                    match &r.target {
+                        Target::Generation => Ok(Value::from(cur.generation)),
+                        Target::Output(p) => cur
+                            .outputs
+                            .at(p)
+                            .cloned()
+                            .ok_or_else(|| format!("{} has no stored output {p}", r.node)),
+                    }
+                },
+            };
+        }
+
+        let provider_config = match settled(state, &def.provider_config) {
+            Ok(v) => v,
+            Err(e) => {
+                break 'run Err(
+                    ApplyError::Invalid(
+                        format!("cannot import {node}: its provider configuration does not resolve: {e}"),
+                    ),
+                );
+            },
+        };
         let ctx = OpContext {
             node: node.clone(),
             descriptor: def.descriptor.clone(),
             dry: false,
+            provider_config: provider_config,
         };
         options.log.event(&Event::Started {
             node: node.clone(),
@@ -110,6 +154,16 @@ pub async fn import_with(
         }
         let mut refs: Vec<InstanceRef> = Vec::new();
         for (_, r) in def.inputs.refs() {
+            let h = InstanceRef {
+                node: r.node.clone(),
+                instance: state.current(&r.node).map(|c| c.id),
+                strong: !r.weak,
+            };
+            if !refs.contains(&h) {
+                refs.push(h);
+            }
+        }
+        for (_, r) in def.provider_config.refs() {
             let h = InstanceRef {
                 node: r.node.clone(),
                 instance: state.current(&r.node).map(|c| c.id),

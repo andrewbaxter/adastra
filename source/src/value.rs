@@ -383,6 +383,10 @@ impl<T> Field<T> {
         return Field::expr(Expr::strong(node, output));
     }
 
+    pub fn unknown() -> Field<T> {
+        return Field::expr(Expr::Lit(Value::Unknown));
+    }
+
     pub fn weak(mut self) -> Field<T> {
         self.expr.weaken();
         return self;

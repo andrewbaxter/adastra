@@ -245,16 +245,6 @@ fn fully_known(p: &Partial) -> Option<Value> {
     };
 }
 
-pub(crate) fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
-    let mut outs = prior.clone();
-    for (p, v) in inputs.leaves() {
-        if prior.at(&p).is_some() {
-            outs.set(&p, v);
-        }
-    }
-    return outs;
-}
-
 pub(super) enum Partial {
     Known(Value),
     List(Vec<Partial>),

@@ -71,7 +71,7 @@ mod tests {
         }
 
         fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
+            return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Update);
         }
 
         async fn update(
@@ -131,6 +131,7 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
+        Edge,
         EventRef,
         Field,
         Graph,
@@ -146,25 +147,20 @@ use {
         store::FileStore,
     },
     crate::google::{
-        GoogleProviderFields,
-        data_google_site_verification_token::DataGoogleSiteVerificationToken,
-        google_cloud_run_domain_mapping::{
-            GoogleCloudRunDomainMapping,
-            GoogleCloudRunDomainMappingInputsMetadataInputFields,
-            GoogleCloudRunDomainMappingInputsSpecInputFields,
-        },
-        google_cloud_run_v2_service::{
-            GoogleCloudRunV2Service,
-            GoogleCloudRunV2ServiceInputsTemplateInputContainersInputFields,
-            GoogleCloudRunV2ServiceInputsTemplateInputFields,
-        },
-        google_cloud_run_v2_service_iam_member::GoogleCloudRunV2ServiceIamMember,
-        google_dns_record_set::GoogleDnsRecordSet,
-        google_project_service::GoogleProjectService,
-        google_site_verification_web_resource::{
-            GoogleSiteVerificationWebResource,
-            GoogleSiteVerificationWebResourceInputsSiteInputFields,
-        },
+        BuildDataGoogleSiteVerificationToken,
+        BuildGoogleCloudRunDomainMapping,
+        BuildGoogleCloudRunDomainMappingInputsMetadata,
+        BuildGoogleCloudRunDomainMappingInputsSpec,
+        BuildGoogleCloudRunV2Service,
+        BuildGoogleCloudRunV2ServiceIamMember,
+        BuildGoogleCloudRunV2ServiceInputsTemplate,
+        BuildGoogleCloudRunV2ServiceInputsTemplateContainers,
+        BuildGoogleDnsRecordSet,
+        BuildGoogleProjectService,
+        BuildGoogleProvider,
+        BuildGoogleSiteVerificationWebResource,
+        BuildGoogleSiteVerificationWebResourceInputsSite,
+        GoogleProvider,
     },
     exterra_adastra::Host,
     std::path::Path,
@@ -180,121 +176,146 @@ const REGION: &str = "us-central1";
 const VERIFIED_DOMAIN: &str = "example.com";
 
 fn graph() -> Graph {
-    let provider = GoogleProviderFields {
-        project: PROJECT.into(),
-        region: REGION.into(),
-        scopes: Field::list(
-            [
-                "https://www.googleapis.com/auth/cloud-platform",
-                "https://www.googleapis.com/auth/userinfo.email",
-                "https://www.googleapis.com/auth/siteverification",
-            ],
-        ).into(),
-        ..Default::default()
-    };
+    let provider: Field<GoogleProvider> =
+        BuildGoogleProvider {}
+            .build()
+            .set_project(PROJECT)
+            .set_region(REGION)
+            .set_scopes(
+                Field::list(
+                    [
+                        "https://www.googleapis.com/auth/cloud-platform",
+                        "https://www.googleapis.com/auth/userinfo.email",
+                        "https://www.googleapis.com/auth/siteverification",
+                    ],
+                ),
+            )
+            .into();
     let mut graph = Graph::new();
     let mut api = |service: &str| {
-        return GoogleProjectService::new(
-            NodeId::new("02f4a483-f16a-4218-870d-5a7af9f2078d").child(service),
-            format!("{service} API"),
-            provider.clone(),
-        )
-            .project(PROJECT)
-            .service(service)
-            .disable_on_destroy(false)
-            .build(&mut graph);
+        return BuildGoogleProjectService {
+            id: NodeId::new("02f4a483-f16a-4218-870d-5a7af9f2078d").child(service),
+            descriptor: format!("{service} API"),
+            provider: provider.clone(),
+            service: service.into(),
+        }.build().set_project(PROJECT).set_disable_on_destroy(false).add(&mut graph);
     };
     let run_api = api("run.googleapis.com");
     let verification_api = api("siteverification.googleapis.com");
+    let token_id = NodeId::new("ec44bc76-2dd2-478f-a52e-6a7c67741304");
     let token =
-        DataGoogleSiteVerificationToken::new(
-            NodeId::new("ec44bc76-2dd2-478f-a52e-6a7c67741304"),
-            "domain verification token",
-            provider.clone(),
-        )
-            .type_("INET_DOMAIN")
-            .identifier(VERIFIED_DOMAIN)
-            .verification_method("DNS_TXT")
-            .with(|d| d.after(EventRef::Node(verification_api.node().clone())))
-            .build(&mut graph);
+        BuildDataGoogleSiteVerificationToken {
+            id: token_id.clone(),
+            descriptor: "domain verification token".into(),
+            provider: provider.clone(),
+            identifier: VERIFIED_DOMAIN.into(),
+            type_: "INET_DOMAIN".into(),
+            verification_method: "DNS_TXT".into(),
+        }
+            .build()
+            .edge(Edge::new(EventRef::Node(token_id), EventRef::Node(verification_api.base().node.clone())))
+            .add(&mut graph);
     let token_dns =
-        GoogleDnsRecordSet::new(id::verification_dns(), "DNS record proving domain ownership", provider.clone())
-            .project(DNS_PROJECT)
-            .managed_zone(DNS_ZONE)
-            .name(format!("{VERIFIED_DOMAIN}."))
-            .type_("TXT")
-            .ttl(300.0)
-            .rrdatas(Field::list([token.token().required()]))
-            .build(&mut graph);
+        BuildGoogleDnsRecordSet {
+            id: id::verification_dns(),
+            descriptor: "DNS record proving domain ownership".into(),
+            provider: provider.clone(),
+            managed_zone: DNS_ZONE.into(),
+            name: format!("{VERIFIED_DOMAIN}.").into(),
+            type_: "TXT".into(),
+        }
+            .build()
+            .set_project(DNS_PROJECT)
+            .set_ttl(300.0)
+            .set_rrdatas(Field::list([token.token().required()]))
+            .add(&mut graph);
     let verification =
-        GoogleSiteVerificationWebResource::new(id::verification(), "verified domain", provider.clone())
-            .site(
-                Field::list(
-                    [GoogleSiteVerificationWebResourceInputsSiteInputFields::new(token.identifier(), token.type_())],
-                ),
-            )
-            .verification_method(token.verification_method())
-            .with(|d| {
-                return d
-                    .after(EventRef::Node(token_dns.node().clone()))
-                    .delete_after(EventRef::Delete(token_dns.node().clone()))
-                    .delete_after(EventRef::Delete(id::domain()));
-            })
-            .build(&mut graph);
+        BuildGoogleSiteVerificationWebResource {
+            id: id::verification(),
+            descriptor: "verified domain".into(),
+            provider: provider.clone(),
+            site: Field::list([BuildGoogleSiteVerificationWebResourceInputsSite {
+                identifier: token.identifier(),
+                type_: token.type_(),
+            }.build()]),
+            verification_method: token.verification_method(),
+        }
+            .build()
+            .edge(Edge::new(EventRef::Node(id::verification()), EventRef::Node(token_dns.base().node.clone())))
+            .edge(Edge::new(EventRef::Delete(id::verification()), EventRef::Delete(token_dns.base().node.clone())))
+            .edge(Edge::new(EventRef::Delete(id::verification()), EventRef::Delete(id::domain())))
+            .add(&mut graph);
     let service =
-        GoogleCloudRunV2Service::new(id::service(), "Cloud Run hello service", provider.clone())
-            .project(run_api.project())
-            .location(REGION)
-            .name("hello")
-            .ingress("INGRESS_TRAFFIC_ALL")
-            .deletion_protection(false)
-            .template(Field::list([GoogleCloudRunV2ServiceInputsTemplateInputFields {
-                containers: Field::list(
-                    [
-                        GoogleCloudRunV2ServiceInputsTemplateInputContainersInputFields::new(
-                            "us-docker.pkg.dev/cloudrun/container/hello",
+        BuildGoogleCloudRunV2Service {
+            id: id::service(),
+            descriptor: "Cloud Run hello service".into(),
+            provider: provider.clone(),
+            location: REGION.into(),
+            name: "hello".into(),
+            template: Field::list(
+                [
+                    BuildGoogleCloudRunV2ServiceInputsTemplate {}
+                        .build()
+                        .set_containers(
+                            Field::list(
+                                [
+                                    BuildGoogleCloudRunV2ServiceInputsTemplateContainers {
+                                        image: "us-docker.pkg.dev/cloudrun/container/hello".into(),
+                                    }.build(),
+                                ],
+                            ),
                         ),
-                    ],
-                ).into(),
-                ..Default::default()
-            }]))
-            .build(&mut graph);
-    GoogleCloudRunV2ServiceIamMember::new(
-        NodeId::new("2b5f39e8-436e-4e0b-a838-478d0a610ea3"),
-        "public invoker permission",
-        provider.clone(),
-    )
-        .project(service.project())
-        .location(service.location())
-        .name(service.name())
-        .role("roles/run.invoker")
-        .member("allUsers")
-        .build(&mut graph);
+                ],
+            ),
+        }
+            .build()
+            .set_project(run_api.project())
+            .set_ingress("INGRESS_TRAFFIC_ALL")
+            .set_deletion_protection(false)
+            .add(&mut graph);
+    BuildGoogleCloudRunV2ServiceIamMember {
+        id: NodeId::new("2b5f39e8-436e-4e0b-a838-478d0a610ea3"),
+        descriptor: "public invoker permission".into(),
+        provider: provider.clone(),
+        member: "allUsers".into(),
+        name: service.name(),
+        role: "roles/run.invoker".into(),
+    }.build().set_project(service.project()).set_location(service.location()).add(&mut graph);
     let domain =
-        GoogleCloudRunDomainMapping::new(id::domain(), "Cloud Run domain mapping", provider.clone())
-            .project(service.project())
-            .location(service.location())
-            .name(DOMAIN)
-            .metadata(
+        BuildGoogleCloudRunDomainMapping {
+            id: id::domain(),
+            descriptor: "Cloud Run domain mapping".into(),
+            provider: provider.clone(),
+            location: service.location(),
+            name: DOMAIN.into(),
+            spec: Field::list([BuildGoogleCloudRunDomainMappingInputsSpec { route_name: service.name() }.build()]),
+        }
+            .build()
+            .set_project(service.project())
+            .set_metadata(
                 Field::list(
-                    [GoogleCloudRunDomainMappingInputsMetadataInputFields::new(service.project().required())],
+                    [
+                        BuildGoogleCloudRunDomainMappingInputsMetadata {
+                            namespace: service.project().required(),
+                        }.build(),
+                    ],
                 ),
             )
-            .spec(Field::list([GoogleCloudRunDomainMappingInputsSpecInputFields::new(service.name())]))
-            .with(|d| d.after(EventRef::Node(verification.node().clone())))
-            .build(&mut graph);
-    GoogleDnsRecordSet::new(
-        NodeId::new("4d589d08-95e3-4402-ae03-2a0ab3f9c8e2"),
-        "DNS record for the domain mapping",
-        provider,
-    )
-        .project(DNS_PROJECT)
-        .managed_zone(DNS_ZONE)
-        .name(format!("{DOMAIN}."))
-        .type_("CNAME")
-        .ttl(300.0)
-        .rrdatas(Field::list([domain.status().get(0).resource_records().get(0).rrdata()]))
-        .build(&mut graph);
+            .edge(Edge::new(EventRef::Node(id::domain()), EventRef::Node(verification.base().node.clone())))
+            .add(&mut graph);
+    BuildGoogleDnsRecordSet {
+        id: NodeId::new("4d589d08-95e3-4402-ae03-2a0ab3f9c8e2"),
+        descriptor: "DNS record for the domain mapping".into(),
+        provider: provider,
+        managed_zone: DNS_ZONE.into(),
+        name: format!("{DOMAIN}.").into(),
+        type_: "CNAME".into(),
+    }
+        .build()
+        .set_project(DNS_PROJECT)
+        .set_ttl(300.0)
+        .set_rrdatas(Field::list([domain.status().get(0).resource_records().get(0).rrdata()]))
+        .add(&mut graph);
     return graph;
 }
 

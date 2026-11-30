@@ -79,13 +79,13 @@ fn redact_def(r: &Redaction, schemas: &HashMap<TypeId, Schema>, def: &mut NodeDe
     let schema = &schemas[&def.type_id];
     let overrides = def.overrides.clone();
     walk(r, schema, &overrides, &mut def.inputs, &mut Path::root());
-    let delete_schema = Schema {
-        default_policy: schema.default_policy,
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-    };
+    let delete_schema = Schema::new();
     let delete_overrides = def.delete_overrides.clone();
     walk(r, &delete_schema, &delete_overrides, &mut def.delete_params, &mut Path::root());
+    let provider_schema =
+        schema.sensitive_provider_config.iter().fold(Schema::new(), |s, p| s.sensitive_input(p.clone()));
+    let provider_overrides = def.provider_config_overrides.clone();
+    walk(r, &provider_schema, &provider_overrides, &mut def.provider_config, &mut Path::root());
 }
 
 fn redact_inputs<

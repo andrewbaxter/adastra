@@ -25,20 +25,7 @@ use {
     },
 };
 
-const OLDEST_MIGRATABLE: u32 = 2;
 pub const STATE_VERSION: u32 = 4;
-
-fn each_instance(v: &mut Json, f: impl Fn(&mut Json)) {
-    for ns in v["nodes"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
-        for key in ["current", "previous"] {
-            match ns.get_mut(key) {
-                Some(Json::Array(a)) => a.iter_mut().for_each(&f),
-                Some(Json::Null) | None => { },
-                Some(one) => f(one),
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expanded {
@@ -64,6 +51,7 @@ impl Instance {
     pub fn ref_nodes(&self) -> BTreeSet<NodeId> {
         let mut out = self.def.inputs.ref_nodes();
         out.extend(self.def.delete_params.ref_nodes());
+        out.extend(self.def.provider_config.ref_nodes());
         if let Some(x) = &self.expansion {
             out.extend(x.outputs.ref_nodes());
             out.extend(x.roots.iter().cloned());
@@ -136,6 +124,7 @@ impl NodeState {
     pub fn ref_nodes(&self) -> BTreeSet<NodeId> {
         let mut out = self.def.inputs.ref_nodes();
         out.extend(self.def.delete_params.ref_nodes());
+        out.extend(self.def.provider_config.ref_nodes());
         for i in self.instances() {
             out.extend(i.ref_nodes());
         }
@@ -159,6 +148,7 @@ pub struct Redaction {
 fn rename_in_def(d: &mut NodeDef, old: &NodeId, new: &NodeId) {
     rename_in_expr(&mut d.inputs, old, new);
     rename_in_expr(&mut d.delete_params, old, new);
+    rename_in_expr(&mut d.provider_config, old, new);
     for e in &mut d.edges {
         for ev in [&mut e.after, &mut e.before] {
             let n = match ev {
@@ -249,30 +239,13 @@ impl State {
         return Ok(out);
     }
 
-    pub fn from_json(mut v: Json) -> Result<State, ApplyError> {
+    pub fn from_json(v: Json) -> Result<State, ApplyError> {
         let version = match v.get("version").and_then(Json::as_u64) {
             Some(n) => n as u32,
             None => return Err(ApplyError::Corrupt("state has no integer version".into())),
         };
-        if version > STATE_VERSION {
+        if version != STATE_VERSION {
             return Err(ApplyError::Version(version, STATE_VERSION));
-        }
-        if version < OLDEST_MIGRATABLE {
-            return Err(ApplyError::TooOld(version, OLDEST_MIGRATABLE));
-        }
-        if version == 2 {
-            each_instance(&mut v, |inst| {
-                inst["partial"] = Json::Bool(false);
-                inst["expansion"] = Json::Null;
-            });
-            v["version"] = Json::from(3);
-        }
-        if v["version"] == 3 {
-            for ns in v["nodes"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
-                ns["def"]["inline"] = Json::Null;
-            }
-            each_instance(&mut v, |inst| inst["def"]["inline"] = Json::Null);
-            v["version"] = Json::from(STATE_VERSION);
         }
         let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
         return Ok(state);

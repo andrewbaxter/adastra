@@ -18,7 +18,6 @@ use {
             DATA_PREFIX,
             DEFAULT_REGISTRY,
             Maskoid,
-            PROVIDER_KEY,
             ProviderSource,
             ResourceDescription,
             SchemaError,
@@ -159,29 +158,17 @@ pub async fn adopt(
             let pos = pending.iter().position(|(_, d)| {
                 let mut deps = d.inputs.ref_nodes();
                 deps.extend(d.delete_params.ref_nodes());
+                deps.extend(d.provider_config.ref_nodes());
                 return deps.iter().all(|n| n == &d.id || !waiting.contains(n));
             }).unwrap_or(0);
             let (inst, def) = pending.remove(pos);
-            let Expr::Map(inputs) = &def.inputs else {
-                break 'run Err(ApplyError::Invalid(format!("{}: inputs are not a map", def.id)));
-            };
-            let Some(provider) = inputs.get(PROVIDER_KEY).and_then(literal) else {
-                break 'run Err(
-                    ApplyError::Invalid(
-                        format!("{}: adopt needs a provider configuration without references", def.id),
-                    ),
-                );
-            };
-            let mut fields = inputs.clone();
-            fields.remove(PROVIDER_KEY);
             let id = json!({
-                PROVIDER_KEY: provider,
                 "state": {
                     "attributes": inst.attributes,
                     "schema_version": inst.schema_version,
                     "private": inst.private,
                 },
-                "shape": shape(&Expr::Map(fields)),
+                "shape": shape(&def.inputs),
             });
             let outcome = adastra::import_with(graph, state, registry, &def.id, &id, options).await;
             state = outcome.state;
@@ -422,7 +409,7 @@ fn found<
                         notes.push(format!("{address}: count and for_each are not translated; left out"));
                         continue;
                     }
-                    let provider = match body.get(PROVIDER_KEY).and_then(Value::as_str).map(unwrap_interpolation) {
+                    let provider = match body.get("provider").and_then(Value::as_str).map(unwrap_interpolation) {
                         Some(p) => match p.split_once('.') {
                             Some((l, a)) => (l.to_string(), Some(a.to_string())),
                             None => (p.to_string(), None),
@@ -465,7 +452,6 @@ struct Gen<'a> {
     order: Vec<usize>,
     progress: Vec<u8>,
     providers: BTreeMap<(String, Option<String>, String), String>,
-    refs_trait: bool,
     res: Vec<Res<'a>>,
     types: BTreeMap<String, Type<'a>>,
     used: Vec<bool>,
@@ -486,8 +472,8 @@ impl<'a> Gen<'a> {
         let ty = &self.types[&address.type_key()];
         let desc = ty.desc;
         let name = camel(&desc.resource_type);
-        let scope = format!("{}::{}", ty.module, ident(&desc.resource_type.replace('.', "_"), &[]));
-        self.use_(&scope, &name);
+        let scope = ty.module.clone();
+        self.use_(&scope, &format!("Build{name}"));
         let provider: String = 'provider: {
             let (local, alias) = self.res[i].provider.clone();
             let ty = &self.types[&self.res[i].address.type_key()];
@@ -511,11 +497,10 @@ impl<'a> Gen<'a> {
             }
             let Some(shared) = shared else {
                 let name = format!("{}Provider", camel(&desc.resource_type));
-                let scope = format!("{module}::{}", ident(&desc.resource_type.replace('.', "_"), &[]));
                 let was = std::mem::replace(&mut self.from_state, false);
-                let out = self.record(&desc.provider, &body, &name, &scope, &label);
+                let out = self.record(&desc.provider, &body, &name, &module, &label);
                 self.from_state = was;
-                break 'provider out?;
+                break 'provider format!("{}.into()", out?);
             };
             let key = (local.clone(), alias.clone(), module.clone());
             if let Some(var) = self.providers.get(&key) {
@@ -528,31 +513,47 @@ impl<'a> Gen<'a> {
             let was = std::mem::replace(&mut self.from_state, false);
             let code = self.record(&desc.provider, &body, &shared, &module, &label);
             self.from_state = was;
-            self.decls.push(format!("let {var} = {};", code?));
+            self.decls.push(format!("let {var}: ::adastra::Field<{shared}> = {}.into();", code?));
             self.providers.insert(key, var.clone());
             break 'provider format!("{var}.clone()");
         };
-        let mut s = format!("{name}::new(::adastra::NodeId::new({:?}), {what:?}, {provider})", self.res[i].id);
+        let self_id = self.res[i].id.clone();
+        let mut required = String::new();
+        let mut optional = String::new();
         let inputs = format!("{name}Inputs");
         let params = fields(&desc.params, &what)?;
         for f in &params {
-            let Some(v) = body.get(f.name) else {
-                continue;
-            };
-            let state_skip = self.from_state && (f.name == "id" || (f.optional && (empty(v))));
-            if v.is_null() || f.name == PROVIDER_KEY || state_skip {
-                continue;
-            }
             let field_what = format!("{what}.{}", f.name);
             let hint = format!("{inputs}{}", camel(f.name));
-            let (code, _) = if self.from_state && (f.sensitive || f.write_only) {
+            let v = body.get(f.name).unwrap_or(&Value::Null);
+            let state_skip = self.from_state && (f.name == "id" || (f.optional && (empty(v))));
+            let (code, kind) = if v.is_null() || state_skip {
+                if f.optional {
+                    continue;
+                }
+                todo(&format!("{field_what} is required"))
+            } else if self.from_state && (f.sensitive || f.write_only) {
                 self.env(f.maskoid, &env_name(&field_what), &hint, &scope, &field_what)
             } else {
                 self.render(f.maskoid, v, &hint, &scope, &field_what)?
             };
-            let method = ident(f.name, &["new", "set", "with", "id", "build", PROVIDER_KEY]);
-            let _ = write!(s, "\n        .{method}({code})");
+            if f.optional {
+                let _ = write!(optional, "\n        .{}({code})", ident(&format!("set_{}", f.name), &[]));
+            } else {
+                let t = self.rust_type(f.maskoid, &hint, &scope);
+                let _ =
+                    write!(
+                        required,
+                        "\n        {}: {},",
+                        ident(f.name, &["id", "descriptor", "provider"]),
+                        as_field(code, &kind, &t)
+                    );
+            }
         }
+        let mut s =
+            format!(
+                "Build{name} {{\n        id: ::adastra::NodeId::new({self_id:?}),\n        descriptor: {what:?}.into(),\n        provider: {provider},{required}\n    }}.build(){optional}"
+            );
         let mut with = String::new();
         if !self.from_state {
             for k in body.keys() {
@@ -580,10 +581,12 @@ impl<'a> Gen<'a> {
                 match Address::parse(text).ok().and_then(|a| self.by_address.get(&a.to_string()).copied()) {
                     Some(dep) => {
                         self.emit(dep)?;
-                        self.used[dep] = true;
-                        self.refs_trait = true;
                         let _ =
-                            write!(with, ".after(::adastra::EventRef::Node({}.node().clone()))", self.res[dep].var);
+                            write!(
+                                with,
+                                "\n        .edge(::adastra::Edge::new(::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?})), ::adastra::EventRef::Node(::adastra::NodeId::new({:?}))))",
+                                self.res[dep].id
+                            );
                     },
                     None => self.notes.push(format!("{what}: depends_on {d} is not a translated resource")),
                 }
@@ -595,8 +598,7 @@ impl<'a> Gen<'a> {
                             let _ =
                                 write!(
                                     with,
-                                    ".previous_delete_after(::adastra::EventRef::Node(::adastra::NodeId::new({:?})))",
-                                    self.res[i].id
+                                    "\n        .edge(::adastra::Edge::new(::adastra::EventRef::PreviousDelete(::adastra::NodeId::new({self_id:?})), ::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?}))))"
                                 );
                         },
                         ("create_before_destroy", Value::Bool(false)) => { },
@@ -609,11 +611,12 @@ impl<'a> Gen<'a> {
                                 match item.as_str().map(unwrap_interpolation) {
                                     Some("all") => {
                                         with.push_str(
-                                            ".policy(::adastra::Pattern::root(), ::adastra::ChangePolicy::Inert)",
+                                            "\n        .policy(::adastra::Pattern::root(), ::adastra::ChangePolicy::Inert)",
                                         )
                                     },
                                     Some(a) if traversal(a).is_some_and(|t| t.len() == 1) => {
-                                        let _ = write!(with, ".policy({a:?}, ::adastra::ChangePolicy::Inert)");
+                                        let _ =
+                                            write!(with, "\n        .policy({a:?}, ::adastra::ChangePolicy::Inert)");
                                     },
                                     _ => self.notes.push(format!("{what}: ignore_changes {item} is not translated")),
                                 }
@@ -627,10 +630,8 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        if !with.is_empty() {
-            let _ = write!(s, "\n        .with(|d| d{with})");
-        }
-        s.push_str("\n        .build(&mut graph);");
+        s.push_str(&with);
+        s.push_str("\n        .add(&mut graph);");
         self.bodies[i] = s;
         self.progress[i] = 2;
         self.order.push(i);
@@ -679,10 +680,9 @@ impl<'a> Gen<'a> {
         scope: &str,
         what: &str,
     ) -> Result<String, SchemaError> {
-        let companion = format!("{name}Fields");
-        self.use_(scope, &companion);
+        self.use_(scope, &format!("Build{name}"));
         let mut required = Vec::new();
-        let mut set = Vec::new();
+        let mut optional = String::new();
         let fs = fields(m, what)?;
         for f in &fs {
             let field_what = format!("{what}.{}", f.name);
@@ -700,11 +700,10 @@ impl<'a> Gen<'a> {
             } else {
                 self.render(f.maskoid, v, &hint, scope, &field_what)?
             };
-            let member = ident(f.name, &[]);
             if f.optional {
-                set.push(format!("{member}: {}", as_field(code, &kind, &t)));
+                let _ = write!(optional, ".{}({code})", ident(&format!("set_{}", f.name), &[]));
             } else {
-                required.push(code);
+                required.push(format!("{}: {}", ident(f.name, &[]), as_field(code, &kind, &t)));
             }
         }
         for k in o.keys() {
@@ -712,21 +711,12 @@ impl<'a> Gen<'a> {
                 self.notes.push(format!("{what}.{k}: not in the schema; left out"));
             }
         }
-        let base = if required.is_empty() {
-            "::std::default::Default::default()".to_string()
+        let fields = if required.is_empty() {
+            String::new()
         } else {
-            format!("{companion}::new({})", required.join(", "))
+            format!(" {} ", required.join(", "))
         };
-        if set.is_empty() {
-            if required.is_empty() {
-                return Ok(format!("{companion}::default()"));
-            }
-            return Ok(base);
-        }
-        if set.len() == fs.len() {
-            return Ok(format!("{companion} {{ {} }}", set.join(", ")));
-        }
-        return Ok(format!("{companion} {{ {}, ..{base} }}", set.join(", ")));
+        return Ok(format!("Build{name} {{{fields}}}.build(){optional}"));
     }
 
     fn render(
@@ -822,8 +812,9 @@ impl<'a> Gen<'a> {
                     let t = self.rust_type(m, hint, scope);
                     let leaf = unwrap_option(cur);
                     if matches!(leaf, Maskoid::Record(_) | Maskoid::List(_) | Maskoid::Set(_) | Maskoid::StringMap(_)) {
-                        self.refs_trait = true;
-                        return Ok((format!("::adastra::Field::<{t}>::expr({chain}.all().expr)"), Kind::Exact(t)));
+                        return Ok(
+                            (format!("::adastra::Refs::base(&{chain}).clone().to_field::<{t}>()"), Kind::Exact(t)),
+                        );
                     }
                     let x = self.rust_type(leaf, "", scope);
                     let optional = matches!(cur, Maskoid::Option(_));
@@ -934,7 +925,7 @@ impl<'a> Gen<'a> {
                 let Value::Object(o) = v else {
                     return Ok(mismatch("an object"));
                 };
-                let name = format!("{hint}Input");
+                let name = hint.to_string();
                 self.use_(scope, &name);
                 (self.record(m, o, &name, scope, what)?, Kind::Companion(name))
             },
@@ -964,7 +955,7 @@ impl<'a> Gen<'a> {
                 out
             },
             Maskoid::Record(_) => {
-                let name = format!("{hint}Input");
+                let name = hint.to_string();
                 self.use_(scope, &name);
                 name
             },
@@ -1028,7 +1019,6 @@ pub fn generate(
         bodies: Vec::new(),
         order: Vec::new(),
         uses: BTreeMap::new(),
-        refs_trait: false,
         notes: notes,
         providers: BTreeMap::new(),
         names: BTreeSet::new(),
@@ -1109,9 +1099,6 @@ pub fn generate(
     }
     let _ = writeln!(body, "    return graph;");
     let mut tree = UseTree::default();
-    if g.refs_trait {
-        tree.insert(&["adastra", "Refs"]);
-    }
     for (path, names) in &g.uses {
         for n in names {
             let used = body.match_indices(n.as_str()).any(|(at, _)| {
@@ -1187,21 +1174,6 @@ enum Kind {
     Diverge,
     Exact(String),
     Literal,
-}
-
-fn literal(e: &Expr) -> Option<Value> {
-    return match e {
-        Expr::Lit(v) => v.to_json(),
-        Expr::Ref(_) => None,
-        Expr::List(items) => items.iter().map(literal).collect::<Option<Vec<_>>>().map(Value::Array),
-        Expr::Map(m) => {
-            m
-                .iter()
-                .map(|(k, v)| literal(v).map(|v| (k.clone(), v)))
-                .collect::<Option<Map<_, _>>>()
-                .map(Value::Object)
-        },
-    };
 }
 
 fn objects(v: Option<&Value>) -> Vec<&Map<String, Value>> {

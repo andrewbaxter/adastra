@@ -266,7 +266,10 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
     reg
         .register_untyped(
             TypeId::new("thing"),
-            Mock::new(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
+            Mock::new(
+                cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).input("size", ChangePolicy::Update),
+            ),
         )
         .unwrap();
     reg
@@ -274,7 +277,10 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
             TypeId::new("cred"),
             Mock::new(
                 cloud,
-                Schema::new(ChangePolicy::Replace).expiring_output("token").sensitive_output("token"),
+                Schema::new()
+                    .input(Pattern::root(), ChangePolicy::Replace)
+                    .expiring_output("token")
+                    .sensitive_output("token"),
             ),
         )
         .unwrap();

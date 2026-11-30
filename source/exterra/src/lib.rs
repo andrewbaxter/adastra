@@ -31,7 +31,7 @@ pub use {
 #[macro_export]
 macro_rules! import{
     ($vis: vis $name: ident) => {
-        $vis mod $name {
+        #[allow(dead_code)] $vis mod $name {
             include!(concat!(env!("OUT_DIR"), "/exterra_adastra/", stringify!($name), ".rs"));
         }
     };

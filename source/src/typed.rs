@@ -5,7 +5,7 @@ use {
             OpError,
         },
         node::{
-            ChangePolicy,
+            NodeId,
             TypeId,
         },
         resource::{
@@ -24,7 +24,6 @@ use {
             Expr,
             Field,
             Json,
-            Pattern,
             Value,
         },
     },
@@ -43,7 +42,6 @@ use {
 
 #[doc(hidden)]
 pub trait Resource: Send + Sync + Sized + 'static {
-    const DEFAULT_POLICY: ChangePolicy = ChangePolicy::Replace;
     const TYPE_ID: &'static str;
     type DeleteParams: DeserializeOwned + Send + Sync;
     type Inputs: Serialize + DeserializeOwned + Clone + Shape + Send + Sync;
@@ -55,78 +53,34 @@ pub trait Resource: Send + Sync + Sized + 'static {
         ctx: &OpContext,
         inputs: &Self::Inputs,
     ) -> impl Future<Output = Result<TypedCreated<Self>, OpError>> + Send;
-
-    fn create_dry(
-        &self,
-        _ctx: &OpContext,
-        _inputs: &Self::Inputs,
-    ) -> impl Future<Output = Result<Value, OpError>> + Send {
-        return async move {
-            return Ok(Value::Unknown);
-        };
-    }
     fn delete(
         &self,
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
         params: &Self::DeleteParams,
     ) -> impl Future<Output = Result<(), OpError>> + Send;
-
     fn fetch(
         &self,
-        _ctx: &OpContext,
+        ctx: &OpContext,
         instance: &TypedInstance<Self>,
-    ) -> impl Future<Output = Result<Self::Outputs, OpError>> + Send {
-        return async move {
-            return Ok(instance.outputs.clone());
-        };
-    }
-
+    ) -> impl Future<Output = Result<Self::Outputs, OpError>> + Send;
     fn import(
         &self,
-        _ctx: &OpContext,
-        _id: &Json,
-    ) -> impl Future<Output = Result<TypedObserved<Self>, OpError>> + Send {
-        return async move {
-            return Err(OpError::Unsupported(format!("{} does not support import", Self::TYPE_ID)));
-        };
-    }
-
+        ctx: &OpContext,
+        id: &Json,
+    ) -> impl Future<Output = Result<TypedObserved<Self>, OpError>> + Send;
     fn refresh(
         &self,
-        _ctx: &OpContext,
+        ctx: &OpContext,
         instance: &TypedInstance<Self>,
-    ) -> impl Future<Output = Result<Option<TypedObserved<Self>>, OpError>> + Send {
-        return async move {
-            return Ok(Some(instance.observed()));
-        };
-    }
-
-    fn schema(&self) -> Schema {
-        let mut schema = Schema::new(Self::DEFAULT_POLICY);
-        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
-        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
-        return schema;
-    }
+    ) -> impl Future<Output = Result<Option<TypedObserved<Self>>, OpError>> + Send;
+    fn schema(&self) -> Schema;
     fn update(
         &self,
         ctx: &OpContext,
         instance: &TypedInstance<Self>,
         inputs: &Self::Inputs,
     ) -> impl Future<Output = Result<TypedCreated<Self>, OpError>> + Send;
-
-    fn update_dry(
-        &self,
-        _ctx: &OpContext,
-        instance: &TypedInstance<Self>,
-        inputs: &Self::Inputs,
-    ) -> impl Future<Output = Result<Value, OpError>> + Send {
-        return async move {
-            let prior = serde_json::to_value(&instance.outputs).map_err(|e| OpError::Failed(e.to_string()))?;
-            let new = serde_json::to_value(inputs).map_err(|e| OpError::Failed(e.to_string()))?;
-            return Ok(crate::apply::mirror_outputs(&Value::from(prior), &Value::from(new)));
-        };
-    }
 }
 
 #[doc(hidden)]
@@ -159,10 +113,25 @@ pub(crate) struct Typed<R: Resource> {
 }
 
 impl<R: Resource> Typed<R> {
-    fn created(c: TypedCreated<R>) -> Result<Created, OpError> {
+    fn created(dry: bool, c: TypedCreated<R>) -> Result<Created, OpError> {
+        let outputs = Self::planned("outputs", c.outputs)?;
+        let provider_state = Self::planned("provider state", c.provider_state)?;
+        if dry {
+            return Ok(Created {
+                outputs: outputs,
+                provider_state: provider_state,
+            });
+        }
+        let (Some(outputs), Some(provider_state)) = (outputs.to_json(), provider_state.to_json()) else {
+            return Err(
+                OpError::Failed(format!("{}: outputs or provider state are unknown outside a dry run", R::TYPE_ID)),
+            );
+        };
+        let outputs: R::Outputs = Self::decode("outputs", &outputs)?;
+        let provider_state: R::ProviderState = Self::decode("provider state", &provider_state)?;
         return Ok(Created {
-            outputs: Value::from(Self::encode("outputs", &c.outputs)?),
-            provider_state: Value::from(Self::encode("provider state", &c.provider_state)?),
+            outputs: Value::from(Self::encode("outputs", &outputs)?),
+            provider_state: Value::from(Self::encode("provider state", &provider_state)?),
         });
     }
 
@@ -194,18 +163,34 @@ impl<R: Resource> Typed<R> {
             provider_state: Self::encode("provider state", &o.provider_state)?,
         });
     }
+
+    fn planned<T>(what: &str, f: Field<T>) -> Result<Value, OpError> {
+        fn walk(e: Expr) -> Result<Value, NodeId> {
+            return match e {
+                Expr::Lit(v) => Ok(v),
+                Expr::List(items) => Ok(Value::Array(items.into_iter().map(walk).collect::<Result<_, _>>()?)),
+                Expr::Map(m) => Ok(
+                    Value::Object(m.into_iter().map(|(k, i)| Ok((k, walk(i)?))).collect::<Result<_, _>>()?),
+                ),
+                Expr::Ref(r) => Err(r.node),
+            };
+        }
+
+        if !f.overrides.is_empty() {
+            return Err(
+                OpError::Failed(format!("{}: {what} cannot carry policy or sensitivity overrides", R::TYPE_ID)),
+            );
+        }
+        return walk(f.expr).map_err(|node| {
+            return OpError::Failed(format!("{}: {what} cannot reference other nodes, found {node}", R::TYPE_ID));
+        });
+    }
 }
 
 impl<R: Resource> ResourceType for Typed<R> {
     async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         let inputs = Self::decode("inputs", inputs)?;
-        if ctx.dry {
-            return Ok(Created {
-                outputs: self.inner.create_dry(ctx, &inputs).await?,
-                provider_state: Value::Null,
-            });
-        }
-        return Self::created(self.inner.create(ctx, &inputs).await?);
+        return Self::created(ctx.dry, self.inner.create(ctx, &inputs).await?);
     }
 
     async fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
@@ -235,13 +220,7 @@ impl<R: Resource> ResourceType for Typed<R> {
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         let typed = Self::instance(instance)?;
         let inputs = Self::decode("inputs", inputs)?;
-        if ctx.dry {
-            return Ok(Created {
-                outputs: self.inner.update_dry(ctx, &typed, &inputs).await?,
-                provider_state: Value::from(instance.provider_state.clone()),
-            });
-        }
-        return Self::created(self.inner.update(ctx, &typed, &inputs).await?);
+        return Self::created(ctx.dry, self.inner.update(ctx, &typed, &inputs).await?);
     }
 }
 
@@ -251,17 +230,19 @@ impl<R: Resource + fmt::Debug> fmt::Debug for Typed<R> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedCreated<R: Resource> {
-    pub outputs: R::Outputs,
-    pub provider_state: R::ProviderState,
+    pub outputs: Field<R::Outputs>,
+    pub provider_state: Field<R::ProviderState>,
 }
 
 impl<R: Resource> TypedCreated<R> {
-    pub fn with_state(outputs: R::Outputs, provider_state: R::ProviderState) -> Self {
+    pub fn with_state(
+        outputs: impl Into<Field<R::Outputs>>,
+        provider_state: impl Into<Field<R::ProviderState>>,
+    ) -> Self {
         return TypedCreated {
-            outputs: outputs,
-            provider_state: provider_state,
+            outputs: outputs.into(),
+            provider_state: provider_state.into(),
         };
     }
 }
@@ -269,17 +250,17 @@ impl<R: Resource> TypedCreated<R> {
 impl<R: Resource> TypedCreated<R>
 where
     R::ProviderState: Default {
-    pub fn new(outputs: R::Outputs) -> Self {
+    pub fn new(outputs: impl Into<Field<R::Outputs>>) -> Self {
         return TypedCreated {
-            outputs: outputs,
-            provider_state: Default::default(),
+            outputs: outputs.into(),
+            provider_state: Field::lit(R::ProviderState::default()),
         };
     }
 }
 
 impl<R: Resource> TypedCreated<R> {
     pub fn partial(self, error: impl Into<String>) -> OpError {
-        return match Typed::<R>::created(self) {
+        return match Typed::<R>::created(false, self) {
             Ok(c) => c.partial(error),
             Err(e) => e,
         };

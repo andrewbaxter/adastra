@@ -122,14 +122,14 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     assert!(
         code.contains(
             &format!(
-                "let db = FakeDbInstance::new(::adastra::NodeId::new(\"{db}\"), \"fake_db_instance.db\", FakeDbInstanceProviderFields::new(\"eu\"))"
+                "let db = BuildFakeDbInstance {{\n        id: ::adastra::NodeId::new(\"{db}\"),\n        descriptor: \"fake_db_instance.db\".into(),\n        provider: BuildFakeDbInstanceProvider {{ region: \"eu\".into() }}.build().into(),\n        name: \"main\".into(),\n    }}.build()"
             )
         ),
         "{code}"
     );
-    assert!(code.contains(".name(\"main\")"), "{code}");
-    assert!(code.contains(".size_gb(10i64)"), "{code}");
-    assert!(code.contains(".type_(::std::env::var(\"TF_VAR_token\")"), "{code}");
+    assert!(code.contains(".set_size_gb(10i64)"), "{code}");
+    assert!(code.contains(".set_type(::std::env::var(\"TF_VAR_token\")"), "{code}");
+    assert!(code.contains("(\"id\", db.id().required())"), "{code}");
     assert!(code.contains("::exterra_adastra::import!(pub fake);\n"), "{code}");
     assert!(!g.build.contains("download"), "{}", g.build);
     assert!(
@@ -143,7 +143,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     );
     assert!(
         code.contains(
-            ".users(::adastra::Field::<FakeDbInstanceInputsUsersInput>::list([FakeDbInstanceInputsUsersInputFields::new(\"admin\")]))"
+            ".set_users(::adastra::Field::<FakeDbInstanceInputsUsers>::list([BuildFakeDbInstanceInputsUsers { login: \"admin\".into() }.build()]))"
         ),
         "{code}"
     );
@@ -156,7 +156,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     assert!(
         code.contains(
             &format!(
-                "NullResource::new(::adastra::NodeId::new(\"{}\"), \"null_resource.n\", NullResourceProviderFields::default())",
+                "BuildNullResource {{\n        id: ::adastra::NodeId::new(\"{}\"),\n        descriptor: \"null_resource.n\".into(),\n        provider: BuildNullResourceProvider {{}}.build().into(),\n    }}.build()",
                 id("null_resource.n")
             )
         ),
@@ -281,19 +281,22 @@ fn state_values_become_literals_without_secrets_or_empty_defaults() {
     assert!(!code.contains("hunter2") && !code.contains("s3cret"), "{code}");
     assert!(
         code.contains(
-            ".password(::std::env::var(\"FAKE_DB_INSTANCE_DB_PASSWORD\").expect(\"set FAKE_DB_INSTANCE_DB_PASSWORD to the value of fake_db_instance.db.password\"))"
+            ".set_password(::std::env::var(\"FAKE_DB_INSTANCE_DB_PASSWORD\").expect(\"set FAKE_DB_INSTANCE_DB_PASSWORD to the value of fake_db_instance.db.password\"))"
         ),
         "{code}"
     );
-    assert!(code.contains("secret: ::std::env::var(\"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\")"), "{code}");
+    assert!(code.contains(".set_secret(::std::env::var(\"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\")"), "{code}");
     assert!(
         g.notes.iter().any(|n| n == "fake_db_instance.db.password: read from $FAKE_DB_INSTANCE_DB_PASSWORD"),
         "{:?}",
         g.notes
     );
-    assert!(code.contains(".size_gb(10i64)"), "{code}");
-    assert!(code.contains("FakeDbInstanceProviderFields::new(todo!(\"provider fake.region is required\"))"), "{code}");
-    assert!(!code.contains(".type_(") && !code.contains(".labels(") && !code.contains("db-1"), "{code}");
+    assert!(code.contains(".set_size_gb(10i64)"), "{code}");
+    assert!(
+        code.contains("BuildFakeDbInstanceProvider { region: todo!(\"provider fake.region is required\") }"),
+        "{code}"
+    );
+    assert!(!code.contains(".set_type(") && !code.contains(".set_labels(") && !code.contains("db-1"), "{code}");
 }
 
 #[test]

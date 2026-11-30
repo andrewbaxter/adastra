@@ -5,6 +5,7 @@ use {
         NodeId,
         OpContext,
         ResourceType,
+        Value,
     },
     crate::{
         Host,
@@ -15,11 +16,12 @@ use {
     std::path::Path,
 };
 
-fn ctx(dry: bool) -> OpContext {
+fn ctx(dry: bool, provider_config: Value) -> OpContext {
     return OpContext {
         node: NodeId::new("db"),
         descriptor: String::new(),
         dry: dry,
+        provider_config: provider_config,
     };
 }
 
@@ -33,35 +35,31 @@ fn fake_db() -> ExterraType {
 #[tokio::test]
 async fn local_problems_are_reported_before_any_provider_runs() {
     let t = fake_db();
-    let no_provider = t.create(&ctx(true), &json!({
+    let inputs = json!({
         "name": "x"
-    })).await.unwrap_err();
-    assert!(no_provider.to_string().contains("no `provider` configuration"), "{no_provider}");
-    let null_provider = t.create(&ctx(true), &json!({
-        "name": "x",
-        "provider": null
-    })).await.unwrap_err();
+    });
+    let unresolved = t.create(&ctx(false, Value::Unknown), &inputs).await.unwrap_err();
+    assert!(unresolved.to_string().contains("provider configuration is not resolved"), "{unresolved}");
+    let null_provider = t.create(&ctx(true, Value::Null), &inputs).await.unwrap_err();
     assert!(null_provider.to_string().contains("must be an object"), "{null_provider}");
+    let predicted = t.create(&ctx(true, Value::Unknown), &inputs).await.unwrap();
+    assert_eq!(predicted.provider_state, Value::Null, "a dry create predicts without the provider");
     let view = InstanceView {
         id: InstanceId(1),
-        inputs: json!({
-            "name": "x",
-            "provider": {
-            }
-        }),
+        inputs: inputs.clone(),
         outputs: json!({ }),
         provider_state: json!({
             "private": ""
         }),
     };
-    let corrupt = t.delete(&ctx(false), &view, &json!({ })).await.unwrap_err();
+    let corrupt = t.delete(&ctx(false, Value::object()), &view, &json!({ })).await.unwrap_err();
     assert!(corrupt.to_string().contains("lacks integer `schema_version`"), "{corrupt}");
-    let bare_id = t.import(&ctx(false), &json!("db-1")).await.unwrap_err();
-    assert!(bare_id.to_string().contains("must be an object with `provider` and `id` or `state`"), "{bare_id}");
-    let no_import_provider = t.import(&ctx(false), &json!({
+    let bare_id = t.import(&ctx(false, Value::object()), &json!("db-1")).await.unwrap_err();
+    assert!(bare_id.to_string().contains("must be an object with `id` or `state`"), "{bare_id}");
+    let no_import_provider = t.import(&ctx(false, Value::Unknown), &json!({
         "id": "db-1"
     })).await.unwrap_err();
-    assert!(no_import_provider.to_string().contains("needs an object `provider`"), "{no_import_provider}");
+    assert!(no_import_provider.to_string().contains("not resolved"), "{no_import_provider}");
 }
 
 #[test]

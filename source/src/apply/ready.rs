@@ -184,7 +184,10 @@ impl Engine<'_> {
                 let schema = self.schema_for(&def.type_id);
                 for (path, r) in def.inputs.refs() {
                     let t = &self.work[&r.node];
-                    let inert = schema.input_policy(&path, &def.overrides) == ChangePolicy::Inert;
+                    let inert =
+                        schema
+                            .input_policy(&def.id, &path, &def.overrides)
+                            .is_ok_and(|p| p == ChangePolicy::Inert);
                     let Some(t_plan) = t.plan else {
                         d.items.push(Item::Plan(r.node.clone()));
                         continue;
@@ -205,6 +208,9 @@ impl Engine<'_> {
                 let w = &self.work[n];
                 let def = &w.def;
                 for (_, r) in def.inputs.refs() {
+                    d.chains.push(r.node.clone());
+                }
+                for (_, r) in def.provider_config.refs() {
                     d.chains.push(r.node.clone());
                 }
                 for (_, r) in def.delete_params.refs() {
@@ -261,6 +267,9 @@ impl Engine<'_> {
                     for (_, r) in inst.def.delete_params.refs() {
                         d.chains.push(r.node.clone());
                     }
+                    for (_, r) in inst.def.provider_config.refs() {
+                        d.chains.push(r.node.clone());
+                    }
                     for (_, r) in self.expiring_refs(&inst.def) {
                         d.chains.push(r.node);
                     }
@@ -270,6 +279,9 @@ impl Engine<'_> {
                 if let Some(inst) = self.state.nodes[n].instance(*i) {
                     for (_, r) in self.expiring_refs(&inst.def) {
                         d.chains.push(r.node);
+                    }
+                    for (_, r) in inst.def.provider_config.refs() {
+                        d.chains.push(r.node.clone());
                     }
                 }
             },

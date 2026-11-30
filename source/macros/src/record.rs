@@ -1,6 +1,9 @@
 use {
     proc_macro2::TokenStream,
-    quote::quote,
+    quote::{
+        format_ident,
+        quote,
+    },
     syn::{
         Attribute,
         FieldsNamed,
@@ -99,27 +102,48 @@ pub(crate) fn emit(
             }
         });
     }
-    if let Some(fields) = &parts.fields {
-        let hidden = if parts.hidden_fields {
-            quote!(#[doc(hidden)])
-        } else {
-            quote!()
-        };
-        let defs = members.iter().map(|m| {
-            let (v, i, t) = (&m.vis, &m.ident, &m.ty);
-            return quote!(#v #i: :: adastra:: Field < #t >,);
+    if let Some((build, handle)) = &parts.builder {
+        let required: Vec<&Member> = members.iter().filter(|m| !is_option(&m.ty)).collect();
+        let defs = required.iter().map(|m| {
+            let (i, t) = (&m.ident, &m.ty);
+            return quote!(#vis #i: :: adastra:: Field < #t >,);
         });
-        let sets = members.iter().map(|m| {
+        let sets = required.iter().map(|m| {
             let (key, i) = (m.key(), &m.ident);
-            return quote!(.field(#key, f.#i));
+            return quote!(.field(#key, self.#i));
+        });
+        let setters = members.iter().filter(|m| is_option(&m.ty)).map(|m| {
+            let (key, t) = (m.key(), &m.ty);
+            let setter = format_ident!("set_{}", m.ident);
+            return quote!{
+                #vis fn #setter(self, value: impl:: core:: convert:: Into <:: adastra:: Field < #t >>) -> #handle {
+                    let value: :: adastra:: Field < #t > = value.into();
+                    return #handle {
+                        record: self.record.field(#key, value)
+                    };
+                }
+            };
         });
         out.extend(quote!{
-            #hidden #[derive(::core::clone::Clone, ::core::fmt::Debug, ::core::cmp::PartialEq)] #vis struct #fields {
+            #vis struct #build {
                 #(#defs) *
             }
-            impl:: core:: convert:: From < #fields > for:: adastra:: Field < #name > {
-                fn from(f: #fields) -> :: adastra:: Field < #name > {
-                    return:: adastra:: Field:: record() #(#sets) *.finish();
+            impl #build {
+                #vis fn build(self) -> #handle {
+                    return #handle {
+                        record: :: adastra:: Field::< #name >:: record() #(#sets) *
+                    };
+                }
+            }
+            #vis struct #handle {
+                record: :: adastra:: Record < #name >,
+            }
+            impl #handle {
+                #(#setters) *
+            }
+            impl:: core:: convert:: From < #handle > for:: adastra:: Field < #name > {
+                fn from(h: #handle) -> :: adastra:: Field < #name > {
+                    return h.record.finish();
                 }
             }
         });
@@ -160,6 +184,11 @@ pub(crate) fn emit(
                     return < #refs as:: adastra:: Refs >:: from_base(base);
                 }
             }
+            impl:: core:: convert:: From < #refs > for:: adastra:: Field < #name > {
+                fn from(r: #refs) -> :: adastra:: Field < #name > {
+                    return r.base.to_field();
+                }
+            }
             impl #refs {
                 #(#getters) *
             }
@@ -190,6 +219,13 @@ pub(crate) fn flag(attr: &Attribute) -> Option<Flag> {
         "update" => Some(Flag::Update),
         _ => None,
     };
+}
+
+pub(crate) fn is_option(ty: &Type) -> bool {
+    let Type::Path(p) = ty else {
+        return false;
+    };
+    return p.qself.is_none() && p.path.segments.last().is_some_and(|s| s.ident == "Option");
 }
 
 pub(crate) struct Member {
@@ -232,9 +268,8 @@ pub(crate) fn members(fields: &FieldsNamed, allowed: &[Flag], what: &str) -> syn
 }
 
 pub(crate) struct Parts {
+    pub(crate) builder: Option<(Ident, Ident)>,
     pub(crate) clone: bool,
-    pub(crate) fields: Option<Ident>,
-    pub(crate) hidden_fields: bool,
     pub(crate) refs: Option<Ident>,
     pub(crate) shape: bool,
 }

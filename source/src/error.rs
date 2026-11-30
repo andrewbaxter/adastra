@@ -25,6 +25,11 @@ pub enum ApplyError {
     Invalid(String),
     #[error("node {0} was created {1} times in one apply; giving up")]
     Looping(NodeId, u32),
+    #[error("no change policy covers input {path} of {node}")]
+    NoPolicy {
+        node: NodeId,
+        path: Path,
+    },
     #[error("{0} is not a resource type; expanders have no instances to operate on")]
     NotAResource(TypeId),
     #[error("{action} of {node} ({descriptor}) failed: {source}")]
@@ -48,11 +53,9 @@ pub enum ApplyError {
     Sanitized,
     #[error("apply stalled with no cycle found; pending: {}", .0.join(", "))]
     Stalled(Vec<String>),
-    #[error("state version {0} is too old to migrate; this library migrates from version {1}")]
-    TooOld(u32, u32),
     #[error("unknown resource type {0}")]
     UnknownType(TypeId),
-    #[error("state version {0} is newer than this library supports ({1})")]
+    #[error("state version {0} is not supported; this library reads version {1}")]
     Version(u32, u32),
 }
 

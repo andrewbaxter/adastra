@@ -7,9 +7,9 @@ use {
 };
 
 resource!{
-    #[type_id = "fanout"]
-    struct Fanout {
-        net: Option<NodeId>,
+    #[type_id = "fanout"] pub Fanout;
+    registration {
+        pub net: Option < NodeId >,
     }
     inputs {
         names: Vec < String >,
@@ -36,13 +36,12 @@ resource!{
             g.add_root(def);
             ids.insert(name.clone(), Field::<String>::strong(NodeId::new(name.as_str()), "id"));
         }
-        return Ok((g, Outputs { ids: Field::map(ids) }));
+        return Ok((g, FanoutOutputFields { ids: Field::map(ids) }.into()));
     }
 }
 
 resource!{
-    #[type_id = "grid"]
-    struct Grid;
+    #[type_id = "grid"] pub Grid;
     inputs {
         rows: Vec < String >,
         cols: Vec < String >,
@@ -55,14 +54,15 @@ resource!{
         let mut g = Graph::new();
         let mut rows = std::collections::BTreeMap::new();
         for row in &inputs.rows {
-            let refs =
-                Fanout::node(NodeId::new(row.as_str()), row.as_str())
-                    .names(Field::list(inputs.cols.iter().map(|c| Field::<String>::lit(c))))
-                    .size(1)
-                    .build(&mut g);
-            rows.insert(row.clone(), refs.all());
+            let refs = BuildFanout {
+                id: NodeId::new(row.as_str()),
+                descriptor: row.clone(),
+                names: Field::list(inputs.cols.iter().map(|c| Field::<String>::lit(c))),
+                size: 1.into(),
+            }.build().add(&mut g);
+            rows.insert(row.clone(), Field::<FanoutOutputs>::from(refs));
         }
-        return Ok((g, Outputs { rows: Field::map(rows) }));
+        return Ok((g, GridOutputFields { rows: Field::map(rows) }.into()));
     }
 }
 
@@ -79,7 +79,7 @@ async fn ami_from_snapshot_collects_snapshot_after_ami_exists() {
                     "snapshot",
                     TypeId::new("thing"),
                     Expr::map([("of", Expr::lit("disk"))]),
-                ).delete_after(EventRef::Node(NodeId::new("ami"))),
+                ).edge(Edge::new(EventRef::Delete(NodeId::new("snapshot")), EventRef::Node(NodeId::new("ami")))),
             )
             .root_node(
                 NodeDef::new(
@@ -122,7 +122,7 @@ async fn asymmetric_teardown_orders_dns_before_cert_both_ways() {
                     "cert",
                     TypeId::new("thing"),
                     Expr::map([("validated_by", Expr::weak(NodeId::new("dns"), "id"))]),
-                ).delete_after(EventRef::Delete(NodeId::new("dns"))),
+                ).edge(Edge::new(EventRef::Delete(NodeId::new("cert")), EventRef::Delete(NodeId::new("dns")))),
             );
     run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create dns {"record":"acme"}"#, r#"create cert {"validated_by":"dns-1"}"#]);
@@ -243,9 +243,13 @@ async fn delete_before_create_and_create_before_delete() {
                     Expr::map([("image", Expr::lit(image))]),
                 );
             return Graph::new().root_node(if cbd {
-                n.previous_delete_after(EventRef::Node(NodeId::new("vm")))
+                n.edge(
+                    Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm"))),
+                )
             } else {
-                n.after(EventRef::PreviousDelete(NodeId::new("vm")))
+                n.edge(
+                    Edge::new(EventRef::Node(NodeId::new("vm")), EventRef::PreviousDelete(NodeId::new("vm"))),
+                )
             });
         };
         run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -268,7 +272,9 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
                     "net",
                     TypeId::new("thing"),
                     Expr::map([("image", Expr::lit(image))]),
-                ).after(EventRef::PreviousDelete(NodeId::new("net"))),
+                ).edge(
+                    Edge::new(EventRef::Node(NodeId::new("net")), EventRef::PreviousDelete(NodeId::new("net"))),
+                ),
             )
             .root_node(
                 NodeDef::new(
@@ -276,7 +282,7 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
                     "vm",
                     TypeId::new("thing"),
                     Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
-                ).previous_delete_after(EventRef::Node(NodeId::new("vm"))),
+                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -349,7 +355,7 @@ async fn empty_graph_tears_down_in_reverse_holding_order() {
 async fn expander_fans_out_into_children_and_reexpands_incrementally() {
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    reg.register(Fanout { net: None }).unwrap();
+    reg.register(FanoutRegistration { net: None }).unwrap();
     let mut state = State::new();
     let report = run(&pool(&["a", "b"], 1), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
@@ -419,7 +425,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
 async fn expander_with_unknown_inputs_leaves_children_alone_in_diffs() {
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    reg.register(Fanout { net: None }).unwrap();
+    reg.register(FanoutRegistration { net: None }).unwrap();
     let mut state = State::new();
     let mk = |image: &str| {
         let mut g =
@@ -432,10 +438,12 @@ async fn expander_with_unknown_inputs_leaves_children_alone_in_diffs() {
                     Expr::map([("image", Expr::lit(image))]),
                 ),
             );
-        Fanout::node(NodeId::new("pool"), "pool")
-            .names(Field::list([Field::<String>::strong(NodeId::new("net"), "id")]))
-            .size(1)
-            .build(&mut g);
+        BuildFanout {
+            id: NodeId::new("pool"),
+            descriptor: "pool".into(),
+            names: Field::list([Field::<String>::strong(NodeId::new("net"), "id")]),
+            size: 1.into(),
+        }.build().add(&mut g);
         return g;
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -456,15 +464,16 @@ async fn expander_with_unknown_inputs_leaves_children_alone_in_diffs() {
 async fn expanders_nest_and_children_may_reference_outer_nodes() {
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    reg.register(Fanout { net: Some(NodeId::new("net")) }).unwrap();
-    reg.register(Grid).unwrap();
+    reg.register(FanoutRegistration { net: Some(NodeId::new("net")) }).unwrap();
+    reg.register(GridRegistration).unwrap();
     let mut state = State::new();
     let mut g = Graph::new().node(thing("net"));
-    let grid =
-        Grid::node(NodeId::new("grid"), "grid")
-            .rows(Field::list(["r1", "r2"]))
-            .cols(Field::list(["c1"]))
-            .build(&mut g);
+    let grid = BuildGrid {
+        id: NodeId::new("grid"),
+        descriptor: "grid".into(),
+        rows: Field::list(["r1", "r2"]),
+        cols: Field::list(["c1"]),
+    }.build().add(&mut g);
     g.add_root(
         NodeDef::new(
             NodeId::new("lb"),
@@ -602,18 +611,19 @@ async fn overriding_policy_to_update_is_rejected() {
 
 fn pool(names: &[&str], size: i64) -> Graph {
     let mut g = Graph::new();
-    let refs =
-        Fanout::node(NodeId::new("pool"), "pool")
-            .names(Field::list(names.iter().map(|n| Field::<String>::lit(n))))
-            .size(size)
-            .build(&mut g);
+    let refs = BuildFanout {
+        id: NodeId::new("pool"),
+        descriptor: "pool".into(),
+        names: Field::list(names.iter().map(|n| Field::<String>::lit(n))),
+        size: size.into(),
+    }.build().add(&mut g);
     g.add_root(
         NodeDef::new(
             NodeId::new("lb"),
             "lb",
             TypeId::new("thing"),
             Expr::default(),
-        ).input::<std::collections::BTreeMap<String, String>>("members", refs.ids().all()),
+        ).input::<std::collections::BTreeMap<String, String>>("members", Field::from(refs.ids())),
     );
     return g;
 }
@@ -683,7 +693,7 @@ async fn replacing_a_strongly_depended_on_instance_replaces_strong_dependents_an
                     "vm",
                     TypeId::new("thing"),
                     Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
-                ).previous_delete_after(EventRef::Node(NodeId::new("vm"))),
+                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -710,9 +720,20 @@ async fn rolling_replacement_replaces_one_member_at_a_time() {
                     id.as_str(),
                     TypeId::new("thing"),
                     Expr::map([("image", Expr::lit(image))]),
-                ).previous_delete_after(EventRef::Node(NodeId::new(id.as_str())));
+                ).edge(
+                    Edge::new(
+                        EventRef::PreviousDelete(NodeId::new(id.as_str())),
+                        EventRef::Node(NodeId::new(id.as_str())),
+                    ),
+                );
             if i > 0 {
-                n = n.after(EventRef::PreviousDelete(NodeId::new(format!("a{}", i - 1))));
+                n =
+                    n.edge(
+                        Edge::new(
+                            EventRef::Node(NodeId::new(id.as_str())),
+                            EventRef::PreviousDelete(NodeId::new(format!("a{}", i - 1))),
+                        ),
+                    );
             }
             g = g.root_node(n);
         }
@@ -758,7 +779,7 @@ async fn state_round_trips_through_json() {
                 )
                     .policy("token", ChangePolicy::Inert)
                     .sensitive("size")
-                    .delete_after(EventRef::Delete(NodeId::new("cred"))),
+                    .edge(Edge::new(EventRef::Delete(NodeId::new("vm")), EventRef::Delete(NodeId::new("cred")))),
             );
     run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(reload(&state), state);

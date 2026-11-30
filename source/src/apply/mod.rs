@@ -3,10 +3,7 @@ mod engine;
 mod ready;
 mod resolve;
 
-pub(crate) use self::{
-    diff::mirror_outputs,
-    ready::Item,
-};
+pub(crate) use self::ready::Item;
 use {
     crate::{
         error::ApplyError,

@@ -48,13 +48,16 @@ impl Engine<'_> {
         return inputs;
     }
 
-    pub(super) fn classify(&self, def: &NodeDef, changed: &[Change]) -> Option<ChangePolicy> {
+    pub(super) fn classify(&self, def: &NodeDef, changed: &[Change]) -> Result<Option<ChangePolicy>, ApplyError> {
         let schema = self.schema_for(&def.type_id);
-        return changed
-            .iter()
-            .map(|c| schema.input_policy(&c.path, &def.overrides))
-            .filter(|p| *p != ChangePolicy::Inert)
-            .max();
+        let mut out = None;
+        for c in changed {
+            let p = schema.input_policy(&def.id, &c.path, &def.overrides)?;
+            if p != ChangePolicy::Inert {
+                out = out.max(Some(p));
+            }
+        }
+        return Ok(out);
     }
 
     pub(super) fn expansion_of(&self, n: &NodeId) -> Option<&Expanded> {
@@ -82,6 +85,13 @@ impl Engine<'_> {
             }
         };
         for (_, r) in def.inputs.refs() {
+            push(InstanceRef {
+                node: r.node.clone(),
+                instance: self.state.current(&r.node).map(|c| c.id),
+                strong: !r.weak,
+            });
+        }
+        for (_, r) in def.provider_config.refs() {
             push(InstanceRef {
                 node: r.node.clone(),
                 instance: self.state.current(&r.node).map(|c| c.id),
@@ -289,7 +299,8 @@ impl Engine<'_> {
                                     break 'live cur.outputs.clone();
                                 };
                                 let ty = self.registry.get(&cur.def.type_id)?;
-                                let ctx = self.ctx(t);
+                                let provider_config = self.resolve_live(&cur.def.provider_config).await?;
+                                let ctx = self.ctx(t, provider_config);
                                 let fetched =
                                     ty.fetch(&ctx, &view).await.map_err(|e| self.op_err(t, Op::Fetch, e))?;
                                 Value::from(fetched)

@@ -1,40 +1,40 @@
 use {
     adastra::*,
     exterra_adastra_testgen::fake::{
-        fake_db_instance::{
-            FakeDbInstance,
-            FakeDbInstanceInputsUsersInputFields,
-            FakeDbInstanceOutputs,
-            FakeDbInstanceProviderFields,
-            FakeDbInstanceRefs,
-        },
-        null_resource::{
-            NullResource,
-            NullResourceProviderFields,
-        },
+        BuildFakeDbInstance,
+        BuildFakeDbInstanceInputsUsers,
+        BuildFakeDbInstanceProvider,
+        BuildNullResource,
+        BuildNullResourceProvider,
+        FakeDbInstance,
+        FakeDbInstanceOutputs,
+        FakeDbInstanceRef,
     },
 };
 
 #[test]
 fn generated_builders_produce_node_defs() {
-    let provider = FakeDbInstanceProviderFields {
-        region: "eu".into(),
-        token: Field::strong(NodeId::new("cred"), "token"),
-    };
     let db =
-        FakeDbInstance::new(NodeId::new("db"), "main database", provider.clone())
-            .name("main")
-            .type_("postgres")
-            .password(Field::<Option<String>>::strong(NodeId::new("pw"), "value").inert())
-            .users(Field::list([FakeDbInstanceInputsUsersInputFields {
-                login: "admin".into(),
-                secret: "x".into(),
-            }]))
-            .with(|d| d.policy("name", ChangePolicy::Replace));
+        BuildFakeDbInstance {
+            id: NodeId::new("db"),
+            descriptor: "main database".into(),
+            provider: BuildFakeDbInstanceProvider { region: "eu".into() }
+                .build()
+                .set_token(Field::<String>::strong(NodeId::new("cred"), "token"))
+                .into(),
+            name: "main".into(),
+        }
+            .build()
+            .set_type("postgres")
+            .set_password(Field::<Option<String>>::strong(NodeId::new("pw"), "value").inert())
+            .set_users(
+                Field::list([BuildFakeDbInstanceInputsUsers { login: "admin".into() }.build().set_secret("x")]),
+            )
+            .policy("name", ChangePolicy::Replace);
     assert_eq!(FakeDbInstance::TYPE_ID, "exterra:fake:fake_db_instance");
     let def: NodeDef = db.clone().into();
     let mut graph = Graph::new();
-    let outputs = db.build(&mut graph);
+    let outputs = db.add(&mut graph);
     assert_eq!(graph.root, vec![NodeId::new("db")]);
     assert_eq!(graph.nodes, vec![def.clone()]);
     assert_eq!(def.id, NodeId::new("db"));
@@ -43,15 +43,17 @@ fn generated_builders_produce_node_defs() {
     let Expr::Map(m) = &def.inputs else {
         panic!()
     };
+    assert!(!m.contains_key("provider"), "the provider configuration is not an input");
     assert_eq!(
-        m["provider"],
+        def.provider_config,
         Expr::map([("region", Expr::lit("eu")), ("token", Expr::strong(NodeId::new("cred"), "token"))])
     );
     assert_eq!(m["name"], Expr::lit("main"));
     assert_eq!(m["type"], Expr::lit("postgres"));
     assert_eq!(m["password"], Expr::strong(NodeId::new("pw"), "value"));
     assert_eq!(m["users"], Expr::list(vec![Expr::map([("login", Expr::lit("admin")), ("secret", Expr::lit("x"))])]));
-    assert_eq!(def.inputs.strong_ref_nodes().len(), 2);
+    assert_eq!(def.inputs.strong_ref_nodes().len(), 1);
+    assert_eq!(def.provider_config.strong_ref_nodes().len(), 1);
     assert_eq!(def.overrides, vec![FieldOverride {
         path: Pattern::from("password"),
         policy: Some(ChangePolicy::Inert),
@@ -62,28 +64,26 @@ fn generated_builders_produce_node_defs() {
         sensitive: None,
     }]);
     assert_eq!(outputs.endpoint().expr, Expr::strong(NodeId::new("db"), "endpoint"));
-    assert_eq!(outputs.clone().weak().id().expr, Expr::weak(NodeId::new("db"), "id"));
+    assert_eq!(outputs.id().weak().expr, Expr::weak(NodeId::new("db"), "id"));
     let login = Path::from("users").index(0).key("login");
     assert_eq!(outputs.users().get(0).login().expr, Expr::strong(NodeId::new("db"), login.clone()));
     assert_eq!(
         outputs.users().get(0).secret().expr,
         Expr::strong(NodeId::new("db"), Path::from("users").index(0).key("secret"))
     );
-    assert_eq!(outputs.users().all().expr, Expr::strong(NodeId::new("db"), "users"));
+    assert_eq!(Field::from(outputs.users()).expr, Expr::strong(NodeId::new("db"), "users"));
     assert_eq!(outputs.labels().get("env").expr, Expr::strong(NodeId::new("db"), Path::from("labels").key("env")));
-    assert_eq!(
-        FakeDbInstanceRefs::of(NodeId::new("db")).at::<String>(login.clone()).expr,
-        Expr::strong(NodeId::new("db"), login)
-    );
-    assert_eq!(outputs.generation().expr, Expr::generation(NodeId::new("db")));
-    let whole: Field<FakeDbInstanceOutputs> = outputs.all();
+    assert_eq!(FakeDbInstanceRef::of(NodeId::new("db")), outputs);
+    let whole: Field<FakeDbInstanceOutputs> = outputs.into();
     assert_eq!(whole.expr, Expr::strong(NodeId::new("db"), Path::root()));
-    let n: NodeDef =
-        NullResource::new(NodeId::new("n"), "trigger holder", NullResourceProviderFields {})
-            .triggers(Field::map([("a", "1")]))
-            .into();
+    let n: NodeDef = BuildNullResource {
+        id: NodeId::new("n"),
+        descriptor: "trigger holder".into(),
+        provider: BuildNullResourceProvider {}.build().into(),
+    }.build().set_triggers(Field::map([("a", "1")])).into();
     assert_eq!(n.type_id, TypeId::new("exterra:fake:null_resource"));
-    assert_eq!(n.inputs, Expr::map([("provider", Expr::default()), ("triggers", Expr::map([("a", Expr::lit("1"))]))]));
+    assert_eq!(n.inputs, Expr::map([("triggers", Expr::map([("a", Expr::lit("1"))]))]));
+    assert_eq!(n.provider_config, Expr::default());
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn migrated_terraform_configuration_compiles_to_the_same_nodes() {
     let Expr::Map(m) = &db.inputs else {
         panic!()
     };
-    assert_eq!(m["provider"], Expr::map([("region", Expr::lit("eu"))]));
+    assert_eq!(db.provider_config, Expr::map([("region", Expr::lit("eu"))]));
     assert_eq!(m["name"], Expr::lit("main"));
     assert_eq!(m["size_gb"], Expr::lit(10));
     assert_eq!(
@@ -117,7 +117,6 @@ fn migrated_terraform_configuration_compiles_to_the_same_nodes() {
         n.inputs,
         Expr::map(
             [
-                ("provider", Expr::default()),
                 (
                     "triggers",
                     Expr::map(

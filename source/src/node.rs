@@ -141,20 +141,12 @@ pub struct NodeDef {
     pub inline: Option<Inline>,
     pub inputs: Expr,
     pub overrides: Vec<FieldOverride>,
+    pub provider_config: Expr,
+    pub provider_config_overrides: Vec<FieldOverride>,
     pub type_id: TypeId,
 }
 
 impl NodeDef {
-    pub fn after(mut self, before: EventRef) -> NodeDef {
-        self.edges.push(Edge::new(EventRef::Node(self.id.clone()), before));
-        return self;
-    }
-
-    pub fn delete_after(mut self, before: EventRef) -> NodeDef {
-        self.edges.push(Edge::new(EventRef::Delete(self.id.clone()), before));
-        return self;
-    }
-
     #[doc(hidden)]
     pub fn delete_param<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
         set_key(
@@ -175,6 +167,11 @@ impl NodeDef {
         return self;
     }
 
+    pub fn edge(mut self, edge: Edge) -> NodeDef {
+        self.edges.push(edge);
+        return self;
+    }
+
     pub fn input<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
         set_key(&self.id, "input", &mut self.inputs, &mut self.overrides, key, value.into());
         return self;
@@ -192,6 +189,8 @@ impl NodeDef {
             delete_params: Expr::default(),
             overrides: inputs.overrides,
             delete_overrides: Vec::new(),
+            provider_config: Expr::default(),
+            provider_config_overrides: Vec::new(),
             edges: Vec::new(),
             inline: None,
         };
@@ -202,8 +201,10 @@ impl NodeDef {
         return self;
     }
 
-    pub fn previous_delete_after(mut self, before: EventRef) -> NodeDef {
-        self.edges.push(Edge::new(EventRef::PreviousDelete(self.id.clone()), before));
+    pub fn provider_config<T>(mut self, p: impl Into<Field<T>>) -> NodeDef {
+        let p: Field<T> = p.into();
+        self.provider_config = p.expr;
+        self.provider_config_overrides = p.overrides;
         return self;
     }
 

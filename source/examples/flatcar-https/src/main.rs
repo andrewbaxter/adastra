@@ -106,7 +106,7 @@ mod tests {
         }
 
         fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
+            return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Update);
         }
 
         async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
@@ -129,6 +129,7 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
+        Edge,
         EventRef,
         Field,
         Graph,
@@ -144,43 +145,32 @@ use {
         store::FileStore,
     },
     crate::google::{
-        GoogleProviderFields,
-        google_certificate_manager_certificate::{
-            GoogleCertificateManagerCertificate,
-            GoogleCertificateManagerCertificateInputsManagedInputFields,
-        },
-        google_certificate_manager_certificate_map::GoogleCertificateManagerCertificateMap,
-        google_certificate_manager_certificate_map_entry::GoogleCertificateManagerCertificateMapEntry,
-        google_certificate_manager_dns_authorization::GoogleCertificateManagerDnsAuthorization,
-        google_compute_backend_service::{
-            GoogleComputeBackendService,
-            GoogleComputeBackendServiceInputsBackendInputFields,
-        },
-        google_compute_firewall::{
-            GoogleComputeFirewall,
-            GoogleComputeFirewallInputsAllowInputFields,
-        },
-        google_compute_global_address::GoogleComputeGlobalAddress,
-        google_compute_global_forwarding_rule::GoogleComputeGlobalForwardingRule,
-        google_compute_health_check::{
-            GoogleComputeHealthCheck,
-            GoogleComputeHealthCheckInputsHttpHealthCheckInputFields,
-        },
-        google_compute_instance::{
-            GoogleComputeInstance,
-            GoogleComputeInstanceInputsBootDiskInputFields,
-            GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
-            GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
-            GoogleComputeInstanceInputsNetworkInterfaceInputFields,
-        },
-        google_compute_instance_group::{
-            GoogleComputeInstanceGroup,
-            GoogleComputeInstanceGroupInputsNamedPortInputFields,
-        },
-        google_compute_target_https_proxy::GoogleComputeTargetHttpsProxy,
-        google_compute_url_map::GoogleComputeUrlMap,
-        google_dns_record_set::GoogleDnsRecordSet,
-        google_project_service::GoogleProjectService,
+        BuildGoogleCertificateManagerCertificate,
+        BuildGoogleCertificateManagerCertificateInputsManaged,
+        BuildGoogleCertificateManagerCertificateMap,
+        BuildGoogleCertificateManagerCertificateMapEntry,
+        BuildGoogleCertificateManagerDnsAuthorization,
+        BuildGoogleComputeBackendService,
+        BuildGoogleComputeBackendServiceInputsBackend,
+        BuildGoogleComputeFirewall,
+        BuildGoogleComputeFirewallInputsAllow,
+        BuildGoogleComputeGlobalAddress,
+        BuildGoogleComputeGlobalForwardingRule,
+        BuildGoogleComputeHealthCheck,
+        BuildGoogleComputeHealthCheckInputsHttpHealthCheck,
+        BuildGoogleComputeInstance,
+        BuildGoogleComputeInstanceGroup,
+        BuildGoogleComputeInstanceGroupInputsNamedPort,
+        BuildGoogleComputeInstanceInputsBootDisk,
+        BuildGoogleComputeInstanceInputsBootDiskInitializeParams,
+        BuildGoogleComputeInstanceInputsNetworkInterface,
+        BuildGoogleComputeInstanceInputsNetworkInterfaceAccessConfig,
+        BuildGoogleComputeTargetHttpsProxy,
+        BuildGoogleComputeUrlMap,
+        BuildGoogleDnsRecordSet,
+        BuildGoogleProjectService,
+        BuildGoogleProvider,
+        GoogleProvider,
     },
     exterra_adastra::Host,
     serde::Serialize,
@@ -200,11 +190,8 @@ const PROJECT: &str = "my-project";
 const ZONE: &str = "us-central1-a";
 
 fn graph(image: &str) -> Result<Graph, anyhow::Error> {
-    let provider = GoogleProviderFields {
-        project: PROJECT.into(),
-        zone: ZONE.into(),
-        ..Default::default()
-    };
+    let provider: Field<GoogleProvider> =
+        BuildGoogleProvider {}.build().set_project(PROJECT).set_zone(ZONE).into();
     let unit_sections: [(&str, &[(&str, &str)]); 3] =
         [
             (
@@ -239,93 +226,89 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         Sha256::digest(format!("{image}\n{ignition}")).iter().take(4).map(|b| format!("{b:02x}")).collect();
     let mut graph = Graph::new();
     let mut api = |service: &str| {
-        return GoogleProjectService::new(
-            NodeId::new("883dd501-0011-4be1-bde7-994f279832a5").child(service),
-            format!("{service} API"),
-            provider.clone(),
-        )
-            .project(PROJECT)
-            .service(service)
-            .disable_on_destroy(false)
-            .build(&mut graph)
-            .project();
+        return BuildGoogleProjectService {
+            id: NodeId::new("883dd501-0011-4be1-bde7-994f279832a5").child(service),
+            descriptor: format!("{service} API"),
+            provider: provider.clone(),
+            service: service.into(),
+        }.build().set_project(PROJECT).set_disable_on_destroy(false).add(&mut graph).project();
     };
     let compute = api("compute.googleapis.com");
     let certificates = api("certificatemanager.googleapis.com");
-    let address =
-        GoogleComputeGlobalAddress::new(id::address(), "load balancer IP address", provider.clone())
-            .project(compute.clone())
-            .name("hello")
-            .build(&mut graph);
-    GoogleDnsRecordSet::new(
-        NodeId::new("17c2db38-0dc8-4c35-8cd0-e621abee849d"),
-        "DNS A record for the domain",
-        provider.clone(),
-    )
-        .project(DNS_PROJECT)
-        .managed_zone(DNS_ZONE)
-        .name(format!("{DOMAIN}."))
-        .type_("A")
-        .ttl(300.0)
-        .rrdatas(Field::list([address.address().required()]))
-        .build(&mut graph);
-    let authorization =
-        GoogleCertificateManagerDnsAuthorization::new(
-            NodeId::new("b0621a5d-2803-4435-99a5-c9183559f031"),
-            "certificate DNS authorization",
-            provider.clone(),
-        )
-            .project(certificates.clone())
-            .name("hello")
-            .domain(DOMAIN)
-            .build(&mut graph);
+    let address = BuildGoogleComputeGlobalAddress {
+        id: id::address(),
+        descriptor: "load balancer IP address".into(),
+        provider: provider.clone(),
+        name: "hello".into(),
+    }.build().set_project(compute.clone()).add(&mut graph);
+    BuildGoogleDnsRecordSet {
+        id: NodeId::new("17c2db38-0dc8-4c35-8cd0-e621abee849d"),
+        descriptor: "DNS A record for the domain".into(),
+        provider: provider.clone(),
+        managed_zone: DNS_ZONE.into(),
+        name: format!("{DOMAIN}.").into(),
+        type_: "A".into(),
+    }
+        .build()
+        .set_project(DNS_PROJECT)
+        .set_ttl(300.0)
+        .set_rrdatas(Field::list([address.address().required()]))
+        .add(&mut graph);
+    let authorization = BuildGoogleCertificateManagerDnsAuthorization {
+        id: NodeId::new("b0621a5d-2803-4435-99a5-c9183559f031"),
+        descriptor: "certificate DNS authorization".into(),
+        provider: provider.clone(),
+        domain: DOMAIN.into(),
+        name: "hello".into(),
+    }.build().set_project(certificates.clone()).add(&mut graph);
     let challenge = authorization.dns_resource_record().get(0);
-    GoogleDnsRecordSet::new(
-        NodeId::new("e92626f2-1990-4bbe-bbda-dd923e617c06"),
-        "DNS record for the ACME challenge",
-        provider.clone(),
-    )
-        .project(DNS_PROJECT)
-        .managed_zone(DNS_ZONE)
-        .name(challenge.name())
-        .type_(challenge.type_())
-        .ttl(300.0)
-        .rrdatas(Field::list([challenge.data()]))
-        .build(&mut graph);
+    BuildGoogleDnsRecordSet {
+        id: NodeId::new("e92626f2-1990-4bbe-bbda-dd923e617c06"),
+        descriptor: "DNS record for the ACME challenge".into(),
+        provider: provider.clone(),
+        managed_zone: DNS_ZONE.into(),
+        name: challenge.name(),
+        type_: challenge.type_(),
+    }
+        .build()
+        .set_project(DNS_PROJECT)
+        .set_ttl(300.0)
+        .set_rrdatas(Field::list([challenge.data()]))
+        .add(&mut graph);
     let certificate =
-        GoogleCertificateManagerCertificate::new(
-            NodeId::new("fd9a46b0-fa0e-4918-b429-77865085561e"),
-            "managed TLS certificate",
-            provider.clone(),
-        )
-            .project(certificates.clone())
-            .name("hello")
-            .managed(Field::list([GoogleCertificateManagerCertificateInputsManagedInputFields {
-                domains: Field::list([DOMAIN]).into(),
-                dns_authorizations: Field::list([authorization.id().required()]).into(),
-                ..Default::default()
-            }]))
-            .build(&mut graph);
-    let map =
-        GoogleCertificateManagerCertificateMap::new(
-            NodeId::new("511cf456-5ea1-4970-88a8-7baa24797cdf"),
-            "certificate map",
-            provider.clone(),
-        )
-            .project(certificates.clone())
-            .name("hello")
-            .build(&mut graph);
-    GoogleCertificateManagerCertificateMapEntry::new(
-        NodeId::new("208a2c7c-5be5-4176-ac2e-70f2848310d9"),
-        "certificate map entry for the domain",
-        provider.clone(),
-    )
-        .project(certificates)
-        .name("hello")
-        .map(map.name())
-        .hostname(DOMAIN)
-        .certificates(Field::list([certificate.id().required()]))
-        .build(&mut graph);
+        BuildGoogleCertificateManagerCertificate {
+            id: NodeId::new("fd9a46b0-fa0e-4918-b429-77865085561e"),
+            descriptor: "managed TLS certificate".into(),
+            provider: provider.clone(),
+            name: "hello".into(),
+        }
+            .build()
+            .set_project(certificates.clone())
+            .set_managed(
+                Field::list(
+                    [
+                        BuildGoogleCertificateManagerCertificateInputsManaged {}
+                            .build()
+                            .set_domains(Field::list([DOMAIN]))
+                            .set_dns_authorizations(Field::list([authorization.id().required()])),
+                    ],
+                ),
+            )
+            .add(&mut graph);
+    let map = BuildGoogleCertificateManagerCertificateMap {
+        id: NodeId::new("511cf456-5ea1-4970-88a8-7baa24797cdf"),
+        descriptor: "certificate map".into(),
+        provider: provider.clone(),
+        name: "hello".into(),
+    }.build().set_project(certificates.clone()).add(&mut graph);
+    BuildGoogleCertificateManagerCertificateMapEntry {
+        id: NodeId::new("208a2c7c-5be5-4176-ac2e-70f2848310d9"),
+        descriptor: "certificate map entry for the domain".into(),
+        provider: provider.clone(),
+        certificates: Field::list([certificate.id().required()]),
+        map: map.name(),
+        name: "hello".into(),
+    }.build().set_project(certificates).set_hostname(DOMAIN).add(&mut graph);
     let map_uri =
         inline!(
             &mut graph,
@@ -338,121 +321,141 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
                 return Ok(Outputs { uri: format!("//certificatemanager.googleapis.com/{map_id}") });
             }
         );
-    GoogleComputeFirewall::new(
-        NodeId::new("aac97fa2-af65-4fbe-a7e2-584c9e776d77"),
-        "firewall allowing load balancer traffic",
-        provider.clone(),
-    )
-        .project(compute.clone())
-        .name("hello-allow-load-balancer")
-        .network("default")
-        .source_ranges(Field::list(["130.211.0.0/22", "35.191.0.0/16"]))
-        .target_tags(Field::list(["hello"]))
-        .allow(Field::list([GoogleComputeFirewallInputsAllowInputFields {
-            protocol: "tcp".into(),
-            ports: Field::list(["80"]).into(),
-        }]))
-        .build(&mut graph);
+    BuildGoogleComputeFirewall {
+        id: NodeId::new("aac97fa2-af65-4fbe-a7e2-584c9e776d77"),
+        descriptor: "firewall allowing load balancer traffic".into(),
+        provider: provider.clone(),
+        name: "hello-allow-load-balancer".into(),
+        network: "default".into(),
+    }
+        .build()
+        .set_project(compute.clone())
+        .set_source_ranges(Field::list(["130.211.0.0/22", "35.191.0.0/16"]))
+        .set_target_tags(Field::list(["hello"]))
+        .set_allow(
+            Field::list(
+                [
+                    BuildGoogleComputeFirewallInputsAllow { protocol: "tcp".into() }
+                        .build()
+                        .set_ports(Field::list(["80"])),
+                ],
+            ),
+        )
+        .add(&mut graph);
     let instance =
-        GoogleComputeInstance::new(id::instance(), "Flatcar VM running the container", provider.clone())
-            .project(compute.clone())
-            .zone(ZONE)
-            .name(format!("hello-{machine}"))
-            .machine_type("e2-small")
-            .tags(Field::list(["hello"]))
-            .boot_disk(Field::list([GoogleComputeInstanceInputsBootDiskInputFields {
-                initialize_params: Field::list([GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields {
-                    image: image.into(),
-                    ..Default::default()
-                }]).into(),
-                ..Default::default()
-            }]))
-            .network_interface(Field::list([GoogleComputeInstanceInputsNetworkInterfaceInputFields {
-                network: "default".into(),
-                access_config: Field::list(
-                    [GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields::default()],
-                ).into(),
-                ..Default::default()
-            }]))
-            .metadata(Field::map([("user-data", ignition.as_str())]))
-            .with(|d| d.previous_delete_after(EventRef::Node(id::instance())))
-            .build(&mut graph);
-    let group =
-        GoogleComputeInstanceGroup::new(id::instance_group(), "instance group for the VM", provider.clone())
-            .project(compute.clone())
-            .zone(ZONE)
-            .name("hello")
-            .instances(Field::list([instance.self_link().required()]))
-            .named_port(Field::list([GoogleComputeInstanceGroupInputsNamedPortInputFields {
-                name: "http".into(),
-                port: 80.0.into(),
-            }]))
-            .build(&mut graph);
+        BuildGoogleComputeInstance {
+            id: id::instance(),
+            descriptor: "Flatcar VM running the container".into(),
+            provider: provider.clone(),
+            boot_disk: Field::list(
+                [
+                    BuildGoogleComputeInstanceInputsBootDisk {}
+                        .build()
+                        .set_initialize_params(
+                            Field::list(
+                                [
+                                    BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}
+                                        .build()
+                                        .set_image(image),
+                                ],
+                            ),
+                        ),
+                ],
+            ),
+            machine_type: "e2-small".into(),
+            name: format!("hello-{machine}").into(),
+            network_interface: Field::list(
+                [
+                    BuildGoogleComputeInstanceInputsNetworkInterface {}
+                        .build()
+                        .set_network("default")
+                        .set_access_config(
+                            Field::list([BuildGoogleComputeInstanceInputsNetworkInterfaceAccessConfig {}.build()]),
+                        ),
+                ],
+            ),
+        }
+            .build()
+            .set_project(compute.clone())
+            .set_zone(ZONE)
+            .set_tags(Field::list(["hello"]))
+            .set_metadata(Field::map([("user-data", ignition.as_str())]))
+            .edge(Edge::new(EventRef::PreviousDelete(id::instance()), EventRef::Node(id::instance())))
+            .add(&mut graph);
+    let group = BuildGoogleComputeInstanceGroup {
+        id: id::instance_group(),
+        descriptor: "instance group for the VM".into(),
+        provider: provider.clone(),
+        name: "hello".into(),
+    }
+        .build()
+        .set_project(compute.clone())
+        .set_zone(ZONE)
+        .set_instances(Field::list([instance.self_link().required()]))
+        .set_named_port(Field::list([BuildGoogleComputeInstanceGroupInputsNamedPort {
+            name: "http".into(),
+            port: 80.0.into(),
+        }.build()]))
+        .add(&mut graph);
     let health_check =
-        GoogleComputeHealthCheck::new(
-            NodeId::new("cf6fd975-1162-41e6-8ace-5a81887aac8f"),
-            "HTTP health check",
-            provider.clone(),
-        )
-            .project(compute.clone())
-            .name("hello")
-            .http_health_check(Field::list([GoogleComputeHealthCheckInputsHttpHealthCheckInputFields {
-                port: 80.0.into(),
-                ..Default::default()
-            }]))
-            .build(&mut graph);
+        BuildGoogleComputeHealthCheck {
+            id: NodeId::new("cf6fd975-1162-41e6-8ace-5a81887aac8f"),
+            descriptor: "HTTP health check".into(),
+            provider: provider.clone(),
+            name: "hello".into(),
+        }
+            .build()
+            .set_project(compute.clone())
+            .set_http_health_check(
+                Field::list([BuildGoogleComputeHealthCheckInputsHttpHealthCheck {}.build().set_port(80.0)]),
+            )
+            .add(&mut graph);
     let backend =
-        GoogleComputeBackendService::new(
-            NodeId::new("9e9e74ae-8aa7-4df5-b09d-5d4efb185e0a"),
-            "load balancer backend service",
-            provider.clone(),
-        )
-            .project(compute.clone())
-            .name("hello")
-            .load_balancing_scheme("EXTERNAL_MANAGED")
-            .protocol("HTTP")
-            .port_name("http")
-            .connection_draining_timeout_sec(10.0)
-            .health_checks(Field::list([health_check.id().required()]))
-            .backend(
+        BuildGoogleComputeBackendService {
+            id: NodeId::new("9e9e74ae-8aa7-4df5-b09d-5d4efb185e0a"),
+            descriptor: "load balancer backend service".into(),
+            provider: provider.clone(),
+            name: "hello".into(),
+        }
+            .build()
+            .set_project(compute.clone())
+            .set_load_balancing_scheme("EXTERNAL_MANAGED")
+            .set_protocol("HTTP")
+            .set_port_name("http")
+            .set_connection_draining_timeout_sec(10.0)
+            .set_health_checks(Field::list([health_check.id().required()]))
+            .set_backend(
                 Field::list(
-                    [GoogleComputeBackendServiceInputsBackendInputFields::new(group.self_link().required())],
+                    [BuildGoogleComputeBackendServiceInputsBackend { group: group.self_link().required() }.build()],
                 ),
             )
-            .build(&mut graph);
-    let url_map =
-        GoogleComputeUrlMap::new(
-            NodeId::new("6d09faab-9dd0-4154-9ac3-081b6b5a09fe"),
-            "load balancer URL map",
-            provider.clone(),
-        )
-            .project(compute.clone())
-            .name("hello")
-            .default_service(backend.id())
-            .build(&mut graph);
-    let proxy =
-        GoogleComputeTargetHttpsProxy::new(
-            NodeId::new("f80a7e3b-866b-477c-b7de-6af11bc54d9e"),
-            "HTTPS target proxy",
-            provider.clone(),
-        )
-            .project(compute.clone())
-            .name("hello")
-            .url_map(url_map.id().required())
-            .certificate_map(map_uri.uri())
-            .build(&mut graph);
-    GoogleComputeGlobalForwardingRule::new(
-        NodeId::new("a7d4b734-6300-4bce-bcaf-67c11a401fec"),
-        "HTTPS forwarding rule",
-        provider,
-    )
-        .project(compute)
-        .name("hello")
-        .load_balancing_scheme("EXTERNAL_MANAGED")
-        .ip_address(address.address())
-        .port_range("443")
-        .target(proxy.id().required())
-        .build(&mut graph);
+            .add(&mut graph);
+    let url_map = BuildGoogleComputeUrlMap {
+        id: NodeId::new("6d09faab-9dd0-4154-9ac3-081b6b5a09fe"),
+        descriptor: "load balancer URL map".into(),
+        provider: provider.clone(),
+        name: "hello".into(),
+    }.build().set_project(compute.clone()).set_default_service(backend.id()).add(&mut graph);
+    let proxy = BuildGoogleComputeTargetHttpsProxy {
+        id: NodeId::new("f80a7e3b-866b-477c-b7de-6af11bc54d9e"),
+        descriptor: "HTTPS target proxy".into(),
+        provider: provider.clone(),
+        name: "hello".into(),
+        url_map: url_map.id().required(),
+    }.build().set_project(compute.clone()).set_certificate_map(map_uri.uri()).add(&mut graph);
+    BuildGoogleComputeGlobalForwardingRule {
+        id: NodeId::new("a7d4b734-6300-4bce-bcaf-67c11a401fec"),
+        descriptor: "HTTPS forwarding rule".into(),
+        provider: provider,
+        name: "hello".into(),
+    }
+        .build()
+        .set_project(compute)
+        .set_load_balancing_scheme("EXTERNAL_MANAGED")
+        .set_ip_address(address.address())
+        .set_port_range("443")
+        .set_target(proxy.id().required())
+        .add(&mut graph);
     return Ok(graph);
 }
 

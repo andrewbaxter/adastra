@@ -110,7 +110,7 @@ mod tests {
         }
 
         fn schema(&self) -> Schema {
-            return Schema::new(ChangePolicy::Update);
+            return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Update);
         }
 
         async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
@@ -131,6 +131,7 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
+        Edge,
         EventRef,
         Field,
         Graph,
@@ -146,22 +147,20 @@ use {
         store::FileStore,
     },
     crate::google::{
-        GoogleProviderFields,
-        google_compute_address::GoogleComputeAddress,
-        google_compute_firewall::{
-            GoogleComputeFirewall,
-            GoogleComputeFirewallInputsAllowInputFields,
-        },
-        google_compute_instance::{
-            GoogleComputeInstance,
-            GoogleComputeInstanceInputsBootDiskInputFields,
-            GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields,
-            GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields,
-            GoogleComputeInstanceInputsNetworkInterfaceInputFields,
-        },
-        google_compute_network::GoogleComputeNetwork,
-        google_compute_route::GoogleComputeRoute,
-        google_compute_subnetwork::GoogleComputeSubnetwork,
+        BuildGoogleComputeAddress,
+        BuildGoogleComputeFirewall,
+        BuildGoogleComputeFirewallInputsAllow,
+        BuildGoogleComputeInstance,
+        BuildGoogleComputeInstanceInputsBootDisk,
+        BuildGoogleComputeInstanceInputsBootDiskInitializeParams,
+        BuildGoogleComputeInstanceInputsNetworkInterface,
+        BuildGoogleComputeInstanceInputsNetworkInterfaceAccessConfig,
+        BuildGoogleComputeNetwork,
+        BuildGoogleComputeRoute,
+        BuildGoogleComputeSubnetwork,
+        BuildGoogleProvider,
+        GoogleComputeInstanceInputsBootDisk,
+        GoogleProvider,
     },
     exterra_adastra::Host,
     std::{
@@ -177,93 +176,90 @@ const REGION: &str = "us-central1";
 const SUBNET: &str = "10.20.0.0/24";
 const ZONES: [&str; 3] = ["us-central1-a", "us-central1-b", "us-central1-c"];
 
-fn boot_disk(image: &str) -> Field<Vec<google::google_compute_instance::GoogleComputeInstanceInputsBootDiskInput>> {
-    return Field::list([GoogleComputeInstanceInputsBootDiskInputFields {
-        initialize_params: Field::list([GoogleComputeInstanceInputsBootDiskInputInitializeParamsInputFields {
-            image: image.into(),
-            ..Default::default()
-        }]).into(),
-        ..Default::default()
-    }]);
+fn boot_disk(image: &str) -> Field<Vec<GoogleComputeInstanceInputsBootDisk>> {
+    return Field::list(
+        [
+            BuildGoogleComputeInstanceInputsBootDisk {}
+                .build()
+                .set_initialize_params(
+                    Field::list(
+                        [BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image)],
+                    ),
+                ),
+        ],
+    );
 }
 
 fn graph(image: &str) -> Graph {
-    let provider = GoogleProviderFields {
-        project: PROJECT.into(),
-        region: REGION.into(),
-        ..Default::default()
-    };
+    let provider: Field<GoogleProvider> =
+        BuildGoogleProvider {}.build().set_project(PROJECT).set_region(REGION).into();
     let mut graph = Graph::new();
-    let network =
-        GoogleComputeNetwork::new(
-            NodeId::new("cb84c232-d30d-48b2-a2e5-b401f6c07264"),
-            "VPC network",
-            provider.clone(),
-        )
-            .project(PROJECT)
-            .name("nat")
-            .auto_create_subnetworks(false)
-            .build(&mut graph);
-    let subnet =
-        GoogleComputeSubnetwork::new(
-            NodeId::new("b9c44439-31dd-4d39-a767-72c54a53bfb8"),
-            "private subnet",
-            provider.clone(),
-        )
-            .project(network.project())
-            .region(REGION)
-            .name("nat")
-            .network(network.self_link().required())
-            .ip_cidr_range(SUBNET)
-            .build(&mut graph);
-    GoogleComputeFirewall::new(
-        NodeId::new("eeea8793-2caf-4653-9cdd-0db74b342f78"),
-        "firewall allowing internal and SSH traffic",
-        provider.clone(),
-    )
-        .project(network.project())
-        .name("nat-allow-subnet")
-        .network(network.self_link().required())
-        .source_ranges(Field::list([SUBNET]))
-        .target_tags(Field::list(["nat-gateway"]))
-        .allow(Field::list([GoogleComputeFirewallInputsAllowInputFields::new("all")]))
-        .build(&mut graph);
+    let network = BuildGoogleComputeNetwork {
+        id: NodeId::new("cb84c232-d30d-48b2-a2e5-b401f6c07264"),
+        descriptor: "VPC network".into(),
+        provider: provider.clone(),
+        name: "nat".into(),
+    }.build().set_project(PROJECT).set_auto_create_subnetworks(false).add(&mut graph);
+    let subnet = BuildGoogleComputeSubnetwork {
+        id: NodeId::new("b9c44439-31dd-4d39-a767-72c54a53bfb8"),
+        descriptor: "private subnet".into(),
+        provider: provider.clone(),
+        name: "nat".into(),
+        network: network.self_link().required(),
+    }.build().set_project(network.project()).set_region(REGION).set_ip_cidr_range(SUBNET).add(&mut graph);
+    BuildGoogleComputeFirewall {
+        id: NodeId::new("eeea8793-2caf-4653-9cdd-0db74b342f78"),
+        descriptor: "firewall allowing internal and SSH traffic".into(),
+        provider: provider.clone(),
+        name: "nat-allow-subnet".into(),
+        network: network.self_link().required(),
+    }
+        .build()
+        .set_project(network.project())
+        .set_source_ranges(Field::list([SUBNET]))
+        .set_target_tags(Field::list(["nat-gateway"]))
+        .set_allow(Field::list([BuildGoogleComputeFirewallInputsAllow { protocol: "all".into() }.build()]))
+        .add(&mut graph);
     let mut previous_route: Option<NodeId> = None;
     for (i, zone) in ZONES.iter().enumerate() {
-        let address =
-            GoogleComputeAddress::new(
-                id::address().child(i.to_string()),
-                format!("external address for gateway {i}"),
-                provider.clone(),
-            )
-                .project(network.project())
-                .region(REGION)
-                .name(format!("nat-{i}"))
-                .build(&mut graph);
+        let address = BuildGoogleComputeAddress {
+            id: id::address().child(i.to_string()),
+            descriptor: format!("external address for gateway {i}"),
+            provider: provider.clone(),
+            name: format!("nat-{i}").into(),
+        }.build().set_project(network.project()).set_region(REGION).add(&mut graph);
+        let gateway_id = id::gateway().child(i.to_string());
         let gateway =
-            GoogleComputeInstance::new(
-                id::gateway().child(i.to_string()),
-                format!("NAT gateway VM {i}"),
-                provider.clone(),
-            )
-                .project(network.project())
-                .zone(*zone)
-                .name(format!("nat-{i}"))
-                .machine_type("e2-small")
-                .can_ip_forward(true)
-                .tags(Field::list(["nat-gateway"]))
-                .boot_disk(boot_disk(image))
-                .network_interface(Field::list([GoogleComputeInstanceInputsNetworkInterfaceInputFields {
-                    subnetwork: subnet.self_link(),
-                    access_config: Field::list(
-                        [GoogleComputeInstanceInputsNetworkInterfaceInputAccessConfigInputFields {
-                            nat_ip: address.address(),
-                            ..Default::default()
-                        }],
-                    ).into(),
-                    ..Default::default()
-                }]))
-                .metadata_startup_script(
+            BuildGoogleComputeInstance {
+                id: gateway_id.clone(),
+                descriptor: format!("NAT gateway VM {i}"),
+                provider: provider.clone(),
+                boot_disk: boot_disk(image),
+                machine_type: "e2-small".into(),
+                name: format!("nat-{i}").into(),
+                network_interface: Field::list(
+                    [
+                        BuildGoogleComputeInstanceInputsNetworkInterface {}
+                            .build()
+                            .set_subnetwork(subnet.self_link())
+                            .set_access_config(
+                                Field::list(
+                                    [
+                                        BuildGoogleComputeInstanceInputsNetworkInterfaceAccessConfig {}
+                                            .build()
+                                            .set_nat_ip(address.address()),
+                                    ],
+                                ),
+                            ),
+                    ],
+                ),
+            }
+                .build()
+                .set_project(network.project())
+                .set_zone(*zone)
+                .set_can_ip_forward(true)
+                .set_tags(Field::list(["nat-gateway"]))
+                .set_metadata_startup_script(
                     r#"#!/bin/sh
 set -e
 sysctl -w net.ipv4.ip_forward=1
@@ -272,48 +268,55 @@ dev=$(ip -o -4 route show to default | awk '{print $5}')
 iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
 "#,
                 )
-                .with(|d| d.after(EventRef::PreviousDelete(id::gateway().child(i.to_string()))))
-                .build(&mut graph);
-        let route =
-            GoogleComputeRoute::new(
-                id::route().child(i.to_string()),
-                format!("default route through gateway {i}"),
-                provider.clone(),
-            )
-                .project(network.project())
-                .name(format!("nat-{i}"))
-                .network(network.self_link().required())
-                .dest_range("0.0.0.0/0")
-                .priority(800.0)
-                .tags(Field::list(["nat-client"]))
-                .next_hop_instance(gateway.self_link().replace())
-                .with(|d| {
-                    return match &previous_route {
-                        Some(p) => d.previous_delete_after(EventRef::Node(p.clone())),
-                        None => d,
-                    };
-                })
-                .build(&mut graph);
-        previous_route = Some(route.node().clone());
+                .edge(Edge::new(EventRef::Node(gateway_id.clone()), EventRef::PreviousDelete(gateway_id)))
+                .add(&mut graph);
+        let route_id = id::route().child(i.to_string());
+        let mut route =
+            BuildGoogleComputeRoute {
+                id: route_id.clone(),
+                descriptor: format!("default route through gateway {i}"),
+                provider: provider.clone(),
+                dest_range: "0.0.0.0/0".into(),
+                name: format!("nat-{i}").into(),
+                network: network.self_link().required(),
+            }
+                .build()
+                .set_project(network.project())
+                .set_priority(800.0)
+                .set_tags(Field::list(["nat-client"]))
+                .set_next_hop_instance(gateway.self_link().replace());
+        if let Some(p) = &previous_route {
+            route = route.edge(Edge::new(EventRef::PreviousDelete(route_id), EventRef::Node(p.clone())));
+        }
+        let route = route.add(&mut graph);
+        previous_route = Some(route.base().node.clone());
     }
-    GoogleComputeInstance::new(id::client(), "client VM routed through the gateways", provider)
-        .project(network.project())
-        .zone(ZONES[0])
-        .name("nat-client")
-        .machine_type("e2-micro")
-        .tags(Field::list(["nat-client"]))
-        .boot_disk(boot_disk("debian-cloud/debian-12"))
-        .network_interface(Field::list([GoogleComputeInstanceInputsNetworkInterfaceInputFields {
-            subnetwork: subnet.self_link(),
-            ..Default::default()
-        }]))
-        .metadata_startup_script(r#"#!/bin/sh
+    let mut client =
+        BuildGoogleComputeInstance {
+            id: id::client(),
+            descriptor: "client VM routed through the gateways".into(),
+            provider: provider,
+            boot_disk: boot_disk("debian-cloud/debian-12"),
+            machine_type: "e2-micro".into(),
+            name: "nat-client".into(),
+            network_interface: Field::list(
+                [BuildGoogleComputeInstanceInputsNetworkInterface {}.build().set_subnetwork(subnet.self_link())],
+            ),
+        }
+            .build()
+            .set_project(network.project())
+            .set_zone(ZONES[0])
+            .set_tags(Field::list(["nat-client"]))
+            .set_metadata_startup_script(r#"#!/bin/sh
 echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.ipify.org)"
-"#)
-        .with(|d| {
-            return (0 .. ZONES.len()).fold(d, |d, i| d.after(EventRef::Node(id::route().child(i.to_string()))));
-        })
-        .build(&mut graph);
+"#);
+    for i in 0 .. ZONES.len() {
+        client =
+            client.edge(
+                Edge::new(EventRef::Node(id::client()), EventRef::Node(id::route().child(i.to_string()))),
+            );
+    }
+    client.add(&mut graph);
     return graph;
 }
 

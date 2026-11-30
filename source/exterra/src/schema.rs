@@ -18,7 +18,6 @@ use {
 
 pub const DATA_PREFIX: &str = "data.";
 pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
-pub const PROVIDER_KEY: &str = "provider";
 
 fn canonical(v: &Value, out: &mut String) {
     match v {
@@ -237,13 +236,21 @@ impl ResourceDescription {
     }
 
     pub fn schema(&self) -> Result<Schema, SchemaError> {
-        let mut schema = Schema::new(if self.is_data_source() {
+        let policy = if self.is_data_source() {
             ChangePolicy::Replace
         } else {
             ChangePolicy::Update
-        });
+        };
+        let mut schema = Schema::new();
+        for f in fields(&self.params, &self.resource_type)? {
+            schema = schema.input(f.name, policy);
+        }
         let mut out = Vec::new();
-        walk_sensitive(&self.provider, &mut Pattern::from(PROVIDER_KEY), &mut out)?;
+        walk_sensitive(&self.provider, &mut Pattern::root(), &mut out)?;
+        for p in out {
+            schema = schema.sensitive_provider_config(p);
+        }
+        let mut out = Vec::new();
         walk_sensitive(&self.params, &mut Pattern::root(), &mut out)?;
         for p in out {
             schema = schema.sensitive_input(p);

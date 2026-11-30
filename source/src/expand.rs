@@ -5,10 +5,7 @@ use {
             OpError,
         },
         graph::Graph,
-        node::{
-            ChangePolicy,
-            TypeId,
-        },
+        node::TypeId,
         resource::{
             Entry,
             Expander,
@@ -22,7 +19,6 @@ use {
         value::{
             Field,
             Json,
-            Pattern,
         },
     },
     serde::{
@@ -42,13 +38,7 @@ pub trait Expand: Send + Sync + 'static {
         ctx: &OpContext,
         inputs: Self::Inputs,
     ) -> impl Future<Output = Result<(Graph, Field<Self::Outputs>), OpError>> + Send;
-
-    fn schema(&self) -> Schema {
-        let mut schema = Schema::new(ChangePolicy::Update);
-        Self::Inputs::input_schema(&Pattern::root(), &mut schema);
-        Self::Outputs::output_schema(&Pattern::root(), &mut schema);
-        return schema;
-    }
+    fn schema(&self) -> Schema;
 }
 
 #[doc(hidden)]

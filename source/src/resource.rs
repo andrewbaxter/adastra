@@ -293,6 +293,18 @@ pub struct OpContext {
     pub descriptor: String,
     pub dry: bool,
     pub node: NodeId,
+    pub provider_config: Value,
+}
+
+impl OpContext {
+    pub async fn unless_dry<
+        T: Serialize,
+    >(&self, f: impl Future<Output = Result<T, OpError>>) -> Result<crate::value::Field<T>, OpError> {
+        if self.dry {
+            return Ok(crate::value::Field::unknown());
+        }
+        return Ok(crate::value::Field::lit(f.await?));
+    }
 }
 
 pub(crate) type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>> + Send + 'a>>;
@@ -361,11 +373,11 @@ impl Registry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schema {
-    pub default_policy: ChangePolicy,
     pub inputs: Vec<(Pattern, InputAttrs)>,
     pub outputs: Vec<(Pattern, OutputAttrs)>,
+    pub sensitive_provider_config: Vec<Pattern>,
 }
 
 impl Schema {
@@ -390,7 +402,12 @@ impl Schema {
         return self;
     }
 
-    pub(crate) fn input_policy(&self, path: &Path, overrides: &[FieldOverride]) -> ChangePolicy {
+    pub(crate) fn input_policy(
+        &self,
+        node: &NodeId,
+        path: &Path,
+        overrides: &[FieldOverride],
+    ) -> Result<ChangePolicy, ApplyError> {
         let user =
             overrides
                 .iter()
@@ -398,7 +415,7 @@ impl Schema {
                 .filter(|(p, _)| p.covers(path))
                 .max_by_key(|(p, _)| p.len());
         if let Some((_, pol)) = user {
-            return pol;
+            return Ok(pol);
         }
         return self
             .inputs
@@ -406,7 +423,10 @@ impl Schema {
             .filter(|(p, a)| a.policy.is_some() && p.covers(path))
             .max_by_key(|(p, _)| p.len())
             .and_then(|(_, a)| a.policy)
-            .unwrap_or(self.default_policy);
+            .ok_or_else(|| ApplyError::NoPolicy {
+                node: node.clone(),
+                path: path.clone(),
+            });
     }
 
     #[doc(hidden)]
@@ -415,11 +435,8 @@ impl Schema {
             self.inputs.iter().any(|(p, a)| a.sensitive && p.covers(path));
     }
 
-    pub fn new(default_policy: ChangePolicy) -> Schema {
-        return Schema {
-            default_policy: default_policy,
-            ..Default::default()
-        };
+    pub fn new() -> Schema {
+        return Schema::default();
     }
 
     #[doc(hidden)]
@@ -443,6 +460,11 @@ impl Schema {
         return self;
     }
 
+    pub fn sensitive_provider_config(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.sensitive_provider_config.push(pattern.into());
+        return self;
+    }
+
     pub(crate) fn strip_expiring(&self, mut outputs: Value) -> Value {
         for (p, a) in &self.outputs {
             if a.expiring {
@@ -460,15 +482,5 @@ impl Schema {
 
     pub(crate) fn target_sensitive(&self, target: &Target) -> bool {
         return target.output().is_some_and(|p| self.output_sensitive(p));
-    }
-}
-
-impl Default for Schema {
-    fn default() -> Self {
-        return Schema {
-            default_policy: ChangePolicy::Replace,
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-        };
     }
 }

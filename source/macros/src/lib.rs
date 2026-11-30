@@ -27,9 +27,8 @@ pub fn inline(input: TokenStream) -> TokenStream {
         Err(e) => return e.to_compile_error().into(),
     };
     let outputs = record::emit(&[], &syn::Visibility::Inherited, &outputs_ty, &members, &Parts {
+        builder: None,
         clone: false,
-        fields: None,
-        hidden_fields: false,
         refs: Some(refs_ty.clone()),
         shape: true,
     });
@@ -60,6 +59,10 @@ pub fn inline(input: TokenStream) -> TokenStream {
         return quote!{
             {
                 let path = :: adastra:: Pattern:: root().key(#key);
+                schema.inputs.push((path.clone(), ::adastra::InputAttrs {
+                    policy: Some(::adastra::ChangePolicy::Update),
+                    sensitive: false,
+                }));
                 #sensitive < #t as:: adastra:: Shape >:: input_schema(&path, &mut schema);
             }
         };
@@ -90,7 +93,7 @@ pub fn inline(input: TokenStream) -> TokenStream {
                 args: #args_ty < #(#generics),
                 * >,
             ) -> #refs_ty {
-                let mut schema = ::adastra::Schema::new(::adastra::ChangePolicy::Update);
+                let mut schema = ::adastra::Schema::new();
                 #(
                     #flags
                 ) * < #outputs_ty as:: adastra:: Shape >:: output_schema(&::adastra::Pattern::root(), &mut schema);
@@ -145,10 +148,9 @@ pub fn record(attr: TokenStream, item: TokenStream) -> TokenStream {
             Err(e) => return e.to_compile_error().into(),
         };
     return record::emit(&item.attrs, &item.vis, &item.ident, &members, &record::Parts {
+        builder: Some((format_ident!("Build{}", item.ident), format_ident!("{}Input", item.ident))),
         clone: false,
-        fields: Some(format_ident!("{}Fields", item.ident)),
-        hidden_fields: false,
-        refs: Some(format_ident!("{}Refs", item.ident)),
+        refs: Some(format_ident!("{}Ref", item.ident)),
         shape: true,
     }).into();
 }

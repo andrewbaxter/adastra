@@ -41,6 +41,11 @@ macro_rules! collection_ref{
                 return self.base == other.base;
             }
         }
+        impl < T > From < $wrapper < T >> for Field < $value > {
+            fn from(r: $wrapper < T >) -> Field < $value > {
+                return r.base.to_field();
+            }
+        }
         impl < T > Refs for $wrapper < T > {
             type Value = $value;
             fn base(&self) -> &RefBase {
@@ -150,44 +155,14 @@ impl<T: Referable> Referable for Option<T> {
 pub trait Refs: Sized {
     type Value;
 
-    fn all(&self) -> Field<Self::Value> {
-        return self.base().clone().to_field();
-    }
-
-    fn at<T>(&self, path: impl Into<Path>) -> Field<T> {
-        let mut base = self.base().clone();
-        for seg in path.into().0 {
-            base.path = base.path.join(seg);
-        }
-        return base.to_field();
-    }
     fn base(&self) -> &RefBase;
     fn from_base(base: RefBase) -> Self;
-
-    fn generation(&self) -> Field<u64> {
-        return Field::reference(Reference {
-            node: self.base().node.clone(),
-            target: Target::Generation,
-            weak: self.base().weak,
-        });
-    }
-
-    fn node(&self) -> &NodeId {
-        return &self.base().node;
-    }
 
     fn of(node: NodeId) -> Self {
         return Self::from_base(RefBase {
             node: node,
             path: Path::root(),
             weak: false,
-        });
-    }
-
-    fn weak(self) -> Self {
-        return Self::from_base(RefBase {
-            weak: true,
-            ..self.base().clone()
         });
     }
 }

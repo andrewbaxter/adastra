@@ -116,7 +116,7 @@ impl Graph {
                     );
                 }
             }
-            for expr in [&def.inputs, &def.delete_params] {
+            for expr in [&def.inputs, &def.delete_params, &def.provider_config] {
                 for (_, r) in expr.refs() {
                     if !nodes.contains_key(&r.node) && !outer(&r.node) {
                         return Err(ApplyError::Invalid(format!("{} references unknown node {}", def.id, r.node)));
@@ -166,7 +166,7 @@ impl Graph {
             marks.insert(id.clone(), Mark::Open);
             stack.push(id.clone());
             if let Some(def) = nodes.get(id) {
-                for t in def.inputs.ref_nodes() {
+                for t in def.inputs.ref_nodes().into_iter().chain(def.provider_config.ref_nodes()) {
                     visit(&t, nodes, marks, stack)?;
                 }
             }
@@ -191,7 +191,7 @@ impl Graph {
                         continue;
                     }
                     if let Some(d) = nodes.get(&id) {
-                        for expr in [&d.inputs, &d.delete_params] {
+                        for expr in [&d.inputs, &d.delete_params, &d.provider_config] {
                             stack.extend(expr.strong_ref_nodes());
                         }
                     }
@@ -205,7 +205,7 @@ impl Graph {
                 continue;
             }
             if let Some(def) = nodes.get(&id) {
-                for expr in [&def.inputs, &def.delete_params] {
+                for expr in [&def.inputs, &def.delete_params, &def.provider_config] {
                     for t in expr.strong_ref_nodes() {
                         if !wanted.contains(&t) {
                             stack.push(t);

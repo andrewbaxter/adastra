@@ -15,7 +15,6 @@ use {
     base64::Engine as _,
     crate::schema::{
         Maskoid,
-        PROVIDER_KEY,
         ResourceDescription,
         fields,
         unwrap_option,
@@ -85,9 +84,8 @@ impl ExterraType {
         };
     }
 
-    fn inputs_from_state(&self, provider: Value, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
+    fn inputs_from_state(&self, state: &Json, keep: Option<&Map<String, Value>>) -> Json {
         let mut out = Map::new();
-        out.insert(PROVIDER_KEY.to_string(), provider);
         let params = fields(&self.desc.params, &self.desc.resource_type).unwrap_or_default();
         if let Some(s) = state.as_object() {
             for name in &self.settable {
@@ -139,6 +137,15 @@ impl ExterraType {
         });
     }
 
+    fn params(inputs: &Json) -> Result<Map<String, Value>, OpError> {
+        let Some(m) = inputs.as_object() else {
+            return Err(OpError::Failed(format!("inputs must be an object, got {inputs}")));
+        };
+        let mut params = m.clone();
+        params.retain(|_, v| !v.is_null());
+        return Ok(params);
+    }
+
     fn predict(&self, prior: Option<&Json>, params: &Map<String, Value>) -> AValue {
         let mut out = std::collections::BTreeMap::new();
         for name in &self.outputs {
@@ -157,6 +164,19 @@ impl ExterraType {
 
     async fn provider(&self, config: &Value) -> Result<Arc<Provider>, OpError> {
         return self.host.provider(&self.binary, config).await.map_err(fail);
+    }
+
+    fn provider_config(ctx: &OpContext) -> Result<Option<Value>, OpError> {
+        let Some(config) = ctx.provider_config.to_json() else {
+            if ctx.dry {
+                return Ok(None);
+            }
+            return Err(OpError::Failed("the provider configuration is not resolved".into()));
+        };
+        if !config.is_object() {
+            return Err(OpError::Failed(format!("the provider configuration must be an object, got {config}")));
+        }
+        return Ok(Some(config));
     }
 
     fn provider_state(rs: &ResourceState) -> Json {
@@ -189,28 +209,19 @@ impl ExterraType {
             private: private,
         });
     }
-
-    fn split(inputs: &Json) -> Result<(Value, Map<String, Value>), OpError> {
-        let Some(m) = inputs.as_object() else {
-            return Err(OpError::Failed(format!("inputs must be an object, got {inputs}")));
-        };
-        let mut params = m.clone();
-        let provider = match params.remove(PROVIDER_KEY) {
-            Some(p @ Value::Object(_)) => p,
-            Some(other) => {
-                return Err(OpError::Failed(format!("`{PROVIDER_KEY}` must be an object, got {other}")));
-            },
-            None => return Err(OpError::Failed(format!("inputs have no `{PROVIDER_KEY}` configuration"))),
-        };
-        params.retain(|_, v| !v.is_null());
-        return Ok((provider, params));
-    }
 }
 
 impl ResourceType for ExterraType {
     async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-        let (provider, params) = Self::split(inputs)?;
+        let params = Self::params(inputs)?;
+        let provider = Self::provider_config(ctx)?;
         if self.is_data_source() {
+            let Some(provider) = provider else {
+                return Ok(Created {
+                    outputs: AValue::Unknown,
+                    provider_state: AValue::Unknown,
+                });
+            };
             return Ok(Self::created(self.read_data(&provider, params).await?));
         }
         if ctx.dry {
@@ -219,45 +230,44 @@ impl ResourceType for ExterraType {
                 provider_state: AValue::Null,
             });
         }
+        let Some(provider) = provider else {
+            unreachable!("the provider configuration is always resolved outside a dry run");
+        };
         let p = self.provider(&provider).await?;
         return applied(p.create(&self.desc.resource_type, Params(params)).await);
     }
 
-    async fn delete(&self, _ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+    async fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
         if self.is_data_source() {
             return Ok(());
         }
-        let provider = match params.get(PROVIDER_KEY) {
-            Some(p) if !p.is_null() => p.clone(),
-            _ => Self::split(&instance.inputs)?.0,
+        let Some(provider) = Self::provider_config(ctx)? else {
+            return Ok(());
         };
         let rs = Self::resource_state(instance)?;
         let p = self.provider(&provider).await?;
         return p.delete(&self.desc.resource_type, rs).await.map_err(fail);
     }
 
-    async fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
         if !self.is_data_source() {
             return Ok(instance.outputs.clone());
         }
-        let (provider, params) = Self::split(&instance.inputs)?;
-        return Ok(self.read_data(&provider, params).await?.state);
+        let Some(provider) = Self::provider_config(ctx)? else {
+            return Ok(instance.outputs.clone());
+        };
+        return Ok(self.read_data(&provider, Self::params(&instance.inputs)?).await?.state);
     }
 
-    async fn import(&self, _ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+    async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
         if self.is_data_source() {
             return Err(OpError::Unsupported("data sources are read, not imported".into()));
         }
         let Some(m) = id.as_object() else {
-            return Err(
-                OpError::Failed(
-                    format!("import id must be an object with `{PROVIDER_KEY}` and `id` or `state`, got {id}"),
-                ),
-            );
+            return Err(OpError::Failed(format!("import id must be an object with `id` or `state`, got {id}")));
         };
-        let provider = match m.get(PROVIDER_KEY) {
-            Some(p @ Value::Object(_)) => p.clone(),
-            _ => return Err(OpError::Failed(format!("import object needs an object `{PROVIDER_KEY}`"))),
+        let Some(provider) = Self::provider_config(ctx)? else {
+            return Err(OpError::Failed("import needs a resolved provider configuration".into()));
         };
         let p = self.provider(&provider).await?;
         let rs = match m.get("state") {
@@ -287,7 +297,7 @@ impl ResourceType for ExterraType {
                 p.import(&self.desc.resource_type, &id).await.map_err(fail)?
             },
         };
-        let inputs = self.inputs_from_state(provider, &rs.state, m.get("shape").and_then(Value::as_object));
+        let inputs = self.inputs_from_state(&rs.state, m.get("shape").and_then(Value::as_object));
         return Ok(Observed {
             inputs: inputs,
             provider_state: Self::provider_state(&rs),
@@ -295,8 +305,11 @@ impl ResourceType for ExterraType {
         });
     }
 
-    async fn refresh(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
-        let (provider, params) = Self::split(&instance.inputs)?;
+    async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+        let params = Self::params(&instance.inputs)?;
+        let Some(provider) = Self::provider_config(ctx)? else {
+            return Err(OpError::Failed("refresh needs a resolved provider configuration".into()));
+        };
         if self.is_data_source() {
             let rs = self.read_data(&provider, params).await?;
             return Ok(Some(Observed {
@@ -311,7 +324,7 @@ impl ResourceType for ExterraType {
         if rs.state.is_null() {
             return Ok(None);
         }
-        let mut inputs = self.inputs_from_state(provider, &rs.state, Some(&params));
+        let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
         if inputs != instance.inputs {
             let plan = p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)).await.map_err(fail)?;
             if !plan.changed && plan.requires_replace.is_empty() {
@@ -330,17 +343,29 @@ impl ResourceType for ExterraType {
     }
 
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-        let (provider, params) = Self::split(inputs)?;
+        let params = Self::params(inputs)?;
+        let provider = Self::provider_config(ctx)?;
         if self.is_data_source() {
+            let Some(provider) = provider else {
+                return Ok(Created {
+                    outputs: AValue::Unknown,
+                    provider_state: AValue::Unknown,
+                });
+            };
             return Ok(Self::created(self.read_data(&provider, params).await?));
         }
-        let (_, old_params) = Self::split(&instance.inputs)?;
-        if params == old_params {
+        if params == Self::params(&instance.inputs)? {
             return Ok(Created {
                 outputs: AValue::from(instance.outputs.clone()),
                 provider_state: AValue::from(instance.provider_state.clone()),
             });
         }
+        let Some(provider) = provider else {
+            return Ok(Created {
+                outputs: self.predict(Some(&instance.outputs), &params),
+                provider_state: AValue::from(instance.provider_state.clone()),
+            });
+        };
         let rs = Self::resource_state(instance)?;
         let p = self.provider(&provider).await?;
         if ctx.dry {

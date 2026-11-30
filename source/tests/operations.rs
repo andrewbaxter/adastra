@@ -26,6 +26,32 @@ async fn a_failure_in_a_parallel_batch_commits_the_rest_and_reports_the_error() 
     });
 }
 
+#[tokio::test]
+async fn an_input_change_no_policy_covers_is_an_error() {
+    let cloud = Cloud::new();
+    let mut reg = Registry::new();
+    reg
+        .register_untyped(TypeId::new("bare"), Mock::new(&cloud, Schema::new().input("size", ChangePolicy::Update)))
+        .unwrap();
+    let mk =
+        |name: &str| Graph
+        ::new().root_node(
+            NodeDef::new(
+                NodeId::new("b"),
+                "b",
+                TypeId::new("bare"),
+                Expr::map([("size", Expr::lit(1)), ("name", Expr::lit(name))]),
+            ),
+        );
+    let mut state = State::new();
+    run(&mk("a"), &mut state, &reg).await.unwrap();
+    let err = run(&mk("b"), &mut state, &reg).await.unwrap_err();
+    assert!(matches!(&err, ApplyError::NoPolicy {
+        node,
+        path
+    } if * node == NodeId:: new("b") && * path == Path:: from("name")), "{err}");
+}
+
 async fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
     return adastra::apply_with(graph, std::mem::take(state), reg, opts).await.store(state);
 }
@@ -135,7 +161,10 @@ async fn diff_changes_carry_typed_nested_paths_with_before_and_after() {
     reg
         .register_untyped(
             TypeId::new("db"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Update).sensitive_input(["auth", "password"])),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Update).sensitive_input(["auth", "password"]),
+            ),
         )
         .unwrap();
     let db = |spec: serde_json::Value, pw: &str| {
@@ -289,11 +318,19 @@ async fn diff_of_fresh_graph_lists_creates_in_order_and_touches_no_provider() {
 async fn diff_takes_outputs_from_the_type_in_dry_mode() {
     let cloud = Cloud::new();
     let mut reg = Registry::new();
-    reg.register_untyped(TypeId::new("bucket"), Mock::new(&cloud, Schema::new(ChangePolicy::Update))).unwrap();
+    reg
+        .register_untyped(
+            TypeId::new("bucket"),
+            Mock::new(&cloud, Schema::new().input(Pattern::root(), ChangePolicy::Update)),
+        )
+        .unwrap();
     reg
         .register_untyped(
             TypeId::new("thing"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).input("size", ChangePolicy::Update),
+            ),
         )
         .unwrap();
     let bucket =
@@ -354,9 +391,17 @@ async fn diff_with_delete_before_create_cycle_reports_cycle() {
                     "net",
                     TypeId::new("thing"),
                     Expr::map([("size", Expr::lit(9))]),
-                ).after(EventRef::PreviousDelete(NodeId::new("net"))),
+                ).edge(
+                    Edge::new(EventRef::Node(NodeId::new("net")), EventRef::PreviousDelete(NodeId::new("net"))),
+                ),
             )
-            .root_node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))));
+            .root_node(
+                vm_on(
+                    "net",
+                    1,
+                    "a",
+                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
+            );
     let g2 = Graph {
         nodes: g2.nodes.into_iter().map(|mut n| {
             if n.id.to_string() == "net" {
@@ -384,7 +429,13 @@ async fn escalated_replacement_respects_create_before_delete_and_cascades_to_rea
     let g1 =
         Graph::new()
             .node(thing("net", 1))
-            .node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))))
+            .node(
+                vm_on(
+                    "net",
+                    1,
+                    "a",
+                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
+            )
             .root_node(app.clone());
     run(&g1, &mut state, &reg).await.unwrap();
     cloud.take_log();
@@ -392,7 +443,13 @@ async fn escalated_replacement_respects_create_before_delete_and_cascades_to_rea
     let g2 =
         Graph::new()
             .node(thing("net", 1))
-            .node(vm_on("net", 2, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))))
+            .node(
+                vm_on(
+                    "net",
+                    2,
+                    "a",
+                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
+            )
             .root_node(app);
     let report = run(&g2, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
@@ -525,14 +582,9 @@ async fn ids_are_structural_and_states_migrate_from_version_two() {
     assert!(matches!(run(&bad, &mut State::new(), &reg).await, Err(ApplyError::Invalid(_))));
     let mut state = State::new();
     run(&Graph::new().root_node(thing("vm", 1)), &mut state, &reg).await.unwrap();
-    let mut v2 = state.to_json();
-    v2["version"] = json!(2);
-    let inst = &mut v2["nodes"]["vm"]["current"];
-    inst.as_object_mut().unwrap().remove("partial");
-    inst.as_object_mut().unwrap().remove("expansion");
-    assert_eq!(State::from_json(v2.clone()).unwrap(), state);
-    v2["version"] = json!(1);
-    assert!(matches!(State::from_json(v2), Err(ApplyError::TooOld(1, 2))));
+    let mut older = state.to_json();
+    older["version"] = json!(STATE_VERSION - 1);
+    assert!(matches!(State::from_json(older), Err(ApplyError::Version(_, STATE_VERSION))));
 }
 
 async fn import(
@@ -886,7 +938,11 @@ async fn refresh_with(state: &mut State, reg: &Registry, opts: &Options) -> Resu
 fn registering_a_type_twice_is_an_error() {
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    let res = reg.register_untyped(TypeId::new("thing"), Mock::new(&cloud, Schema::new(ChangePolicy::Replace)));
+    let res =
+        reg.register_untyped(
+            TypeId::new("thing"),
+            Mock::new(&cloud, Schema::new().input(Pattern::root(), ChangePolicy::Replace)),
+        );
     assert!(matches!(res, Err(ApplyError::DuplicateType(t)) if t == TypeId:: new("thing")));
 }
 
@@ -937,13 +993,16 @@ async fn sanitize_redacts_values_read_from_sensitive_outputs() {
     reg
         .register_untyped(
             TypeId::new("secret"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("value")),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).sensitive_output("value"),
+            ),
         )
         .unwrap();
     reg
         .register_untyped(
             TypeId::new("thing"),
-            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_output("key")),
+            Mock::new(&cloud, Schema::new().input(Pattern::root(), ChangePolicy::Replace).sensitive_output("key")),
         )
         .unwrap();
     let mut state = State::new();
@@ -982,7 +1041,10 @@ async fn sanitized_state_hides_secrets_but_still_diffs() {
             TypeId::new("db"),
             Mock::new(
                 &cloud,
-                Schema::new(ChangePolicy::Replace).sensitive_input("password").sensitive_output("password"),
+                Schema::new()
+                    .input(Pattern::root(), ChangePolicy::Replace)
+                    .sensitive_input("password")
+                    .sensitive_output("password"),
             ),
         )
         .unwrap();

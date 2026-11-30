@@ -11,16 +11,16 @@ use {
 };
 
 resource!{
-    #[type_id = "example:bucket"]
-    #[derive(Clone, Default)]
-    struct Buckets {
-        fetches: Arc<Mutex<u32>>,
-        live: Arc<Mutex<BTreeMap<String, (String, Tags)>>>,
-        log: Arc<Mutex<Vec<String>>>,
+    #[type_id = "example:bucket"] pub Bucket;
+    #[derive(Clone, Default)] registration {
+        pub fetches: Arc < Mutex < u32 >>,
+        pub live: Arc < Mutex < BTreeMap < String,
+        (String, Tags) >>>,
+        pub log: Arc < Mutex < Vec < String >>>,
     }
     #[derive(Debug, PartialEq)] inputs {
-        name: String,
-        region: String,
+        #[replace] name: String,
+        #[replace] region: String,
         #[serde(default)] #[update] tags: BTreeMap < String,
         String >,
     }
@@ -38,26 +38,21 @@ resource!{
         force: bool,
     }
     async fn create(ctx, inputs) {
-        let n = self.live.lock().unwrap().len() + 1;
-        let arn = format!("arn:{}:{}:{n}", inputs.region, inputs.name);
-        let tags = inputs.tags.clone();
-        self.live.lock().unwrap().insert(arn.clone(), (inputs.region.clone(), tags.clone()));
-        self.log(format!("create {} {}", ctx.node, arn));
-        return Ok(Created::with_state(Outputs {
-            name: inputs.name.clone(),
+        let arn = ctx.unless_dry(async {
+            let n = self.live.lock().unwrap().len() + 1;
+            let arn = format!("arn:{}:{}:{n}", inputs.region, inputs.name);
+            self.live.lock().unwrap().insert(arn.clone(), (inputs.region.clone(), inputs.tags.clone()));
+            self.log(format!("create {} {}", ctx.node, arn));
+            return Ok(arn);
+        }).await?;
+        return Ok(TypedCreated::with_state(BucketOutputFields {
+            name: inputs.name.clone().into(),
             arn: arn,
-            tags: tags,
-            token: Some("tok-0".into()),
-        }, State { generation: 1 }));
-    }
-    async fn create_dry(_ctx, inputs) {
-        let mut outputs = Value::from(json!({
-            "name": inputs.name,
-            "tags": inputs.tags,
-        }));
-        outputs["arn"] = Value::Unknown;
-        outputs["token"] = Value::Unknown;
-        return Ok(outputs);
+            tags: Field::lit(&inputs.tags),
+            token: ctx.unless_dry(async {
+                return Ok(Some("tok-0".to_string()));
+            }).await?,
+        }, BucketState { generation: 1 }));
     }
     async fn delete(ctx, instance, params) {
         let removed = self.live.lock().unwrap().remove(&instance.outputs.arn).is_some();
@@ -69,7 +64,7 @@ resource!{
     }
     async fn fetch(_ctx, instance) {
         *self.fetches.lock().unwrap() += 1;
-        return Ok(Outputs {
+        return Ok(BucketOutputs {
             token: Some("tok-fresh".into()),
             ..instance.outputs.clone()
         });
@@ -79,11 +74,11 @@ resource!{
         let live = self.live.lock().unwrap();
         let (region, tags) = live.get(arn).ok_or("no such bucket")?;
         let name = arn.rsplit(':').nth(1).unwrap_or("").to_string();
-        return Ok(Observed::new(Inputs {
+        return Ok(TypedObserved::new(BucketInputs {
             name: name.clone(),
             region: region.clone(),
             tags: tags.clone(),
-        }, Outputs {
+        }, BucketOutputs {
             name: name,
             arn: arn.to_string(),
             tags: tags.clone(),
@@ -105,68 +100,129 @@ resource!{
         if inputs.tags.contains_key("replace") {
             return Err(OpError::RequiresReplace("the service refuses this tag change".into()));
         }
-        let tags = inputs.tags.clone();
-        let mut live = self.live.lock().unwrap();
-        let entry = live.get_mut(&instance.outputs.arn).ok_or("bucket is gone")?;
-        entry.1 = tags.clone();
-        self.log(format!("update {} gen{}", ctx.node, instance.provider_state.generation + 1));
-        return Ok(Created::with_state(Outputs {
-            tags: tags,
-            token: Some("tok-1".into()),
-            ..instance.outputs.clone()
-        }, State { generation: instance.provider_state.generation + 1 }));
+        let generation = instance.provider_state.generation + 1;
+        ctx.unless_dry(async {
+            let mut live = self.live.lock().unwrap();
+            let entry = live.get_mut(&instance.outputs.arn).ok_or("bucket is gone")?;
+            entry.1 = inputs.tags.clone();
+            self.log(format!("update {} gen{generation}", ctx.node));
+            return Ok(());
+        }).await?;
+        return Ok(TypedCreated::with_state(BucketOutputFields {
+            name: instance.outputs.name.clone().into(),
+            arn: instance.outputs.arn.clone().into(),
+            tags: Field::lit(&inputs.tags),
+            token: ctx.unless_dry(async {
+                return Ok(Some("tok-1".to_string()));
+            }).await?,
+        }, BucketState { generation: generation }));
     }
 }
 
 resource!{
-    #[type_id = "example:config"]
-    struct Config;
+    #[type_id = "example:config"] pub Config;
     inputs {
-        region: Option < String >,
+        #[replace] region: Option < String >,
     }
     outputs {
         region: Option < String >,
     }
     async fn create(_ctx, inputs) {
-        return Ok(Created::new(Outputs { region: inputs.region.clone() }));
-    }
-    async fn create_dry(_ctx, inputs) {
-        return Ok(Value::from(json!({
-            "region": inputs.region
-        })));
+        return Ok(TypedCreated::new(ConfigOutputFields { region: Field::lit(&inputs.region) }));
     }
     async fn delete(_ctx, _instance, _params) {
         return Ok(());
     }
-    async fn update(_ctx, _instance, inputs) {
-        return Ok(Created::new(Outputs { region: inputs.region.clone() }));
+    async fn fetch(_ctx, instance) {
+        return Ok(instance.outputs.clone());
     }
-    async fn update_dry(_ctx, _instance, inputs) {
-        return Ok(Value::from(json!({
-            "region": inputs.region
-        })));
+    async fn import(_ctx, _id) {
+        return Err(OpError::Unsupported("example:config does not support import".into()));
+    }
+    async fn refresh(_ctx, instance) {
+        return Ok(Some(instance.observed()));
+    }
+    async fn update(_ctx, _instance, inputs) {
+        return Ok(TypedCreated::new(ConfigOutputFields { region: Field::lit(&inputs.region) }));
     }
 }
 
 resource!{
-    #[type_id = "example:object"]
-    #[derive(Clone, Default)]
-    struct Objects {
-        log: Arc<Mutex<Vec<String>>>,
+    #[type_id = "example:labels"] pub Labels;
+    #[derive(Clone, Default)] registration {
+        pub seen: Arc < Mutex < Vec < Json >>>,
     }
     inputs {
+        #[update]
+        name: String,
+    }
+    outputs {
+        pub labels: BTreeMap < String,
+        String >,
+    }
+    async fn create(ctx, inputs) {
+        self.seen.lock().unwrap().push(ctx.provider_config.to_json().unwrap_or(Json::Null));
+        let later = ctx.unless_dry(async {
+            return Ok(format!("{}-later", inputs.name));
+        }).await?;
+        return Ok(
+            TypedCreated::new(
+                LabelsOutputFields { labels: Field::map([("known", Field::lit(&inputs.name)), ("later", later)]), }
+            )
+        );
+    }
+    async fn delete(ctx, _instance, _params) {
+        self.seen.lock().unwrap().push(ctx.provider_config.to_json().unwrap_or(Json::Null));
+        return Ok(());
+    }
+    async fn fetch(_ctx, instance) {
+        return Ok(instance.outputs.clone());
+    }
+    async fn import(_ctx, _id) {
+        return Err(OpError::Unsupported("example:labels does not support import".into()));
+    }
+    async fn refresh(_ctx, instance) {
+        return Ok(Some(instance.observed()));
+    }
+    async fn update(ctx, instance, _inputs) {
+        self.seen.lock().unwrap().push(ctx.provider_config.to_json().unwrap_or(Json::Null));
+        return Ok(TypedCreated::new(LabelsOutputFields { labels: Field::lit(&instance.outputs.labels) }));
+    }
+}
+
+resource!{
+    #[type_id = "example:object"] pub Object;
+    #[derive(Clone, Default)] registration {
+        pub log: Arc < Mutex < Vec < String >>>,
+    }
+    inputs {
+        #[replace]
         bucket: String,
+        #[replace]
         token: String,
+        #[replace]
         body: String,
     }
     outputs { key: String, }
     async fn create(ctx, inputs) {
-        self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
-        return Ok(Created::new(Outputs { key: format!("{}/{}", inputs.bucket, ctx.node) }));
+        let key = ctx.unless_dry(async {
+            self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
+            return Ok(format!("{}/{}", inputs.bucket, ctx.node));
+        }).await?;
+        return Ok(TypedCreated::new(ObjectOutputFields { key: key }));
     }
     async fn delete(ctx, instance, _params) {
         self.log.lock().unwrap().push(format!("delete {} {}", ctx.node, instance.outputs.key));
         return Ok(());
+    }
+    async fn fetch(_ctx, instance) {
+        return Ok(instance.outputs.clone());
+    }
+    async fn import(_ctx, _id) {
+        return Err(OpError::Unsupported("example:object does not support import".into()));
+    }
+    async fn refresh(_ctx, instance) {
+        return Ok(Some(instance.observed()));
     }
     async fn update(_ctx, _instance, _inputs) {
         unreachable!("objects always replace")
@@ -177,19 +233,23 @@ async fn apply(graph: &Graph, state: &mut State, reg: &Registry) -> Result<Repor
     return adastra::apply(graph, std::mem::take(state), reg).await.store(state);
 }
 
-fn bucket(name: &str, tags: &[(&str, &str)]) -> BucketsNode {
-    return Buckets::node(NodeId::new(name), name)
-        .name(name)
-        .region(Field::strong(NodeId::new("cfg"), "region"))
-        .tags(Field::map(tags.iter().map(|(k, v)| (*k, *v))));
+fn bucket(name: &str, tags: &[(&str, &str)], force: bool) -> Bucket {
+    return BuildBucket {
+        id: NodeId::new(name),
+        descriptor: name.into(),
+        name: name.into(),
+        region: Field::strong(NodeId::new("cfg"), "region"),
+        tags: Field::map(tags.iter().map(|(k, v)| (*k, *v))),
+        force: force.into(),
+    }.build();
 }
 
 #[test]
 fn build_adds_a_root_and_returns_typed_references() {
     let mut g = Graph::new();
-    let logs = bucket("logs", &[("team", "a")]).build(&mut g);
+    let logs = bucket("logs", &[("team", "a")], false).add(&mut g);
     assert_eq!(g.root, vec![NodeId::new("logs")]);
-    assert_eq!(g.nodes, vec![NodeDef::from(bucket("logs", &[("team", "a")]))]);
+    assert_eq!(g.nodes, vec![NodeDef::from(bucket("logs", &[("team", "a")], false))]);
     assert_eq!(logs.arn().expr, Expr::strong(NodeId::new("logs"), "arn"));
     assert_eq!(logs.tags().get("team").expr, Expr::strong(NodeId::new("logs"), Path::from("tags").key("team")));
     let token: Field<Option<String>> = logs.token();
@@ -198,15 +258,19 @@ fn build_adds_a_root_and_returns_typed_references() {
         Expr::strong(NodeId::new("logs"), "token"),
         "an Option output keeps the option in its type"
     );
-    let mut weak_generation = Expr::generation(NodeId::new("logs"));
-    weak_generation.weaken();
-    assert_eq!(logs.clone().weak().generation().expr, weak_generation);
-    assert_eq!(logs.all().expr, Expr::strong(NodeId::new("logs"), Path::root()));
-    assert_eq!(*logs.node(), NodeId::new("logs"));
+    let mut weak_arn = Expr::strong(NodeId::new("logs"), "arn");
+    weak_arn.weaken();
+    assert_eq!(logs.arn().weak().expr, weak_arn);
+    let whole: Field<BucketOutputs> = logs.clone().into();
+    assert_eq!(whole.expr, Expr::strong(NodeId::new("logs"), Path::root()));
+    assert_eq!(logs.base().node, NodeId::new("logs"));
 }
 
-fn config(id: &str) -> ConfigNode {
-    return Config::node(NodeId::new(id), id).region("eu");
+fn config(id: &str) -> Config {
+    return BuildConfig {
+        id: NodeId::new(id),
+        descriptor: id.into(),
+    }.build().set_region("eu");
 }
 
 #[tokio::test]
@@ -274,7 +338,7 @@ async fn delete_parameters_are_typed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let mk = |force: bool| {
-        return Graph::new().node(config("cfg")).root_node(bucket("logs", &[]).delete_force(force));
+        return Graph::new().node(config("cfg")).root_node(bucket("logs", &[], force));
     };
     apply(&mk(true), &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().clear();
@@ -292,6 +356,35 @@ async fn delete_parameters_are_typed() {
     assert!(state.current(&NodeId::new("logs")).is_some());
 }
 
+#[tokio::test]
+async fn dry_outputs_keep_unknowns_below_the_top_level() {
+    let labels = LabelsRegistration::default();
+    let mut reg = Registry::new();
+    reg.register(labels.clone()).unwrap();
+    reg.register(ObjectRegistration::default()).unwrap();
+    let mut g = Graph::new();
+    let refs = BuildLabels {
+        id: NodeId::new("labels"),
+        descriptor: "labels".into(),
+        name: "x".into(),
+    }.build().add(&mut g);
+    let label = |k: &str| refs.labels().get(k);
+    BuildObject {
+        id: NodeId::new("obj"),
+        descriptor: "obj".into(),
+        bucket: label("known"),
+        token: "t".into(),
+        body: label("later"),
+    }.build().add(&mut g);
+    let report = diff(&g, &State::new(), &reg).await.unwrap();
+    let inputs = report.actions.iter().find_map(|a| match a {
+        Action::Create { node, inputs, .. } if *node == NodeId::new("obj") => Some(inputs.clone()),
+        _ => None,
+    }).unwrap();
+    assert_eq!(inputs["bucket"], Value::from(json!("x")), "a known sibling stays known");
+    assert!(inputs["body"].is_unknown(), "{inputs:?}");
+}
+
 fn graph(tags: &[(&str, &str)]) -> Graph {
     return Graph::new()
         .node(
@@ -302,13 +395,14 @@ fn graph(tags: &[(&str, &str)]) -> Graph {
                 Expr::map([("region", Expr::lit("eu"))]),
             ),
         )
-        .node(bucket("logs", tags))
-        .root_node(
-            Objects::node(NodeId::new("readme"), "readme")
-                .bucket(BucketsRefs::of(NodeId::new("logs")).arn())
-                .token(BucketsRefs::of(NodeId::new("logs")).token().required().inert())
-                .body("hello"),
-        );
+        .node(bucket("logs", tags, false))
+        .root_node(BuildObject {
+            id: NodeId::new("readme"),
+            descriptor: "readme".into(),
+            bucket: BucketRef::of(NodeId::new("logs")).arn(),
+            token: BucketRef::of(NodeId::new("logs")).token().required().inert(),
+            body: "hello".into(),
+        }.build());
 }
 
 async fn import(
@@ -346,11 +440,47 @@ async fn inputs_that_do_not_fit_the_type_fail_the_operation() {
 }
 
 #[tokio::test]
+async fn provider_configuration_resolves_references_and_is_not_diffed() {
+    let labels = LabelsRegistration::default();
+    let mut reg = Registry::new();
+    reg.register(ConfigRegistration).unwrap();
+    reg.register(labels.clone()).unwrap();
+    let mk = |extra: &str| {
+        return Graph::new().node(config("cfg")).root_node(
+            BuildLabels {
+                id: NodeId::new("l"),
+                descriptor: "l".into(),
+                name: "x".into(),
+            }
+                .build()
+                .provider_config(
+                    Expr::map(
+                        [("region", Expr::strong(NodeId::new("cfg"), "region")), ("extra", Expr::lit(extra))],
+                    ),
+                ),
+        );
+    };
+    let mut state = State::new();
+    apply(&mk("a"), &mut state, &reg).await.unwrap();
+    assert_eq!(labels.seen.lock().unwrap().clone(), vec![json!({
+        "region": "eu",
+        "extra": "a"
+    })]);
+    let report = apply(&mk("b"), &mut state, &reg).await.unwrap();
+    assert_eq!(report, Report::default(), "a provider configuration change is not an input change");
+    apply(&Graph::new().node(config("cfg")), &mut state, &reg).await.unwrap();
+    assert_eq!(labels.seen.lock().unwrap().last().unwrap(), &json!({
+        "region": "eu",
+        "extra": "b"
+    }), "delete resolves the stored definition's configuration");
+}
+
+#[tokio::test]
 async fn provider_veto_escalates_to_replacement() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
     let mk = |tags: &[(&str, &str)]| {
-        return Graph::new().node(config("cfg")).root_node(bucket("logs", tags));
+        return Graph::new().node(config("cfg")).root_node(bucket("logs", tags, false));
     };
     apply(&mk(&[]), &mut state, &reg).await.unwrap();
     let report = apply(&mk(&[("replace", "yes")]), &mut state, &reg).await.unwrap();
@@ -371,7 +501,7 @@ async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, App
 async fn refresh_and_import_go_through_typed_observed() {
     let (reg, buckets, _) = registry();
     let mut state = State::new();
-    let g = Graph::new().node(config("cfg")).root_node(bucket("logs", &[("env", "dev")]));
+    let g = Graph::new().node(config("cfg")).root_node(bucket("logs", &[("env", "dev")], false));
     apply(&g, &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().get_mut("arn:eu:logs:1").unwrap().1.insert("env".into(), "prod".into());
     let report = refresh(&mut state, &reg).await.unwrap();
@@ -396,16 +526,19 @@ async fn refresh_and_import_go_through_typed_observed() {
         "generation": 0
     }));
     assert_eq!(inst.refs.len(), 1, "import records the cfg reference");
-    let g2 = Graph::new().root_node(Config::node(NodeId::new("c2"), "c2"));
+    let g2 = Graph::new().root_node(BuildConfig {
+        id: NodeId::new("c2"),
+        descriptor: "c2".into(),
+    }.build());
     let unsupported = import(&g2, &mut state, &reg, &NodeId::new("c2"), &json!("x")).await;
     assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
 }
 
-fn registry() -> (Registry, Buckets, Objects) {
-    let buckets = Buckets::default();
-    let objects = Objects::default();
+fn registry() -> (Registry, BucketRegistration, ObjectRegistration) {
+    let buckets = BucketRegistration::default();
+    let objects = ObjectRegistration::default();
     let mut reg = Registry::new();
-    reg.register(Config).unwrap();
+    reg.register(ConfigRegistration).unwrap();
     reg.register(buckets.clone()).unwrap();
     reg.register(objects.clone()).unwrap();
     return (reg, buckets, objects);
@@ -427,7 +560,7 @@ type Tags = BTreeMap<String, String>;
 
 #[test]
 fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
-    let mut schema = Schema::new(ChangePolicy::Replace);
+    let mut schema = Schema::new();
     <(i64, Secret) as Shape>::input_schema(&Pattern::from("pair"), &mut schema);
     assert!(schema.input_sensitive(&Path::from("pair").index(1).key("value"), &[]));
     assert!(!schema.input_sensitive(&Path::from("pair").index(0), &[]));
@@ -440,7 +573,7 @@ fn tuples_carry_element_schemas_and_empty_accepts_only_no_fields() {
 
 #[test]
 fn typed_node_inputs_resolve_references() {
-    let def = NodeDef::from(bucket("logs", &[("env", "prod")]));
+    let def = NodeDef::from(bucket("logs", &[("env", "prod")], false));
     assert_eq!(def.type_id, TypeId::new("example:bucket"));
     assert_eq!(
         def.inputs,
@@ -454,7 +587,7 @@ fn typed_node_inputs_resolve_references() {
     );
 }
 
-impl Buckets {
+impl BucketRegistration {
     fn log(&self, s: String) {
         self.log.lock().unwrap().push(s);
     }

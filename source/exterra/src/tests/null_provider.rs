@@ -41,8 +41,8 @@ fn null_node(triggers: serde_json::Value) -> NodeDef {
         NodeId::new("n"),
         "n",
         TypeId::new(NULL_TYPE),
-        Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(triggers))]),
-    );
+        Expr::map([("triggers", Expr::lit(triggers))]),
+    ).provider_config(Expr::lit(json!({ })));
 }
 
 #[tokio::test]
@@ -57,7 +57,7 @@ async fn null_resource_lifecycle_through_exterra() {
     let ds_code = crate::codegen::emit(&descs[1], None).unwrap();
     assert!(ds_code.contains("pub struct DataNullDataSource"));
     let code = crate::codegen::emit(&descs[0], None).unwrap();
-    assert!(code.contains("pub fn triggers(self"));
+    assert!(code.contains("pub fn set_triggers(self"));
     let mut reg = Registry::new();
     let ids = host.register_all(&mut reg, &bin, descs).unwrap();
     assert_eq!(ids, vec![TypeId::new(NULL_TYPE), TypeId::new("exterra:null:data.null_data_source")]);
@@ -113,9 +113,7 @@ async fn null_resource_lifecycle_through_exterra() {
     assert!(state.node(&NodeId::new("n")).unwrap().previous.is_empty());
     let mut other = State::new();
     let res = import(&g2, &mut other, &reg, &NodeId::new("n"), &json!({
-        "id": second.outputs["id"],
-        "provider": {
-        }
+        "id": second.outputs["id"]
     })).await;
     assert!(matches!(res, Err(ApplyError::Op { action: Op::Import, .. })), "{res:?}");
     let public = sanitize(&state, &reg).unwrap();
@@ -143,10 +141,10 @@ async fn operations_on_one_provider_run_concurrently() {
                     NodeId::new(format!("n{i}")),
                     format!("n{i}"),
                     TypeId::new(NULL_TYPE),
-                    Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(json!({
+                    Expr::map([("triggers", Expr::lit(json!({
                         "i": i.to_string()
                     })))]),
-                ),
+                ).provider_config(Expr::lit(json!({ }))),
             );
     }
     let mut state = State::new();
@@ -178,22 +176,15 @@ async fn terraform_state_is_adopted_without_changes() {
             NodeId::new("child"),
             "child",
             TypeId::new(NULL_TYPE),
-            Expr::map(
-                [
-                    ("provider", Expr::lit(json!({ }))),
-                    ("triggers", Expr::map([("parent", Expr::strong(NodeId::new("base"), "id"))])),
-                ],
-            ),
-        );
+            Expr::map([("triggers", Expr::map([("parent", Expr::strong(NodeId::new("base"), "id"))]))]),
+        ).provider_config(Expr::lit(json!({ })));
     let base =
         NodeDef::new(
             NodeId::new("base"),
             "base",
             TypeId::new(NULL_TYPE),
-            Expr::map(
-                [("provider", Expr::lit(json!({ }))), ("triggers", Expr::map([("a", Expr::lit("1"))]))],
-            ),
-        );
+            Expr::map([("triggers", Expr::map([("a", Expr::lit("1"))]))]),
+        ).provider_config(Expr::lit(json!({ })));
     let graph = Graph::new().root_node(base).root_node(child);
     let resource = |name: &str, id: &str, triggers: Json| json!({
         "mode": "managed",
