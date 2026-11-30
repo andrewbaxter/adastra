@@ -66,7 +66,10 @@ async fn delete_parameters_may_read_a_reader_without_a_static_cycle() {
             .node(thing("b", 1).delete_params(Expr::map([("owner", Expr::weak("a", "id"))])))
             .root_node(NodeDef::new("a", "thing", Expr::map([("net", Expr::strong("b", "id"))])));
     let err = run(&g, &mut state, &reg).await.unwrap_err();
-    assert!(matches!(err, ApplyError::ReferenceCycle(_)), "a holds b, so b's delete can never see an a: {err}");
+    assert!(
+        matches!(err, ApplyError::ReferenceCycle(_)),
+        "a strongly depends on b, so b's delete can never see an a: {err}"
+    );
     let g =
         Graph::new()
             .root_node(thing("b", 1).delete_params(Expr::map([("owner", Expr::weak("a", "id"))])))
@@ -216,7 +219,7 @@ async fn diff_matches_apply_for_update_replace_and_delete() {
     let pos = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap();
     assert!(pos("replace net") < pos("replace vm"));
     assert!(pos("replace vm") < pos("delete vm"));
-    assert!(pos("delete vm") < pos("delete net"), "net is held by the old vm");
+    assert!(pos("delete vm") < pos("delete net"), "the old vm is a strong dependent of net");
     assert_eq!(pos("forget old"), lines.len() - 1);
     let before = state.clone();
     let report = run(&g2, &mut state, &reg).await.unwrap();
@@ -301,8 +304,14 @@ async fn diff_with_delete_before_create_cycle_reports_cycle() {
     run(&g1, &mut state, &reg).await.unwrap();
     let g2 =
         Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(9))])).delete_before_create())
-            .root_node(vm_on("net", 1, "a").create_before_delete());
+            .node(
+                NodeDef::new(
+                    "net",
+                    "thing",
+                    Expr::map([("size", Expr::lit(9))]),
+                ).after(EventRef::PreviousDelete("net".into())),
+            )
+            .root_node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node("vm".into())));
     let g2 = Graph {
         nodes: g2.nodes.into_iter().map(|mut n| {
             if n.id.to_string() == "net" {
@@ -325,12 +334,16 @@ async fn escalated_replacement_respects_create_before_delete_and_cascades_to_rea
     let g1 =
         Graph::new()
             .node(thing("net", 1))
-            .node(vm_on("net", 1, "a").create_before_delete())
+            .node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node("vm".into())))
             .root_node(app.clone());
     run(&g1, &mut state, &reg).await.unwrap();
     cloud.take_log();
     cloud.force_replace.lock().unwrap().push("vm".into());
-    let g2 = Graph::new().node(thing("net", 1)).node(vm_on("net", 2, "a").create_before_delete()).root_node(app);
+    let g2 =
+        Graph::new()
+            .node(thing("net", 1))
+            .node(vm_on("net", 2, "a").previous_delete_after(EventRef::Node("vm".into())))
+            .root_node(app);
     let report = run(&g2, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 2,
@@ -500,7 +513,7 @@ async fn import_adopts_a_resource_and_apply_reconciles_it() {
     let vm = state.current(&"vm".into()).unwrap();
     assert_eq!(vm.id, iid);
     assert_eq!(vm.outputs["id"], json!("vm-77"));
-    assert_eq!(vm.refs, vec![HeldRef {
+    assert_eq!(vm.refs, vec![InstanceRef {
         node: "net".into(),
         instance: Some(InstanceId(1)),
         strong: true

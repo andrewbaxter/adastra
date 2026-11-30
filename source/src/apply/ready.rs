@@ -56,6 +56,11 @@ impl fmt::Display for Item {
     }
 }
 
+pub(super) enum Stall {
+    Error(ApplyError),
+    Unfuse(NodeId),
+}
+
 impl Engine<'_> {
     pub(super) fn blockers(&self, item: &Item) -> Vec<Item> {
         let d = self.deps(item);
@@ -188,7 +193,7 @@ impl Engine<'_> {
                         continue;
                     }
                     if t_plan.acts() && !t.acted {
-                        if !self.holds_deposed(n, &r.node) {
+                        if !self.strongly_depends_on_deposed(n, &r.node) {
                             d.chains.push(r.node.clone());
                         }
                     } else if self.target_expiring(&r.node, &r.target) {
@@ -222,18 +227,17 @@ impl Engine<'_> {
                 }
             },
             Item::Delete(n, i) => {
-                let dbc = self.work[n].def.is_delete_before_create();
-                if let Some(holders) = self.held.get(&(n.clone(), *i)) {
-                    for (hn, hi) in holders {
-                        let hw = &self.work[hn];
-                        match hw.plan {
-                            None => d.items.push(Item::Plan(hn.clone())),
+                if let Some(dependents) = self.strong_dependents.get(&(n.clone(), *i)) {
+                    for (dn, di) in dependents {
+                        let dw = &self.work[dn];
+                        match dw.plan {
+                            None => d.items.push(Item::Plan(dn.clone())),
                             Some(plan) => {
-                                let is_current = self.state.current(hn).is_some_and(|c| c.id == *hi);
-                                if !is_current || !hw.wanted {
-                                    d.items.push(Item::Delete(hn.clone(), *hi));
-                                } else if matches!(plan, Plan::Update | Plan::Expand) && !hw.acted && !dbc {
-                                    d.items.push(Item::Act(hn.clone()));
+                                let is_current = self.state.current(dn).is_some_and(|c| c.id == *di);
+                                if !is_current || !dw.wanted {
+                                    d.items.push(Item::Delete(dn.clone(), *di));
+                                } else if matches!(plan, Plan::Update | Plan::Expand) && !dw.acted {
+                                    d.items.push(Item::Act(dn.clone()));
                                 }
                             },
                         }
@@ -314,15 +318,6 @@ impl Engine<'_> {
         return out;
     }
 
-    pub(super) fn holds_deposed(&self, reader: &NodeId, target: &NodeId) -> bool {
-        let Some(deposed) = self.work[target].deposed_now else {
-            return false;
-        };
-        return self.state.current(reader).is_some_and(|cur| {
-            return cur.refs.iter().any(|r| r.strong && &r.node == target && r.instance == Some(deposed));
-        });
-    }
-
     pub(super) fn is_pending(&self, item: &Item) -> bool {
         return match item {
             Item::Plan(n) => self.work[n].plan.is_none(),
@@ -366,7 +361,7 @@ impl Engine<'_> {
         return !self.live.contains_key(&cur.id) && self.node_has_expiring(t);
     }
 
-    pub(super) fn stall_error(&self) -> Option<ApplyError> {
+    pub(super) fn stall_error(&self) -> Option<Stall> {
         let mut all = Vec::new();
         for (n, w) in &self.work {
             match w.plan {
@@ -485,6 +480,13 @@ impl Engine<'_> {
             };
         };
         if !cycles.is_empty() {
+            let unfuse = cycles.iter().flatten().filter_map(|&i| match &all[i] {
+                Item::Act(n) if self.work[n].plan == Some(Plan::Update) => Some(n.clone()),
+                _ => None,
+            }).min();
+            if let Some(n) = unfuse {
+                return Some(Stall::Unfuse(n));
+            }
             let mut out = Vec::new();
             for c in cycles {
                 let mut members: Vec<usize> = c;
@@ -494,12 +496,21 @@ impl Engine<'_> {
                     out.push(format!("{} waits on [{}]", describe(i), on.join(", ")));
                 }
             }
-            return Some(ApplyError::Cycle(out));
+            return Some(Stall::Error(ApplyError::Cycle(out)));
         }
         let out = all.iter().enumerate().map(|(i, _)| {
             let on: Vec<String> = waits[i].iter().map(|w| w.to_string()).collect();
             format!("{} waits on [{}]", describe(i), on.join(", "))
         }).collect();
-        return Some(ApplyError::Stalled(out));
+        return Some(Stall::Error(ApplyError::Stalled(out)));
+    }
+
+    pub(super) fn strongly_depends_on_deposed(&self, reader: &NodeId, target: &NodeId) -> bool {
+        let Some(deposed) = self.work[target].deposed_now else {
+            return false;
+        };
+        return self.state.current(reader).is_some_and(|cur| {
+            return cur.refs.iter().any(|r| r.strong && &r.node == target && r.instance == Some(deposed));
+        });
     }
 }

@@ -75,7 +75,10 @@ use {
             mirror_outputs,
             partial_value,
         },
-        ready::Item,
+        ready::{
+            Item,
+            Stall,
+        },
     },
 };
 
@@ -86,7 +89,6 @@ pub(super) struct Engine<'a> {
     pub demands: u64,
     dirty: BTreeSet<Item>,
     pub graph: &'a ValidGraph,
-    pub held: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>>,
     in_progress: usize,
     pub live: HashMap<InstanceId, Value>,
     log: Log,
@@ -101,6 +103,7 @@ pub(super) struct Engine<'a> {
     pub salt: String,
     schemas: HashMap<TypeId, Schema>,
     pub state: &'a mut State,
+    pub strong_dependents: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>>,
     waiters: HashMap<NodeId, BTreeSet<Item>>,
     pub work: BTreeMap<NodeId, Work>,
 }
@@ -115,7 +118,7 @@ impl<'a> Engine<'a> {
     fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
         let id = self.state.alloc();
         let stored_inputs = self.strip_expiring_inputs(def, inputs.clone());
-        let refs = self.held_refs(def, None);
+        let refs = self.instance_refs(def, None);
         let outputs = self.schema_for(&def.type_id).strip_expiring(created.outputs.clone());
         let inst = Instance {
             id: id,
@@ -171,7 +174,7 @@ impl<'a> Engine<'a> {
         expansion: Option<Expanded>,
     ) -> Result<(), ApplyError> {
         let stored_inputs = self.strip_expiring_inputs(def, inputs);
-        let refs = self.held_refs(def, expansion.as_ref());
+        let refs = self.instance_refs(def, expansion.as_ref());
         let live = outputs.clone();
         let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
         ns.def = (**def).clone();
@@ -235,7 +238,7 @@ impl<'a> Engine<'a> {
         } else {
             self.strip_expiring_inputs(def, inputs.clone())
         };
-        let refs = self.held_refs(def, None);
+        let refs = self.instance_refs(def, None);
         let outputs = schema.strip_expiring(created.outputs.clone());
         self.live.insert(cur.id, created.outputs);
         self.index(n, cur, false);
@@ -298,19 +301,10 @@ impl<'a> Engine<'a> {
                 (Prepared::Update { n, def, cur, inputs, .. }, Outcome::Updated(created)) => {
                     self.commit_update(&n, &def, &cur, inputs, created, false);
                 },
-                (Prepared::Update { n, def, .. }, Outcome::Escalate(why)) => {
-                    if self.options.protect.contains(&n) {
-                        return Ok(Some(ApplyError::Protected(n.clone())));
+                (Prepared::Update { n, .. }, Outcome::Escalate(why)) => {
+                    if let Err(e) = self.escalate(&n, &format!("provider: {why}")) {
+                        return Ok(Some(e));
                     }
-                    let w = self.work.get_mut(&n).unwrap();
-                    w.plan = Some(Plan::Replace);
-                    self.log(Event::Planned {
-                        node: n.clone(),
-                        descriptor: def.descriptor.clone(),
-                        plan: format!("replace (provider: {why})"),
-                    });
-                    self.ensure_deposed(&n);
-                    self.touch(&n);
                 },
                 (Prepared::Delete { n, i, inst, .. }, Outcome::Deleted) => {
                     let n = &n;
@@ -436,6 +430,23 @@ impl<'a> Engine<'a> {
         return self.mode.dry();
     }
 
+    fn escalate(&mut self, n: &NodeId, why: &str) -> Result<(), ApplyError> {
+        if self.options.protect.contains(n) {
+            return Err(ApplyError::Protected(n.clone()));
+        }
+        let w = self.work.get_mut(n).unwrap();
+        w.plan = Some(Plan::Replace);
+        let descriptor = w.def.descriptor.clone();
+        self.log(Event::Planned {
+            node: n.clone(),
+            descriptor: descriptor,
+            plan: format!("replace ({why})"),
+        });
+        self.ensure_deposed(n);
+        self.touch(n);
+        return Ok(());
+    }
+
     pub(super) fn finalize(&mut self) -> Result<(), ApplyError> {
         let code: Vec<(NodeId, Arc<NodeDef>, Option<Plan>)> =
             self
@@ -445,7 +456,7 @@ impl<'a> Engine<'a> {
                 .map(|(id, w)| (id.clone(), w.def.clone(), w.plan))
                 .collect();
         for (id, def, plan) in code {
-            let refs = self.held_refs(&def, None);
+            let refs = self.instance_refs(&def, None);
             if let Some(ns) = self.state.nodes.get_mut(&id) {
                 ns.def = (*def).clone();
                 if plan == Some(Plan::Clean) && let Some(cur) = ns.current.as_mut() && cur.expansion.is_none() {
@@ -501,11 +512,11 @@ impl<'a> Engine<'a> {
             };
             let key = (r.node.clone(), i);
             if add {
-                self.held.entry(key).or_default().insert((n.clone(), inst.id));
-            } else if let Some(set) = self.held.get_mut(&key) {
+                self.strong_dependents.entry(key).or_default().insert((n.clone(), inst.id));
+            } else if let Some(set) = self.strong_dependents.get_mut(&key) {
                 set.remove(&(n.clone(), inst.id));
                 if set.is_empty() {
-                    self.held.remove(&key);
+                    self.strong_dependents.remove(&key);
                 }
             }
         }
@@ -562,12 +573,12 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let mut held: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>> = HashMap::new();
+        let mut strong_dependents: HashMap<(NodeId, InstanceId), BTreeSet<(NodeId, InstanceId)>> = HashMap::new();
         for (id, ns) in &state.nodes {
             for inst in ns.instances() {
                 for r in &inst.refs {
                     if r.strong && let Some(i) = r.instance {
-                        held.entry((r.node.clone(), i)).or_default().insert((id.clone(), inst.id));
+                        strong_dependents.entry((r.node.clone(), i)).or_default().insert((id.clone(), inst.id));
                     }
                 }
             }
@@ -592,7 +603,7 @@ impl<'a> Engine<'a> {
             report: Report::default(),
             refresh_report: RefreshReport::default(),
             actions: Vec::new(),
-            held: held,
+            strong_dependents: strong_dependents,
             ready: BTreeMap::new(),
             waiters: HashMap::new(),
             dirty: BTreeSet::new(),
@@ -806,10 +817,14 @@ impl<'a> Engine<'a> {
                 }
                 continue;
             }
-            return match self.stall_error() {
-                Some(e) => Err(e),
-                None => Ok(()),
-            };
+            match self.stall_error() {
+                Some(Stall::Unfuse(n)) => {
+                    self.escalate(&n, "ordering")?;
+                    progress = true;
+                },
+                Some(Stall::Error(e)) => return Err(e),
+                None => return Ok(()),
+            }
         }
     }
 
@@ -846,7 +861,7 @@ impl<'a> Engine<'a> {
             }
             let mut pre: BTreeMap<Path, Option<Value>> = BTreeMap::new();
             for (p, r) in def.inputs.refs() {
-                if self.holds_deposed(n, &r.node) {
+                if self.strongly_depends_on_deposed(n, &r.node) {
                     pre.insert(p, None);
                 }
             }

@@ -593,7 +593,14 @@ impl<'a> Gen<'a> {
             for l in objects(body.get("lifecycle")) {
                 for (k, v) in l {
                     match (k.as_str(), v) {
-                        ("create_before_destroy", Value::Bool(true)) => with.push_str(".create_before_delete()"),
+                        ("create_before_destroy", Value::Bool(true)) => {
+                            let _ =
+                                write!(
+                                    with,
+                                    ".previous_delete_after(::adastra::EventRef::Node({:?}.into()))",
+                                    self.res[i].id
+                                );
+                        },
                         ("create_before_destroy", Value::Bool(false)) => { },
                         ("ignore_changes", _) => {
                             let items = match v {

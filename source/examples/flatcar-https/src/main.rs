@@ -113,6 +113,7 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
+        EventRef,
         Field,
         Graph,
         OpContext,
@@ -356,7 +357,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
                 ..Default::default()
             }]))
             .metadata(Field::map([("user-data", ignition.as_str())]))
-            .with(|d| d.create_before_delete())
+            .with(|d| d.previous_delete_after(EventRef::Node("instance".into())))
             .build(&mut graph);
     let group =
         GoogleComputeInstanceGroup::new("instance_group", provider.clone())

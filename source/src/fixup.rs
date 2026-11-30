@@ -15,7 +15,7 @@ use crate::{
         Registry,
     },
     state::{
-        HeldRef,
+        InstanceRef,
         Instance,
         InstanceId,
         NodeState,
@@ -108,9 +108,9 @@ pub async fn import_with(
                 inputs.set(&p, marker);
             }
         }
-        let mut refs: Vec<HeldRef> = Vec::new();
+        let mut refs: Vec<InstanceRef> = Vec::new();
         for (_, r) in def.inputs.refs() {
-            let h = HeldRef {
+            let h = InstanceRef {
                 node: r.node.clone(),
                 instance: state.current(&r.node).map(|c| c.id),
                 strong: !r.weak,
@@ -125,7 +125,7 @@ pub async fn import_with(
             } else {
                 state.current(&r.node).map(|c| c.id)
             };
-            let h = HeldRef {
+            let h = InstanceRef {
                 node: r.node.clone(),
                 instance: instance,
                 strong: !r.weak,

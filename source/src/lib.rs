@@ -93,9 +93,9 @@ pub use {
     sanitize::sanitize,
     state::{
         Expanded,
-        HeldRef,
         Instance,
         InstanceId,
+        InstanceRef,
         NodeState,
         Redaction,
         STATE_VERSION,

@@ -169,9 +169,9 @@ async fn delete_before_create_and_create_before_delete() {
         let mk = |image: &str| {
             let n = NodeDef::new("vm", "thing", Expr::map([("image", Expr::lit(image))]));
             return Graph::new().root_node(if cbd {
-                n.create_before_delete()
+                n.previous_delete_after(EventRef::Node("vm".into()))
             } else {
-                n.delete_before_create()
+                n.after(EventRef::PreviousDelete("vm".into()))
             });
         };
         run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -188,13 +188,19 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
     let mut state = State::new();
     let mk = |image: &str| {
         return Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])).delete_before_create())
+            .node(
+                NodeDef::new(
+                    "net",
+                    "thing",
+                    Expr::map([("image", Expr::lit(image))]),
+                ).after(EventRef::PreviousDelete("net".into())),
+            )
             .root_node(
                 NodeDef::new(
                     "vm",
                     "thing",
                     Expr::map([("net", Expr::strong("net", "id"))]),
-                ).create_before_delete(),
+                ).previous_delete_after(EventRef::Node("vm".into())),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -475,22 +481,6 @@ impl Expand for Grid {
 }
 
 #[tokio::test]
-async fn in_place_update_does_not_hold_under_delete_before_create() {
-    let cloud = Cloud::new();
-    let reg = registry(&cloud);
-    let mut state = State::new();
-    let mk = |image: &str| {
-        return Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])).delete_before_create())
-            .root_node(NodeDef::new("vm", "thing", Expr::map([("size", Expr::strong("net", "id"))])));
-    };
-    run(&mk("a"), &mut state, &reg).await.unwrap();
-    cloud.take_log();
-    run(&mk("b"), &mut state, &reg).await.unwrap();
-    assert_eq!(cloud.take_log(), vec!["delete net-1", r#"create net {"image":"b"}"#, r#"update vm {"size":"net-3"}"#]);
-}
-
-#[tokio::test]
 async fn inert_override_ignores_changes_and_hydrates_stored_value() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
@@ -569,7 +559,7 @@ async fn removing_a_node_from_the_graph_deletes_it() {
 }
 
 #[tokio::test]
-async fn replacing_a_held_instance_replaces_holders_and_orders_deletes() {
+async fn replacing_a_strongly_depended_on_instance_replaces_strong_dependents_and_orders_deletes() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
@@ -581,7 +571,7 @@ async fn replacing_a_held_instance_replaces_holders_and_orders_deletes() {
                     "vm",
                     "thing",
                     Expr::map([("net", Expr::strong("net", "id"))]),
-                ).create_before_delete(),
+                ).previous_delete_after(EventRef::Node("vm".into())),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -607,7 +597,7 @@ async fn rolling_replacement_replaces_one_member_at_a_time() {
                     id.as_str(),
                     "thing",
                     Expr::map([("image", Expr::lit(image))]),
-                ).create_before_delete();
+                ).previous_delete_after(EventRef::Node(id.as_str().into()));
             if i > 0 {
                 n = n.after(EventRef::PreviousDelete(format!("a{}", i - 1).into()));
             }

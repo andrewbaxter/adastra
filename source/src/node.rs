@@ -116,19 +116,9 @@ impl NodeDef {
         return self;
     }
 
-    pub fn create_before_delete(self) -> NodeDef {
-        let id = self.id.clone();
-        return self.previous_delete_after(EventRef::Node(id));
-    }
-
     pub fn delete_after(mut self, before: EventRef) -> NodeDef {
         self.edges.push(Edge::new(EventRef::Delete(self.id.clone()), before));
         return self;
-    }
-
-    pub fn delete_before_create(self) -> NodeDef {
-        let id = self.id.clone();
-        return self.after(EventRef::PreviousDelete(id));
     }
 
     pub fn delete_params<T>(mut self, p: impl Into<Field<T>>) -> NodeDef {
@@ -159,13 +149,6 @@ impl NodeDef {
             self.overrides.push(o);
         }
         return self;
-    }
-
-    pub fn is_delete_before_create(&self) -> bool {
-        return self.edges.iter().any(|e| {
-            return e.after == EventRef::Node(self.id.clone()) &&
-                e.before == EventRef::PreviousDelete(self.id.clone());
-        });
     }
 
     pub fn new<T>(id: impl Into<NodeId>, type_id: impl Into<TypeId>, inputs: impl Into<Field<T>>) -> NodeDef {

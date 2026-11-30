@@ -227,7 +227,7 @@ async fn terraform_state_is_adopted_without_changes() {
     let base = state.current(&"base".into()).unwrap();
     assert_eq!(base.outputs["id"], json!("100"));
     let held = &state.current(&"child".into()).unwrap().refs;
-    assert_eq!(held, &vec![HeldRef {
+    assert_eq!(held, &vec![InstanceRef {
         node: "base".into(),
         instance: Some(base.id),
         strong: true,

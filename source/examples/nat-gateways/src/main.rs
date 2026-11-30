@@ -238,7 +238,7 @@ dev=$(ip -o -4 route show to default | awk '{print $5}')
 iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
 "#,
                 )
-                .with(|d| d.delete_before_create())
+                .with(|d| d.after(EventRef::PreviousDelete(format!("gateway_{i}").as_str().into())))
                 .build(&mut graph);
         let route =
             GoogleComputeRoute::new(format!("route_{i}").as_str(), provider.clone())

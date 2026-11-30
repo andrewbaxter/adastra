@@ -42,7 +42,7 @@ async fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Opt
 }
 
 #[tokio::test]
-async fn deposed_instance_is_deleted_after_updating_holders_unless_delete_before_create() {
+async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_are_replaced_when_updating_would_cycle() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     for (
@@ -50,13 +50,13 @@ async fn deposed_instance_is_deleted_after_updating_holders_unless_delete_before
         expect,
     ) in [
         (false, vec![r#"create net {"image":"b"}"#, r#"update vm {"size":"net-3"}"#, "delete net-1"]),
-        (true, vec!["delete net-4", r#"create net {"image":"b"}"#, r#"update vm {"size":"net-6"}"#]),
+        (true, vec!["delete vm-5", "delete net-4", r#"create net {"image":"b"}"#, r#"create vm {"size":"net-6"}"#]),
     ] {
         let mut state = State::new();
         let mk = |image: &str| {
             let net = NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))]));
             return Graph::new().node(if dbc {
-                net.delete_before_create()
+                net.after(EventRef::PreviousDelete("net".into()))
             } else {
                 net
             }).root_node(NodeDef::new("vm", "thing", Expr::map([("size", Expr::strong("net", "id"))])));
@@ -278,7 +278,11 @@ async fn reader_outcome_does_not_depend_on_id_order_or_parallelism() {
             }
         }
         assert!(outcomes.iter().all(|o| *o == outcomes[0]), "weak={weak}: {outcomes:?}");
-        assert_eq!(outcomes[0], expect, "weak={weak}: a holder sees unknown, a weak reader waits and compares");
+        assert_eq!(
+            outcomes[0],
+            expect,
+            "weak={weak}: a strong dependent sees unknown, a weak reader waits and compares"
+        );
     }
 }
 

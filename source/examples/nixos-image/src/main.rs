@@ -242,7 +242,7 @@ fn graph(derivation: &str) -> Graph {
         .name(nixos.name().replace())
         .family("nixos")
         .raw_disk(Field::list([GoogleComputeImageInputsRawDiskInputFields::new(url.url())]))
-        .with(|d| d.create_before_delete())
+        .with(|d| d.previous_delete_after(EventRef::Node("image".into())))
         .build(&mut graph);
     return graph;
 }

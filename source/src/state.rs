@@ -35,14 +35,6 @@ pub struct Expanded {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldRef {
-    #[serde(deserialize_with = "crate::value::present")]
-    pub instance: Option<InstanceId>,
-    pub node: NodeId,
-    pub strong: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
     pub def: NodeDef,
     #[serde(deserialize_with = "crate::value::present")]
@@ -53,7 +45,7 @@ pub struct Instance {
     pub outputs: Value,
     pub partial: bool,
     pub provider_state: Value,
-    pub refs: Vec<HeldRef>,
+    pub refs: Vec<InstanceRef>,
 }
 
 impl Instance {
@@ -76,6 +68,14 @@ impl fmt::Display for InstanceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "#{}", self.0)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceRef {
+    #[serde(deserialize_with = "crate::value::present")]
+    pub instance: Option<InstanceId>,
+    pub node: NodeId,
+    pub strong: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,12 +269,6 @@ impl State {
         return Ok(state);
     }
 
-    pub fn holders(&self, node: &NodeId, instance: InstanceId) -> Vec<(NodeId, InstanceId)> {
-        return self.instances().filter(|(_, i)| {
-            return i.refs.iter().any(|r| r.strong && &r.node == node && r.instance == Some(instance));
-        }).map(|(n, i)| (n.clone(), i.id)).collect();
-    }
-
     pub fn instances(&self) -> impl Iterator<Item = (&NodeId, &Instance)> {
         return self.nodes.iter().flat_map(|(id, n)| n.instances().map(move |i| (id, i)));
     }
@@ -367,6 +361,12 @@ impl State {
             self.salt = Some(crate::sanitize::fresh_salt());
         }
         return self.salt.as_deref().unwrap();
+    }
+
+    pub fn strong_dependents(&self, node: &NodeId, instance: InstanceId) -> Vec<(NodeId, InstanceId)> {
+        return self.instances().filter(|(_, i)| {
+            return i.refs.iter().any(|r| r.strong && &r.node == node && r.instance == Some(instance));
+        }).map(|(n, i)| (n.clone(), i.id)).collect();
     }
 
     pub fn to_json(&self) -> Json {

@@ -16,8 +16,8 @@ use {
         sanitize::salted_hash,
         state::{
             Expanded,
-            HeldRef,
             Instance,
+            InstanceRef,
         },
         value::{
             Expr,
@@ -74,15 +74,15 @@ impl Engine<'_> {
             .collect();
     }
 
-    pub(super) fn held_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<HeldRef> {
-        let mut out: Vec<HeldRef> = Vec::new();
-        let mut push = |h: HeldRef| {
+    pub(super) fn instance_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<InstanceRef> {
+        let mut out: Vec<InstanceRef> = Vec::new();
+        let mut push = |h: InstanceRef| {
             if !out.contains(&h) {
                 out.push(h);
             }
         };
         for (_, r) in def.inputs.refs() {
-            push(HeldRef {
+            push(InstanceRef {
                 node: r.node.clone(),
                 instance: self.state.current(&r.node).map(|c| c.id),
                 strong: !r.weak,
@@ -94,7 +94,7 @@ impl Engine<'_> {
             } else {
                 self.state.current(&r.node).map(|c| c.id)
             };
-            push(HeldRef {
+            push(InstanceRef {
                 node: r.node.clone(),
                 instance: instance,
                 strong: !r.weak,
@@ -102,14 +102,14 @@ impl Engine<'_> {
         }
         if let Some(x) = expansion {
             for root in &x.roots {
-                push(HeldRef {
+                push(InstanceRef {
                     node: root.clone(),
                     instance: self.state.current(root).map(|c| c.id),
                     strong: true,
                 });
             }
             for (_, r) in x.outputs.refs() {
-                push(HeldRef {
+                push(InstanceRef {
                     node: r.node.clone(),
                     instance: self.state.current(&r.node).map(|c| c.id),
                     strong: !r.weak,
