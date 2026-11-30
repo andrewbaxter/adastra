@@ -6,7 +6,7 @@ It's more explicit, more powerful, and simpler than Terraform. Here's a few thin
 
 - Creating an AMI (e.g. setting up a VM, snapshotting it's disk, turning the snapshot into an AMI, then discarding the VM/disk/snapshot)
 
-- A->B for create, then A->B for delete relations. This is (incomprehensibly) required by IIRC Google Site Manager which you need for Cloud Run certs
+- A->B for create, then A->B for delete relations. This is (incomprehensibly) required by IIRC Google Site Verification which you need for Cloud Run certs
 
 - Creating K8S resources in the same apply that a K8S cluster is created
 
@@ -34,7 +34,7 @@ Ad-Astra has the following model:
 
   The graph consists of resources and dependencies between resources.
 
-- Dependencies can carry values, like "VM A's disk ID will the be the ID output of disk B"
+- Dependencies can carry values, like "VM A's disk ID will be the ID output of disk B"
 
 - Dependencies are strong or weak
 
@@ -86,9 +86,9 @@ Once you have those built you can run these main actions:
 
 - `refresh` - check for changed values in the state (returns a new state)
 
-- `delete` - tear down the graph (well, the graph as realized by the state - this doesn't require the current graph)
+To delete everything, do `apply` with an empty graph.
 
-You can write your own executables to expose these to users/CI, but there's an `app` helper which takes a graph and produces a `terraform`-like CLI using.
+You can write your own executables to expose these operations to users/CI as suits your workflow, but there's an `app` helper which takes a graph and produces a `terraform`-like CLI that supports S3-compatible state storage.
 
 ## Other things
 
@@ -109,26 +109,79 @@ resource! {
     #[type_id = STR_LIT]
     VIS NAME;
 
-    $( #[ATTR]* registration { $( #[ATTR]* VIS? FIELD: TYPE, )* } )?
+    $(
+        #[ATTR]*
+        registration {
+            $(
+                #[ATTR]*
+                VIS? FIELD: TYPE,
+            )* 
+        } 
+    )?
 
-    #[ATTR]* inputs {
-        $( #[ATTR]* #[inert | replace | update] $(#[sensitive])? VIS? FIELD: TYPE, )*
+    #[ATTR]*
+    inputs {
+        $( 
+            #[ATTR]*
+            #[inert | replace | update]
+            $(#[sensitive])?
+            VIS? FIELD: TYPE,
+        )*
     }
 
-    #[ATTR]* outputs {
-        $( #[ATTR]* $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+    #[ATTR]*
+    outputs {
+        $(
+            #[ATTR]*
+            $(#[expiring])?
+            $(#[sensitive])?
+            VIS? FIELD: TYPE,
+        )*
     }
 
-    $( #[ATTR]* state { $( #[ATTR]* VIS? FIELD: TYPE, )* } )?
+    $( 
+        #[ATTR]*
+        state { 
+            $( 
+                #[ATTR]* 
+                VIS? FIELD: TYPE, 
+            )* 
+        } 
+    )?
 
-    $( #[ATTR]* delete_params { $( #[ATTR]* $(#[sensitive])? VIS? FIELD: TYPE, )* } )?
+    $( 
+        #[ATTR]* 
+        delete_params { 
+            $( 
+                #[ATTR]* 
+                $(#[sensitive])? 
+                VIS? FIELD: TYPE, 
+            )* 
+        } 
+    )?
 
-    $(async)? fn create(PAT: &OpContext, PAT: &NAMEInputs) -> Result<TypedCreated<NAMERegistration>, OpError> { .. }
-    $(async)? fn update(PAT: &OpContext, PAT: &TypedInstance<NAMERegistration>, PAT: &NAMEInputs) -> Result<TypedCreated<NAMERegistration>, OpError> { .. }
-    $(async)? fn delete(PAT: &OpContext, PAT: &TypedInstance<NAMERegistration>, PAT: &NAMEDeleteParams /* | &Empty */) -> Result<(), OpError> { .. }
-    $(async)? fn fetch(PAT: &OpContext, PAT: &TypedInstance<NAMERegistration>) -> Result<NAMEOutputs, OpError> { .. }
-    $(async)? fn refresh(PAT: &OpContext, PAT: &TypedInstance<NAMERegistration>) -> Result<Option<TypedObserved<NAMERegistration>>, OpError> { .. }
-    $(async)? fn import(PAT: &OpContext, PAT: &Json) -> Result<TypedObserved<NAMERegistration>, OpError> { .. }
+    $(async)? fn create(ctx, inputs) -> Result<TypedCreated<NAMERegistration>, OpError> { 
+        // -> Result<TypedCreated<NAMERegistration>, OpError> 
+    }
+
+    $(async)? fn update(ctx, registration, inputs) { 
+        // -> Result<TypedCreated<NAMERegistration>, OpError>
+    }
+
+    $(async)? fn delete(ctx, registration, inputs) -> Result<(), OpError> {
+    }
+
+    $(async)? fn fetch(ctx, registration) {
+        // -> Result<NAMEOutputs, OpError> 
+    }
+
+    $(async)? fn refresh(ctx, registration) {
+        // -> Result<Option<TypedObserved<NAMERegistration>>, OpError> 
+    }
+
+    $(async)? fn import(ctx, data) {
+        // -> Result<TypedObserved<NAMERegistration>, OpError> 
+    }
 }
 ```
 
@@ -161,8 +214,9 @@ resource! {
     async fn create(ctx, inputs) { Ok(Created::new(Outputs { .. })) }
     async fn update(ctx, instance, inputs) { .. }
     async fn delete(ctx, instance, params) { .. }
+    ...
 }
-let nixos = NixImage::node("nixos").derivation(d).build(&mut graph);
+let nixos = BuildNixImage { id, descriptor, derivation }.build().add(&mut graph);
 ```
 
 #### `inline`
@@ -184,7 +238,7 @@ inline!(
 
 like:
 ```rust
-inline!(&mut graph, "ABCD-1234", "public URL of the uploaded image", (image = image.clone()) -> { url: String } { ... })
+inline!(&mut graph, NodeId::new("ABCD-1234"), "public URL of the uploaded image", (image = image.clone()) -> { url: String } { ... })
 ```
 
 # Comparisons
@@ -193,14 +247,12 @@ inline!(&mut graph, "ABCD-1234", "public URL of the uploaded image", (image = im
 
 I think Terraform's graph model isn't very good, and they ended up tacking on one-off hack solutions for specific issues, rather than innovating on the fundamental graph model. I think that Ad-Astra is easier to understand by being obvious and explicit, more powerful (in a near-CS sense) and as a consequence simpler.
 
-They also explicitly rejected supporting robust local development making it harder to work around model limitations (e.g. you need to manage overrides, special global cache dirs, custom scripts to hack around local provider maintanence, you get lots of noisy warnings).
+They also explicitly rejected supporting robust local development making it harder to work around model limitations (e.g. you need to manage overrides, special global cache dirs, custom scripts to hack around local provider maintenance, you get lots of noisy warnings).
 
-They added support for real languages briefly but their CDK was both poorly written (lots of bugs, a disastrously unhygenic data model mixing up inert and substitutional values, completely broken import, extremely complicated setups with multiple node package dirs and up to 3 levels of code generation) and imposed arbitrary additional resource naming restrictions, I think because somehow this was a joint venture with AWS where the AWS contributions were sandwiched by Hashicorp on either side?
+They added support for real languages briefly but their CDK was both poorly written (lots of bugs, a disastrously unhygienic data model mixing up inert and substitutional values, completely broken import, extremely complicated setups with multiple node package dirs and up to 3 levels of code generation) and imposed arbitrary additional resource naming restrictions, I think because somehow this was a joint venture with AWS where the AWS contributions were sandwiched by Hashicorp on either side?
 
 Ad-Astra only supports Rust. The goal is to support Rust, and support it well.
 
 ## Pulumi
 
-I only tried Pulumi briefly, but my impression was that their idea for beating Terraform was to add new features. Instead of addressing the underlying graph model, they threw the kitchen sink at it. There are lots of half implemented (dynamic providers, only 2/4 langauges support it) features. I tried their Terraform import and it produced not even close to syntactically valid generated code, and that was after deleting a significant portion of my stack that it just outright refused to handle (with unintelligible error messages IIRC). By this I mean I think it reflects on the overall engineering quality.
-
-Additionally, IIUC, they use a custom provider format. I think they have their own ports of a portion of the Terraform registry providers, but last I heard it was manual, so they may have less overall provider support.
+I only tried Pulumi briefly, but my impression was that their idea for beating Terraform was to add new features. Instead of addressing the underlying graph model, they threw the kitchen sink at it. There are lots of half implemented (dynamic providers, only 2/4 languages support it) features. I tried their Terraform import and it produced not even close to syntactically valid generated code, and that was after deleting a significant portion of my stack that it just outright refused to handle (with unintelligible error messages IIRC). By this I mean I think it reflects on the overall engineering quality.
