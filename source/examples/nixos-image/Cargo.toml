@@ -1,6 +1,6 @@
 [package]
 name = "nixos-image"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 publish = false
 description = "Example: a NixOS Compute Engine image built with nix and imported through a temporary bucket, managed by adastra"
