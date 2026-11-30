@@ -131,7 +131,6 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
-        Edge,
         EventRef,
         Field,
         Graph,
@@ -268,7 +267,7 @@ dev=$(ip -o -4 route show to default | awk '{print $5}')
 iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
 "#,
                 )
-                .edge(Edge::new(EventRef::Node(gateway_id.clone()), EventRef::PreviousDelete(gateway_id)))
+                .after(EventRef::PreviousDelete(gateway_id))
                 .add(&mut graph);
         let route_id = id::route().child(i.to_string());
         let mut route =
@@ -286,7 +285,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
                 .set_tags(Field::list(["nat-client"]))
                 .set_next_hop_instance(gateway.self_link().replace());
         if let Some(p) = &previous_route {
-            route = route.edge(Edge::new(EventRef::PreviousDelete(route_id), EventRef::Node(p.clone())));
+            route = route.previous_delete_after(EventRef::Node(p.clone()));
         }
         let route = route.add(&mut graph);
         previous_route = Some(route.base().node.clone());
@@ -311,10 +310,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
 echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.ipify.org)"
 "#);
     for i in 0 .. ZONES.len() {
-        client =
-            client.edge(
-                Edge::new(EventRef::Node(id::client()), EventRef::Node(id::route().child(i.to_string()))),
-            );
+        client = client.after(EventRef::Node(id::route().child(i.to_string())));
     }
     client.add(&mut graph);
     return graph;

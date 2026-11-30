@@ -584,7 +584,7 @@ impl<'a> Gen<'a> {
                         let _ =
                             write!(
                                 with,
-                                "\n        .edge(::adastra::Edge::new(::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?})), ::adastra::EventRef::Node(::adastra::NodeId::new({:?}))))",
+                                "\n        .after(::adastra::EventRef::Node(::adastra::NodeId::new({:?})))",
                                 self.res[dep].id
                             );
                     },
@@ -598,7 +598,7 @@ impl<'a> Gen<'a> {
                             let _ =
                                 write!(
                                     with,
-                                    "\n        .edge(::adastra::Edge::new(::adastra::EventRef::PreviousDelete(::adastra::NodeId::new({self_id:?})), ::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?}))))"
+                                    "\n        .previous_delete_after(::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?})))"
                                 );
                         },
                         ("create_before_destroy", Value::Bool(false)) => { },

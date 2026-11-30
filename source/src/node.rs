@@ -147,6 +147,16 @@ pub struct NodeDef {
 }
 
 impl NodeDef {
+    pub fn after(mut self, before: EventRef) -> NodeDef {
+        self.edges.push(Edge::new(EventRef::Node(self.id.clone()), before));
+        return self;
+    }
+
+    pub fn delete_after(mut self, before: EventRef) -> NodeDef {
+        self.edges.push(Edge::new(EventRef::Delete(self.id.clone()), before));
+        return self;
+    }
+
     #[doc(hidden)]
     pub fn delete_param<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
         set_key(
@@ -164,11 +174,6 @@ impl NodeDef {
         let p: Field<T> = p.into();
         self.delete_params = p.expr;
         self.delete_overrides = p.overrides;
-        return self;
-    }
-
-    pub fn edge(mut self, edge: Edge) -> NodeDef {
-        self.edges.push(edge);
         return self;
     }
 
@@ -198,6 +203,11 @@ impl NodeDef {
 
     pub fn policy(mut self, path: impl Into<Pattern>, policy: ChangePolicy) -> NodeDef {
         override_at(&mut self.overrides, path.into()).policy = Some(policy);
+        return self;
+    }
+
+    pub fn previous_delete_after(mut self, before: EventRef) -> NodeDef {
+        self.edges.push(Edge::new(EventRef::PreviousDelete(self.id.clone()), before));
         return self;
     }
 

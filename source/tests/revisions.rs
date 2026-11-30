@@ -39,12 +39,7 @@ async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_ar
                 );
             return Graph::new()
                 .node(if dbc {
-                    net.edge(
-                        Edge::new(
-                            EventRef::Node(NodeId::new("net")),
-                            EventRef::PreviousDelete(NodeId::new("net")),
-                        ),
-                    )
+                    net.after(EventRef::PreviousDelete(NodeId::new("net")))
                 } else {
                     net
                 })

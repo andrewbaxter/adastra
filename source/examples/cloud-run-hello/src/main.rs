@@ -131,7 +131,6 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
-        Edge,
         EventRef,
         Field,
         Graph,
@@ -203,18 +202,14 @@ fn graph() -> Graph {
     let run_api = api("run.googleapis.com");
     let verification_api = api("siteverification.googleapis.com");
     let token_id = NodeId::new("ec44bc76-2dd2-478f-a52e-6a7c67741304");
-    let token =
-        BuildDataGoogleSiteVerificationToken {
-            id: token_id.clone(),
-            descriptor: "domain verification token".into(),
-            provider: provider.clone(),
-            identifier: VERIFIED_DOMAIN.into(),
-            type_: "INET_DOMAIN".into(),
-            verification_method: "DNS_TXT".into(),
-        }
-            .build()
-            .edge(Edge::new(EventRef::Node(token_id), EventRef::Node(verification_api.base().node.clone())))
-            .add(&mut graph);
+    let token = BuildDataGoogleSiteVerificationToken {
+        id: token_id.clone(),
+        descriptor: "domain verification token".into(),
+        provider: provider.clone(),
+        identifier: VERIFIED_DOMAIN.into(),
+        type_: "INET_DOMAIN".into(),
+        verification_method: "DNS_TXT".into(),
+    }.build().after(EventRef::Node(verification_api.base().node.clone())).add(&mut graph);
     let token_dns =
         BuildGoogleDnsRecordSet {
             id: id::verification_dns(),
@@ -241,9 +236,9 @@ fn graph() -> Graph {
             verification_method: token.verification_method(),
         }
             .build()
-            .edge(Edge::new(EventRef::Node(id::verification()), EventRef::Node(token_dns.base().node.clone())))
-            .edge(Edge::new(EventRef::Delete(id::verification()), EventRef::Delete(token_dns.base().node.clone())))
-            .edge(Edge::new(EventRef::Delete(id::verification()), EventRef::Delete(id::domain())))
+            .after(EventRef::Node(token_dns.base().node.clone()))
+            .delete_after(EventRef::Delete(token_dns.base().node.clone()))
+            .delete_after(EventRef::Delete(id::domain()))
             .add(&mut graph);
     let service =
         BuildGoogleCloudRunV2Service {
@@ -301,7 +296,7 @@ fn graph() -> Graph {
                     ],
                 ),
             )
-            .edge(Edge::new(EventRef::Node(id::domain()), EventRef::Node(verification.base().node.clone())))
+            .after(EventRef::Node(verification.base().node.clone()))
             .add(&mut graph);
     BuildGoogleDnsRecordSet {
         id: NodeId::new("4d589d08-95e3-4402-ae03-2a0ab3f9c8e2"),

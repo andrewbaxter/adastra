@@ -260,9 +260,19 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
             def: :: adastra:: NodeDef,
         }
         impl #handle_ty {
-            #(#setters) * #vis fn edge(self, edge: :: adastra:: Edge) -> #handle_ty {
+            #(#setters) * #vis fn after(self, before: :: adastra:: EventRef) -> #handle_ty {
                 return #handle_ty {
-                    def: self.def.edge(edge)
+                    def: self.def.after(before)
+                };
+            }
+            #vis fn delete_after(self, before: :: adastra:: EventRef) -> #handle_ty {
+                return #handle_ty {
+                    def: self.def.delete_after(before)
+                };
+            }
+            #vis fn previous_delete_after(self, before: :: adastra:: EventRef) -> #handle_ty {
+                return #handle_ty {
+                    def: self.def.previous_delete_after(before)
                 };
             }
             #vis fn policy(
@@ -407,9 +417,10 @@ impl Parse for Input {
                 if !attrs.is_empty() {
                     return Err(syn::Error::new_spanned(&attrs[0], "methods take no attributes"));
                 }
-                if input.peek(Token![async]) {
-                    input.parse::<Token![async]>()?;
+                if input.peek(Token![fn]) {
+                    return Err(input.error("methods are always async; write `async fn`"));
                 }
+                input.parse::<Token![async]>()?;
                 input.parse::<Token![fn]>()?;
                 let name: Ident = input.parse()?;
                 let Some((_, arity)) = METHODS.iter().find(|(m, _)| name == m) else {

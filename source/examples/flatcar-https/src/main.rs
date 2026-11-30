@@ -129,7 +129,6 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
-        Edge,
         EventRef,
         Field,
         Graph,
@@ -380,7 +379,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .set_zone(ZONE)
             .set_tags(Field::list(["hello"]))
             .set_metadata(Field::map([("user-data", ignition.as_str())]))
-            .edge(Edge::new(EventRef::PreviousDelete(id::instance()), EventRef::Node(id::instance())))
+            .previous_delete_after(EventRef::Node(id::instance()))
             .add(&mut graph);
     let group = BuildGoogleComputeInstanceGroup {
         id: id::instance_group(),

@@ -79,7 +79,7 @@ async fn ami_from_snapshot_collects_snapshot_after_ami_exists() {
                     "snapshot",
                     TypeId::new("thing"),
                     Expr::map([("of", Expr::lit("disk"))]),
-                ).edge(Edge::new(EventRef::Delete(NodeId::new("snapshot")), EventRef::Node(NodeId::new("ami")))),
+                ).delete_after(EventRef::Node(NodeId::new("ami"))),
             )
             .root_node(
                 NodeDef::new(
@@ -122,7 +122,7 @@ async fn asymmetric_teardown_orders_dns_before_cert_both_ways() {
                     "cert",
                     TypeId::new("thing"),
                     Expr::map([("validated_by", Expr::weak(NodeId::new("dns"), "id"))]),
-                ).edge(Edge::new(EventRef::Delete(NodeId::new("cert")), EventRef::Delete(NodeId::new("dns")))),
+                ).delete_after(EventRef::Delete(NodeId::new("dns"))),
             );
     run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create dns {"record":"acme"}"#, r#"create cert {"validated_by":"dns-1"}"#]);
@@ -243,13 +243,9 @@ async fn delete_before_create_and_create_before_delete() {
                     Expr::map([("image", Expr::lit(image))]),
                 );
             return Graph::new().root_node(if cbd {
-                n.edge(
-                    Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm"))),
-                )
+                n.previous_delete_after(EventRef::Node(NodeId::new("vm")))
             } else {
-                n.edge(
-                    Edge::new(EventRef::Node(NodeId::new("vm")), EventRef::PreviousDelete(NodeId::new("vm"))),
-                )
+                n.after(EventRef::PreviousDelete(NodeId::new("vm")))
             });
         };
         run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -272,9 +268,7 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
                     "net",
                     TypeId::new("thing"),
                     Expr::map([("image", Expr::lit(image))]),
-                ).edge(
-                    Edge::new(EventRef::Node(NodeId::new("net")), EventRef::PreviousDelete(NodeId::new("net"))),
-                ),
+                ).after(EventRef::PreviousDelete(NodeId::new("net"))),
             )
             .root_node(
                 NodeDef::new(
@@ -282,7 +276,7 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
                     "vm",
                     TypeId::new("thing"),
                     Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
-                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
+                ).previous_delete_after(EventRef::Node(NodeId::new("vm"))),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -693,7 +687,7 @@ async fn replacing_a_strongly_depended_on_instance_replaces_strong_dependents_an
                     "vm",
                     TypeId::new("thing"),
                     Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
-                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
+                ).previous_delete_after(EventRef::Node(NodeId::new("vm"))),
             );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
@@ -720,20 +714,9 @@ async fn rolling_replacement_replaces_one_member_at_a_time() {
                     id.as_str(),
                     TypeId::new("thing"),
                     Expr::map([("image", Expr::lit(image))]),
-                ).edge(
-                    Edge::new(
-                        EventRef::PreviousDelete(NodeId::new(id.as_str())),
-                        EventRef::Node(NodeId::new(id.as_str())),
-                    ),
-                );
+                ).previous_delete_after(EventRef::Node(NodeId::new(id.as_str())));
             if i > 0 {
-                n =
-                    n.edge(
-                        Edge::new(
-                            EventRef::Node(NodeId::new(id.as_str())),
-                            EventRef::PreviousDelete(NodeId::new(format!("a{}", i - 1))),
-                        ),
-                    );
+                n = n.after(EventRef::PreviousDelete(NodeId::new(format!("a{}", i - 1))));
             }
             g = g.root_node(n);
         }
@@ -779,7 +762,7 @@ async fn state_round_trips_through_json() {
                 )
                     .policy("token", ChangePolicy::Inert)
                     .sensitive("size")
-                    .edge(Edge::new(EventRef::Delete(NodeId::new("vm")), EventRef::Delete(NodeId::new("cred")))),
+                    .delete_after(EventRef::Delete(NodeId::new("cred"))),
             );
     run(&graph, &mut state, &reg).await.unwrap();
     assert_eq!(reload(&state), state);

@@ -391,17 +391,9 @@ async fn diff_with_delete_before_create_cycle_reports_cycle() {
                     "net",
                     TypeId::new("thing"),
                     Expr::map([("size", Expr::lit(9))]),
-                ).edge(
-                    Edge::new(EventRef::Node(NodeId::new("net")), EventRef::PreviousDelete(NodeId::new("net"))),
-                ),
+                ).after(EventRef::PreviousDelete(NodeId::new("net"))),
             )
-            .root_node(
-                vm_on(
-                    "net",
-                    1,
-                    "a",
-                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
-            );
+            .root_node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))));
     let g2 = Graph {
         nodes: g2.nodes.into_iter().map(|mut n| {
             if n.id.to_string() == "net" {
@@ -429,13 +421,7 @@ async fn escalated_replacement_respects_create_before_delete_and_cascades_to_rea
     let g1 =
         Graph::new()
             .node(thing("net", 1))
-            .node(
-                vm_on(
-                    "net",
-                    1,
-                    "a",
-                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
-            )
+            .node(vm_on("net", 1, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))))
             .root_node(app.clone());
     run(&g1, &mut state, &reg).await.unwrap();
     cloud.take_log();
@@ -443,13 +429,7 @@ async fn escalated_replacement_respects_create_before_delete_and_cascades_to_rea
     let g2 =
         Graph::new()
             .node(thing("net", 1))
-            .node(
-                vm_on(
-                    "net",
-                    2,
-                    "a",
-                ).edge(Edge::new(EventRef::PreviousDelete(NodeId::new("vm")), EventRef::Node(NodeId::new("vm")))),
-            )
+            .node(vm_on("net", 2, "a").previous_delete_after(EventRef::Node(NodeId::new("vm"))))
             .root_node(app);
     let report = run(&g2, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {

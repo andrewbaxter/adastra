@@ -108,10 +108,12 @@ pub(crate) fn emit(desc: &ResourceDescription, shared_provider: Option<&str>) ->
         let _ = writeln!(o, "    }}");
         let _ = writeln!(o);
     }
-    let _ = writeln!(o, "    pub fn edge(self, edge: ::adastra::Edge) -> Self {{");
-    let _ = writeln!(o, "        Self {{ def: self.def.edge(edge) }}");
-    let _ = writeln!(o, "    }}");
-    let _ = writeln!(o);
+    for m in ["after", "delete_after", "previous_delete_after"] {
+        let _ = writeln!(o, "    pub fn {m}(self, before: ::adastra::EventRef) -> Self {{");
+        let _ = writeln!(o, "        Self {{ def: self.def.{m}(before) }}");
+        let _ = writeln!(o, "    }}");
+        let _ = writeln!(o);
+    }
     let _ =
         writeln!(
             o,

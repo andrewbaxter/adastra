@@ -151,7 +151,6 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
-        Edge,
         EventRef,
         Field,
         Graph,
@@ -255,20 +254,13 @@ fn graph(derivation: &str) -> Graph {
         name: "my-project-nixos-image-upload".into(),
     }.build().set_project(PROJECT).set_uniform_bucket_level_access(true).set_force_destroy(true)));
     let bucket = GoogleStorageBucketRef::of(id::bucket());
-    graph.add(
-        NodeDef::from(
-            BuildGoogleStorageBucketObject {
-                id: id::upload(),
-                descriptor: "uploaded image archive".into(),
-                provider: provider.clone(),
-                bucket: bucket.name(),
-                name: nixos.archive(),
-            }
-                .build()
-                .set_source(nixos.file())
-                .edge(Edge::new(EventRef::Delete(id::upload()), EventRef::Node(id::image()))),
-        ),
-    );
+    graph.add(NodeDef::from(BuildGoogleStorageBucketObject {
+        id: id::upload(),
+        descriptor: "uploaded image archive".into(),
+        provider: provider.clone(),
+        bucket: bucket.name(),
+        name: nixos.archive(),
+    }.build().set_source(nixos.file()).delete_after(EventRef::Node(id::image()))));
     let upload = GoogleStorageBucketObjectRef::of(id::upload());
     let url =
         inline!(
@@ -292,7 +284,7 @@ fn graph(derivation: &str) -> Graph {
         .set_project(PROJECT)
         .set_family("nixos")
         .set_raw_disk(Field::list([BuildGoogleComputeImageInputsRawDisk { source: url.url() }.build()]))
-        .edge(Edge::new(EventRef::PreviousDelete(id::image()), EventRef::Node(id::image())))
+        .previous_delete_after(EventRef::Node(id::image()))
         .add(&mut graph);
     return graph;
 }
