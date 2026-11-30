@@ -113,8 +113,18 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     });
     let g = generate(&schemas(), Some(&config), None).unwrap();
     let code = &g.code;
+    let id = |address: &str| {
+        let line = code.lines().find(|l| l.contains(&format!("\"{address}\")"))).unwrap();
+        return line.split('"').nth(1).unwrap().to_string();
+    };
+    let db = id("fake_db_instance.db");
+    assert_eq!(db.len(), 36, "{code}");
     assert!(
-        code.contains("let db = FakeDbInstance::new(\"db\", FakeDbInstanceProviderFields::new(\"eu\"))"),
+        code.contains(
+            &format!(
+                "let db = FakeDbInstance::new(::adastra::NodeId::new(\"{db}\"), \"fake_db_instance.db\", FakeDbInstanceProviderFields::new(\"eu\"))"
+            )
+        ),
         "{code}"
     );
     assert!(code.contains(".name(\"main\")"), "{code}");
@@ -143,8 +153,16 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
         "{code}"
     );
     assert!(code.contains("(\"u\", \"${literal}\".into())"), "{code}");
-    assert!(code.contains("NullResource::new(\"n\", NullResourceProviderFields::default())"), "{code}");
-    assert!(code.contains("(\"db\", \"fake_db_instance.db\")"), "{code}");
+    assert!(
+        code.contains(
+            &format!(
+                "NullResource::new(::adastra::NodeId::new(\"{}\"), \"null_resource.n\", NullResourceProviderFields::default())",
+                id("null_resource.n")
+            )
+        ),
+        "{code}"
+    );
+    assert!(code.contains(&format!("(::adastra::NodeId::new(\"{db}\"), \"fake_db_instance.db\")")), "{code}");
     assert!(!code.contains("many"), "{code}");
     for note in [
         "fake_db_instance.db.bogus: not in the schema; left out",

@@ -15,6 +15,7 @@ s3 = ["dep:hmac", "dep:reqwest"]
 
 [dependencies]
 aargvark = { version = "0.9", optional = true }
+adastra-macros = { path = "macros", version = "0.1.1" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = { version = "0.12", optional = true }
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls"] }
@@ -29,7 +30,7 @@ tokio = { version = "1", optional = true, features = ["fs", "rt", "signal", "syn
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [workspace]
-members = ["exterra", "exterra/testgen", "examples/cloud-run-hello", "examples/flatcar-https", "examples/nat-gateways", "examples/nixos-image"]
+members = ["macros", "exterra", "exterra/testgen", "examples/cloud-run-hello", "examples/flatcar-https", "examples/nat-gateways", "examples/nixos-image"]
 
 [workspace.lints.clippy]
 all = "allow"

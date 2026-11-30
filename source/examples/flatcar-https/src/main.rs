@@ -1,3 +1,19 @@
+mod id {
+    use adastra::NodeId;
+
+    pub fn address() -> NodeId {
+        return NodeId::new("5908263e-11b0-4baf-a089-bfb7c806a1c5");
+    }
+
+    pub fn instance() -> NodeId {
+        return NodeId::new("c4d378fc-a658-4e41-b9e8-8dd908637628");
+    }
+
+    pub fn instance_group() -> NodeId {
+        return NodeId::new("9925135c-ab70-459a-9603-fdb63022f403");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -22,17 +38,17 @@ mod tests {
             Arc,
             Mutex,
         },
-        super::CertificateMapUri,
+        super::id,
     };
 
     #[tokio::test]
     async fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let graph = super::graph("flatcar-a").unwrap();
-        let mut registry = Registry::new().with_pure(CertificateMapUri).unwrap();
+        let mut registry = Registry::new();
         for def in &graph.nodes {
-            if def.type_id.0.starts_with("exterra:") && !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
+            if !registry.contains(&def.type_id) {
+                registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -48,9 +64,9 @@ mod tests {
         result.unwrap();
         let replaced = take();
         assert_eq!(replaced.len(), 3, "{replaced:?}");
-        assert!(replaced[0].starts_with("create instance"), "{replaced:?}");
-        assert_eq!(replaced[1], "update instance_group", "{replaced:?}");
-        assert!(replaced[2].starts_with("delete instance instance-"), "{replaced:?}");
+        assert!(replaced[0].starts_with(&format!("create {}", id::instance())), "{replaced:?}");
+        assert_eq!(replaced[1], format!("update {}", id::instance_group()), "{replaced:?}");
+        assert!(replaced[2].starts_with(&format!("delete {} {}-", id::instance(), id::instance())), "{replaced:?}");
         let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert!(state.nodes.is_empty());
@@ -116,18 +132,15 @@ use {
         EventRef,
         Field,
         Graph,
-        OpContext,
-        OpError,
+        NodeId,
         Options,
-        Pure,
         Registry,
         StateStore,
         app::{
             Command,
             run,
         },
-        inputs,
-        outputs,
+        inline,
         store::FileStore,
     },
     crate::google::{
@@ -180,41 +193,11 @@ use {
 
 exterra_adastra::import!(google);
 
-inputs!{
-    #[derive(Clone, Debug)] struct CertificateMapUriInputs => CertificateMapUriFields {
-        map_id: String,
-    }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct CertificateMapUriOutputs => CertificateMapUriRefs {
-        uri: String,
-    }
-}
-
 const DNS_PROJECT: &str = "my-project";
 const DNS_ZONE: &str = "my-zone";
 const DOMAIN: &str = "hello.example.com";
 const PROJECT: &str = "my-project";
 const ZONE: &str = "us-central1-a";
-
-struct CertificateMapUri;
-
-impl Pure for CertificateMapUri {
-    const TYPE_ID: &'static str = "example:certificate_map_uri";
-    type Inputs = CertificateMapUriInputs;
-    type Outputs = CertificateMapUriOutputs;
-
-    fn compute(
-        &self,
-        _ctx: &OpContext,
-        inputs: CertificateMapUriInputs,
-    ) -> Result<CertificateMapUriOutputs, OpError> {
-        return Ok(
-            CertificateMapUriOutputs { uri: format!("//certificatemanager.googleapis.com/{}", inputs.map_id) },
-        );
-    }
-}
 
 fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let provider = GoogleProviderFields {
@@ -257,7 +240,8 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let mut graph = Graph::new();
     let mut api = |service: &str| {
         return GoogleProjectService::new(
-            format!("{}_api", service.split('.').next().unwrap_or(service)).as_str(),
+            NodeId::new("883dd501-0011-4be1-bde7-994f279832a5").child(service),
+            format!("{service} API"),
             provider.clone(),
         )
             .project(PROJECT)
@@ -269,11 +253,15 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let compute = api("compute.googleapis.com");
     let certificates = api("certificatemanager.googleapis.com");
     let address =
-        GoogleComputeGlobalAddress::new("address", provider.clone())
+        GoogleComputeGlobalAddress::new(id::address(), "load balancer IP address", provider.clone())
             .project(compute.clone())
             .name("hello")
             .build(&mut graph);
-    GoogleDnsRecordSet::new("domain_dns", provider.clone())
+    GoogleDnsRecordSet::new(
+        NodeId::new("17c2db38-0dc8-4c35-8cd0-e621abee849d"),
+        "DNS A record for the domain",
+        provider.clone(),
+    )
         .project(DNS_PROJECT)
         .managed_zone(DNS_ZONE)
         .name(format!("{DOMAIN}."))
@@ -282,13 +270,21 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .rrdatas(Field::list([address.address().required()]))
         .build(&mut graph);
     let authorization =
-        GoogleCertificateManagerDnsAuthorization::new("authorization", provider.clone())
+        GoogleCertificateManagerDnsAuthorization::new(
+            NodeId::new("b0621a5d-2803-4435-99a5-c9183559f031"),
+            "certificate DNS authorization",
+            provider.clone(),
+        )
             .project(certificates.clone())
             .name("hello")
             .domain(DOMAIN)
             .build(&mut graph);
     let challenge = authorization.dns_resource_record().get(0);
-    GoogleDnsRecordSet::new("challenge_dns", provider.clone())
+    GoogleDnsRecordSet::new(
+        NodeId::new("e92626f2-1990-4bbe-bbda-dd923e617c06"),
+        "DNS record for the ACME challenge",
+        provider.clone(),
+    )
         .project(DNS_PROJECT)
         .managed_zone(DNS_ZONE)
         .name(challenge.name())
@@ -297,7 +293,11 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .rrdatas(Field::list([challenge.data()]))
         .build(&mut graph);
     let certificate =
-        GoogleCertificateManagerCertificate::new("certificate", provider.clone())
+        GoogleCertificateManagerCertificate::new(
+            NodeId::new("fd9a46b0-fa0e-4918-b429-77865085561e"),
+            "managed TLS certificate",
+            provider.clone(),
+        )
             .project(certificates.clone())
             .name("hello")
             .managed(Field::list([GoogleCertificateManagerCertificateInputsManagedInputFields {
@@ -307,11 +307,19 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             }]))
             .build(&mut graph);
     let map =
-        GoogleCertificateManagerCertificateMap::new("certificate_map", provider.clone())
+        GoogleCertificateManagerCertificateMap::new(
+            NodeId::new("511cf456-5ea1-4970-88a8-7baa24797cdf"),
+            "certificate map",
+            provider.clone(),
+        )
             .project(certificates.clone())
             .name("hello")
             .build(&mut graph);
-    GoogleCertificateManagerCertificateMapEntry::new("certificate_map_entry", provider.clone())
+    GoogleCertificateManagerCertificateMapEntry::new(
+        NodeId::new("208a2c7c-5be5-4176-ac2e-70f2848310d9"),
+        "certificate map entry for the domain",
+        provider.clone(),
+    )
         .project(certificates)
         .name("hello")
         .map(map.name())
@@ -319,12 +327,22 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .certificates(Field::list([certificate.id().required()]))
         .build(&mut graph);
     let map_uri =
-        CertificateMapUri::build(
+        inline!(
             &mut graph,
-            "certificate_map_uri",
-            CertificateMapUriFields { map_id: map.id().required() },
+            NodeId::new("9e8033d5-e7f5-4688-95a5-2716d45faf96"),
+            "certificate map URI for the proxy",
+            (map_id = map.id().required()) -> {
+                uri: String
+            }
+            {
+                return Ok(Outputs { uri: format!("//certificatemanager.googleapis.com/{map_id}") });
+            }
         );
-    GoogleComputeFirewall::new("firewall", provider.clone())
+    GoogleComputeFirewall::new(
+        NodeId::new("aac97fa2-af65-4fbe-a7e2-584c9e776d77"),
+        "firewall allowing load balancer traffic",
+        provider.clone(),
+    )
         .project(compute.clone())
         .name("hello-allow-load-balancer")
         .network("default")
@@ -336,7 +354,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         }]))
         .build(&mut graph);
     let instance =
-        GoogleComputeInstance::new("instance", provider.clone())
+        GoogleComputeInstance::new(id::instance(), "Flatcar VM running the container", provider.clone())
             .project(compute.clone())
             .zone(ZONE)
             .name(format!("hello-{machine}"))
@@ -357,10 +375,10 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
                 ..Default::default()
             }]))
             .metadata(Field::map([("user-data", ignition.as_str())]))
-            .with(|d| d.previous_delete_after(EventRef::Node("instance".into())))
+            .with(|d| d.previous_delete_after(EventRef::Node(id::instance())))
             .build(&mut graph);
     let group =
-        GoogleComputeInstanceGroup::new("instance_group", provider.clone())
+        GoogleComputeInstanceGroup::new(id::instance_group(), "instance group for the VM", provider.clone())
             .project(compute.clone())
             .zone(ZONE)
             .name("hello")
@@ -371,7 +389,11 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             }]))
             .build(&mut graph);
     let health_check =
-        GoogleComputeHealthCheck::new("health_check", provider.clone())
+        GoogleComputeHealthCheck::new(
+            NodeId::new("cf6fd975-1162-41e6-8ace-5a81887aac8f"),
+            "HTTP health check",
+            provider.clone(),
+        )
             .project(compute.clone())
             .name("hello")
             .http_health_check(Field::list([GoogleComputeHealthCheckInputsHttpHealthCheckInputFields {
@@ -380,7 +402,11 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             }]))
             .build(&mut graph);
     let backend =
-        GoogleComputeBackendService::new("backend", provider.clone())
+        GoogleComputeBackendService::new(
+            NodeId::new("9e9e74ae-8aa7-4df5-b09d-5d4efb185e0a"),
+            "load balancer backend service",
+            provider.clone(),
+        )
             .project(compute.clone())
             .name("hello")
             .load_balancing_scheme("EXTERNAL_MANAGED")
@@ -395,19 +421,31 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             )
             .build(&mut graph);
     let url_map =
-        GoogleComputeUrlMap::new("url_map", provider.clone())
+        GoogleComputeUrlMap::new(
+            NodeId::new("6d09faab-9dd0-4154-9ac3-081b6b5a09fe"),
+            "load balancer URL map",
+            provider.clone(),
+        )
             .project(compute.clone())
             .name("hello")
             .default_service(backend.id())
             .build(&mut graph);
     let proxy =
-        GoogleComputeTargetHttpsProxy::new("https_proxy", provider.clone())
+        GoogleComputeTargetHttpsProxy::new(
+            NodeId::new("f80a7e3b-866b-477c-b7de-6af11bc54d9e"),
+            "HTTPS target proxy",
+            provider.clone(),
+        )
             .project(compute.clone())
             .name("hello")
             .url_map(url_map.id().required())
             .certificate_map(map_uri.uri())
             .build(&mut graph);
-    GoogleComputeGlobalForwardingRule::new("forwarding_rule", provider)
+    GoogleComputeGlobalForwardingRule::new(
+        NodeId::new("a7d4b734-6300-4bce-bcaf-67c11a401fec"),
+        "HTTPS forwarding rule",
+        provider,
+    )
         .project(compute)
         .name("hello")
         .load_balancing_scheme("EXTERNAL_MANAGED")
@@ -433,7 +471,7 @@ struct IgnitionVersion {
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
     let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
-    let mut registry = Registry::new().with_pure(CertificateMapUri)?;
+    let mut registry = Registry::new();
     google::register(
         &Host::new(None)?,
         &mut registry,
@@ -441,7 +479,7 @@ async fn main() -> Result<(), anyhow::Error> {
     ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph, &registry, &store, &Options::default()).await?;
-    if let Some(a) = store.load().await?.0.current(&"address".into()) {
+    if let Some(a) = store.load().await?.0.current(&id::address()) {
         println!("Load balancer address: {}", a.outputs["address"]);
     }
     return Ok(());

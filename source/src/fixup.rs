@@ -98,7 +98,7 @@ pub async fn import_with(
         let salt = state.salt().to_string();
         for (p, r) in def.inputs.refs() {
             let target = &valid.nodes[&r.node];
-            let expiring = match registry.schema(&target.type_id) {
+            let expiring = match registry.schema(target) {
                 Ok(s) => s.target_expiring(&r.target),
                 Err(e) => break 'run Err(e),
             };

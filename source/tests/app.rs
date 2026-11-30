@@ -23,8 +23,13 @@ use {
 
 #[tokio::test]
 async fn a_held_lock_stops_other_runs_until_unlocked() {
-    let registry = Registry::new().with("live", Live(Default::default())).unwrap();
-    let graph = Graph::new().root_node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])));
+    let mut registry = Registry::new();
+    registry.register_untyped(TypeId::new("live"), Live(Default::default())).unwrap();
+    let graph =
+        Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("a"), "a", TypeId::new("live"), Expr::map([("size", Expr::lit(1))])),
+        );
     let path = scratch("lock");
     let store = FileStore::new(&path);
     let options = Options::default().log(Log::silent());
@@ -40,11 +45,16 @@ async fn a_held_lock_stops_other_runs_until_unlocked() {
 #[tokio::test]
 async fn commands_apply_refresh_and_destroy_through_the_store() {
     let live = Arc::new(Mutex::new(BTreeSet::new()));
-    let registry = Registry::new().with("live", Live(live.clone())).unwrap();
+    let mut registry = Registry::new();
+    registry.register_untyped(TypeId::new("live"), Live(live.clone())).unwrap();
     let graph =
         Graph::new()
-            .root_node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])))
-            .root_node(NodeDef::new("b", "live", Expr::map([("size", Expr::lit(2))])));
+            .root_node(
+                NodeDef::new(NodeId::new("a"), "a", TypeId::new("live"), Expr::map([("size", Expr::lit(1))])),
+            )
+            .root_node(
+                NodeDef::new(NodeId::new("b"), "b", TypeId::new("live"), Expr::map([("size", Expr::lit(2))])),
+            );
     let path = scratch("commands");
     let store = FileStore::new(&path);
     let options = Options::default().log(Log::silent());
@@ -54,11 +64,11 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
     run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
     assert_eq!(*live.lock().unwrap(), BTreeSet::from(["a".to_string(), "b".to_string()]));
     let (state, _) = store.load().await.unwrap();
-    assert_eq!(state.current(&"b".into()).unwrap().outputs["size"], json!(2));
+    assert_eq!(state.current(&NodeId::new("b")).unwrap().outputs["size"], json!(2));
     live.lock().unwrap().remove("a");
     run(Command::Refresh, &graph, &registry, &store, &options).await.unwrap();
     let (state, _) = store.load().await.unwrap();
-    assert!(state.current(&"a".into()).is_none(), "refresh forgets what vanished");
+    assert!(state.current(&NodeId::new("a")).is_none(), "refresh forgets what vanished");
     run(Command::Destroy, &graph, &registry, &store, &options).await.unwrap();
     assert!(live.lock().unwrap().is_empty());
     let (state, _) = store.load().await.unwrap();
@@ -68,20 +78,24 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
 #[tokio::test]
 async fn finished_operations_are_saved_while_the_run_goes_on() {
     let path = scratch("progress");
-    let registry =
-        Registry::new()
-            .with("live", Live(Default::default()))
-            .unwrap()
-            .with("waits", Waits(path.clone()))
-            .unwrap();
+    let mut registry = Registry::new();
+    registry.register_untyped(TypeId::new("live"), Live(Default::default())).unwrap();
+    registry.register_untyped(TypeId::new("waits"), Waits(path.clone())).unwrap();
     let graph =
         Graph::new()
-            .node(NodeDef::new("a", "live", Expr::map([("size", Expr::lit(1))])))
-            .root_node(NodeDef::new("b", "waits", Expr::map([("after", Expr::strong("a", "size"))])));
+            .node(NodeDef::new(NodeId::new("a"), "a", TypeId::new("live"), Expr::map([("size", Expr::lit(1))])))
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("b"),
+                    "b",
+                    TypeId::new("waits"),
+                    Expr::map([("after", Expr::strong(NodeId::new("a"), "size"))]),
+                ),
+            );
     let store = FileStore::new(&path);
     run(Command::Apply, &graph, &registry, &store, &Options::default().log(Log::silent())).await.unwrap();
     let (state, _) = store.load().await.unwrap();
-    assert!(state.current(&"b".into()).is_some());
+    assert!(state.current(&NodeId::new("b")).is_some());
 }
 
 struct Live(Arc<Mutex<BTreeSet<String>>>);
@@ -150,7 +164,7 @@ impl ResourceType for Waits {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 if let Ok((state, _)) = FileStore::new(&self.0).load().await &&
-                    state.current(&"a".into()).is_some() {
+                    state.current(&NodeId::new("a")).is_some() {
                     break;
                 }
                 if std::time::Instant::now() > until {

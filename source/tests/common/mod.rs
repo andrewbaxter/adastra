@@ -262,17 +262,23 @@ impl ResourceType for Mock {
 }
 
 pub fn registry(cloud: &Arc<Cloud>) -> Registry {
-    return Registry::new()
-        .with("thing", Mock::new(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)))
-        .unwrap()
-        .with(
-            "cred",
+    let mut reg = Registry::new();
+    reg
+        .register_untyped(
+            TypeId::new("thing"),
+            Mock::new(cloud, Schema::new(ChangePolicy::Replace).input("size", ChangePolicy::Update)),
+        )
+        .unwrap();
+    reg
+        .register_untyped(
+            TypeId::new("cred"),
             Mock::new(
                 cloud,
                 Schema::new(ChangePolicy::Replace).expiring_output("token").sensitive_output("token"),
             ),
         )
         .unwrap();
+    return reg;
 }
 
 pub fn reload(state: &State) -> State {

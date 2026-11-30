@@ -19,7 +19,6 @@ use {
             StateStore,
             StoreError,
             encode,
-            holder,
         },
     },
     std::sync::{
@@ -95,7 +94,13 @@ pub async fn run(
         Command::Destroy => "destroy",
         _ => "refresh",
     };
-    store.lock(&holder(name)).await?;
+    let since =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    store.lock(&serde_json::json!({
+        "command": name,
+        "pid": std:: process:: id(),
+        "since": since,
+    }).to_string()).await?;
     let ran = async {
         let (state, revision) = store.load().await?;
         let mut options = options.clone();

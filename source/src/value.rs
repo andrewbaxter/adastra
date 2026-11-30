@@ -13,8 +13,8 @@ mod tests {
         }]);
         let map: Field<BTreeMap<String, Vec<String>>> = Field::map([("xs", items)]);
         assert_eq!(map.overrides[0].path, Pattern::from("xs").index(1));
-        let weak = Field::<String>::strong("n", "out").weak();
-        assert_eq!(weak.expr, Expr::weak("n", "out"));
+        let weak = Field::<String>::strong(NodeId::new("n"), "out").weak();
+        assert_eq!(weak.expr, Expr::weak(NodeId::new("n"), "out"));
         let optional: Field<Option<String>> = Field::<String>::from("x").into();
         assert_eq!(optional.required().expr, Expr::lit("x"));
         assert_eq!(Field::<Option<String>>::from(None).expr, Expr::lit(Value::Null));
@@ -168,9 +168,9 @@ pub enum Expr {
 }
 
 impl Expr {
-    pub fn generation(node: impl Into<NodeId>) -> Expr {
+    pub fn generation(node: NodeId) -> Expr {
         return Expr::Ref(Reference {
-            node: node.into(),
+            node: node,
             target: Target::Generation,
             weak: false,
         });
@@ -198,9 +198,9 @@ impl Expr {
         return out;
     }
 
-    pub fn strong(node: impl Into<NodeId>, output: impl Into<Path>) -> Expr {
+    pub fn strong(node: NodeId, output: impl Into<Path>) -> Expr {
         return Expr::Ref(Reference {
-            node: node.into(),
+            node: node,
             target: Target::Output(output.into()),
             weak: false,
         });
@@ -231,9 +231,9 @@ impl Expr {
         }
     }
 
-    pub fn weak(node: impl Into<NodeId>, output: impl Into<Path>) -> Expr {
+    pub fn weak(node: NodeId, output: impl Into<Path>) -> Expr {
         return Expr::Ref(Reference {
-            node: node.into(),
+            node: node,
             target: Target::Output(output.into()),
             weak: true,
         });
@@ -288,7 +288,7 @@ impl<T> Field<T> {
         };
     }
 
-    pub fn generation(node: impl Into<NodeId>) -> Field<u64> {
+    pub fn generation(node: NodeId) -> Field<u64> {
         return Field::expr(Expr::generation(node));
     }
 
@@ -379,7 +379,7 @@ impl<T> Field<T> {
         return self.override_root(|o| o.sensitive = Some(true));
     }
 
-    pub fn strong(node: impl Into<NodeId>, output: impl Into<Path>) -> Field<T> {
+    pub fn strong(node: NodeId, output: impl Into<Path>) -> Field<T> {
         return Field::expr(Expr::strong(node, output));
     }
 

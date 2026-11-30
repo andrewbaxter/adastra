@@ -1,3 +1,10 @@
+#[doc(hidden)]
+pub mod __private {
+    pub use {
+        crate::inline::inline_node,
+        serde,
+    };
+}
 #[cfg(feature = "app")]
 pub mod app;
 pub mod apply;
@@ -5,6 +12,7 @@ pub mod error;
 pub mod expand;
 pub mod fixup;
 pub mod graph;
+mod inline;
 pub mod node;
 pub mod observe;
 pub mod refs;
@@ -13,12 +21,16 @@ pub mod resource;
 pub mod s3;
 pub mod sanitize;
 pub mod state;
-pub mod stateless;
 pub mod store;
 pub mod typed;
 pub mod value;
 
 pub use {
+    adastra_macros::{
+        inline,
+        record,
+        resource,
+    },
     apply::{
         Action,
         Change,
@@ -42,18 +54,12 @@ pub use {
         Op,
         OpError,
     },
-    expand::{
-        Expand,
-        TypedExpander,
-    },
+    expand::Expand,
     fixup::{
         import,
         import_with,
     },
-    graph::{
-        Graph,
-        ValidGraph,
-    },
+    graph::Graph,
     node::{
         ChangePolicy,
         Edge,
@@ -77,14 +83,12 @@ pub use {
     },
     resource::{
         Created,
-        Expander,
-        Expansion,
         InputAttrs,
         InstanceView,
-        Kind,
         Observed,
         OpContext,
         OutputAttrs,
+        Register,
         Registry,
         ResourceType,
         Schema,
@@ -101,10 +105,6 @@ pub use {
         STATE_VERSION,
         State,
     },
-    stateless::{
-        Pure,
-        Stateless,
-    },
     store::{
         Revision,
         StateStore,
@@ -113,7 +113,6 @@ pub use {
     typed::{
         Empty,
         Resource,
-        Typed,
         TypedCreated,
         TypedInstance,
         TypedObserved,

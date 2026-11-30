@@ -1,9 +1,6 @@
-use {
-    crate::{
-        error::ApplyError,
-        state::State,
-    },
-    serde_json::json,
+use crate::{
+    error::ApplyError,
+    state::State,
 };
 
 pub trait StateStore: Send + Sync {
@@ -13,13 +10,8 @@ pub trait StateStore: Send + Sync {
     fn unlock(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-pub fn decode(bytes: &[u8]) -> Result<State, StoreError> {
-    let json =
-        serde_json::from_slice(bytes).map_err(|e| StoreError::Corrupt(ApplyError::Corrupt(e.to_string())))?;
-    return State::from_json(json).map_err(StoreError::Corrupt);
-}
-
-pub fn encode(state: &State) -> Vec<u8> {
+#[cfg(any(feature = "app", feature = "s3"))]
+pub(crate) fn encode(state: &State) -> Vec<u8> {
     let mut out = serde_json::to_vec_pretty(&state.to_json()).expect("state json always serializes");
     out.push(b'\n');
     return out;
@@ -62,7 +54,9 @@ impl StateStore for FileStore {
     async fn load(&self) -> Result<(State, Revision), StoreError> {
         let bytes = self.read().await?;
         let state = match &bytes {
-            Some(b) => decode(b)?,
+            Some(b) => State::from_json(
+                serde_json::from_slice(b).map_err(|e| StoreError::Corrupt(ApplyError::Corrupt(e.to_string())))?,
+            ).map_err(StoreError::Corrupt)?,
             None => State::new(),
         };
         return Ok((state, Self::revision(&bytes)));
@@ -105,16 +99,6 @@ impl StateStore for FileStore {
             Err(e) => Err(StoreError::Storage(format!("{}: {e}", path.display()))),
         };
     }
-}
-
-pub fn holder(command: &str) -> String {
-    let since =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    return json!({
-        "command": command,
-        "pid": std:: process:: id(),
-        "since": since,
-    }).to_string();
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

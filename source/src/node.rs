@@ -1,16 +1,25 @@
 use {
-    crate::value::{
-        Expr,
-        Field,
-        PatSeg,
-        Pattern,
-        Value,
+    crate::{
+        resource::{
+            DynResourceType,
+            Schema,
+        },
+        value::{
+            Expr,
+            Field,
+            PatSeg,
+            Pattern,
+            Value,
+        },
     },
     serde::{
         Deserialize,
         Serialize,
     },
-    std::fmt,
+    std::{
+        fmt,
+        sync::Arc,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -98,6 +107,28 @@ impl FieldOverride {
     }
 }
 
+#[doc(hidden)]
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Inline {
+    #[serde(skip)]
+    pub(crate) implementation: Option<Arc<dyn DynResourceType>>,
+    pub(crate) schema: Schema,
+}
+
+impl Eq for Inline { }
+
+impl fmt::Debug for Inline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return f.debug_struct("Inline").field("schema", &self.schema).finish_non_exhaustive();
+    }
+}
+
+impl PartialEq for Inline {
+    fn eq(&self, other: &Self) -> bool {
+        return self.schema == other.schema;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeDef {
     pub delete_overrides: Vec<FieldOverride>,
@@ -105,6 +136,9 @@ pub struct NodeDef {
     pub descriptor: String,
     pub edges: Vec<Edge>,
     pub id: NodeId,
+    #[doc(hidden)]
+    #[serde(deserialize_with = "crate::value::present")]
+    pub inline: Option<Inline>,
     pub inputs: Expr,
     pub overrides: Vec<FieldOverride>,
     pub type_id: TypeId,
@@ -121,6 +155,19 @@ impl NodeDef {
         return self;
     }
 
+    #[doc(hidden)]
+    pub fn delete_param<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
+        set_key(
+            &self.id,
+            "delete parameter",
+            &mut self.delete_params,
+            &mut self.delete_overrides,
+            key,
+            value.into(),
+        );
+        return self;
+    }
+
     pub fn delete_params<T>(mut self, p: impl Into<Field<T>>) -> NodeDef {
         let p: Field<T> = p.into();
         self.delete_params = p.expr;
@@ -128,40 +175,25 @@ impl NodeDef {
         return self;
     }
 
-    pub fn descriptor(mut self, d: &str) -> NodeDef {
-        self.descriptor = d.to_string();
-        return self;
-    }
-
     pub fn input<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
-        let value: Field<T> = value.into();
-        if let Expr::Lit(Value::Object(m)) = &self.inputs {
-            self.inputs = Expr::Map(m.iter().map(|(k, v)| (k.clone(), Expr::Lit(v.clone()))).collect());
-        } else if let Expr::Lit(Value::Null) = &self.inputs {
-            self.inputs = Expr::default();
-        }
-        let Expr::Map(m) = &mut self.inputs else {
-            panic!("{}: cannot set input {key} on inputs that are not a map: {:?}", self.id, self.inputs);
-        };
-        m.insert(key.to_string(), value.expr);
-        for mut o in value.overrides {
-            o.path.0.insert(0, PatSeg::Key(key.to_string()));
-            self.overrides.push(o);
-        }
+        set_key(&self.id, "input", &mut self.inputs, &mut self.overrides, key, value.into());
         return self;
     }
 
-    pub fn new<T>(id: impl Into<NodeId>, type_id: impl Into<TypeId>, inputs: impl Into<Field<T>>) -> NodeDef {
+    pub fn new<
+        T,
+    >(id: NodeId, descriptor: impl Into<String>, type_id: TypeId, inputs: impl Into<Field<T>>) -> NodeDef {
         let inputs: Field<T> = inputs.into();
         return NodeDef {
-            id: id.into(),
-            descriptor: String::new(),
-            type_id: type_id.into(),
+            id: id,
+            descriptor: descriptor.into(),
+            type_id: type_id,
             inputs: inputs.expr,
             delete_params: Expr::default(),
             overrides: inputs.overrides,
             delete_overrides: Vec::new(),
             edges: Vec::new(),
+            inline: None,
         };
     }
 
@@ -187,10 +219,10 @@ impl NodeDef {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId(pub Vec<String>);
+pub struct NodeId(Vec<String>);
 
 impl NodeId {
-    pub fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if self.0.is_empty() {
             return Err("node id has no segments".to_string());
         }
@@ -205,25 +237,18 @@ impl NodeId {
         return Ok(());
     }
 
-    pub fn child(&self, seg: impl Into<String>) -> NodeId {
+    pub fn child(&self, segment: impl Into<String>) -> NodeId {
         let mut out = self.0.clone();
-        out.push(seg.into());
+        out.push(segment.into());
         return NodeId(out);
     }
 
-    pub fn join(&self, rest: &NodeId) -> NodeId {
-        let mut out = self.0.clone();
-        out.extend(rest.0.iter().cloned());
-        return NodeId(out);
+    pub fn new(segment: impl Into<String>) -> NodeId {
+        return NodeId(vec![segment.into()]);
     }
 
-    pub fn leaf(&self) -> &str {
-        return self.0.last().map(String::as_str).unwrap_or("");
-    }
-
-    pub fn parse(s: &str) -> Result<NodeId, String> {
-        let id = NodeId(s.split('/').map(str::to_string).collect());
-        return id.check().map(|_| id);
+    pub fn segments(&self) -> &[String] {
+        return &self.0;
     }
 
     pub fn starts_with(&self, prefix: &NodeId) -> bool {
@@ -237,30 +262,6 @@ impl fmt::Display for NodeId {
     }
 }
 
-impl From<&str> for NodeId {
-    fn from(s: &str) -> Self {
-        return NodeId(s.split('/').map(str::to_string).collect());
-    }
-}
-
-impl From<String> for NodeId {
-    fn from(s: String) -> Self {
-        return NodeId::from(s.as_str());
-    }
-}
-
-impl PartialEq<&str> for NodeId {
-    fn eq(&self, other: &&str) -> bool {
-        return *self == **other;
-    }
-}
-
-impl PartialEq<str> for NodeId {
-    fn eq(&self, other: &str) -> bool {
-        return self.0.len() == 1 && self.0[0] == other;
-    }
-}
-
 impl Serialize for NodeId {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         return s.serialize_str(&self.to_string());
@@ -270,13 +271,8 @@ impl Serialize for NodeId {
 impl<'de> Deserialize<'de> for NodeId {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        return NodeId::parse(&s).map_err(serde::de::Error::custom);
-    }
-}
-
-impl<const N: usize> From<[&str; N]> for NodeId {
-    fn from(segs: [&str; N]) -> Self {
-        return NodeId(segs.iter().map(|s| s.to_string()).collect());
+        let id = NodeId(s.split('/').map(str::to_string).collect());
+        return id.check().map(|_| id).map_err(serde::de::Error::custom);
     }
 }
 
@@ -291,24 +287,36 @@ fn override_at(overrides: &mut Vec<FieldOverride>, path: Pattern) -> &mut FieldO
     return &mut overrides[pos];
 }
 
+fn set_key<
+    T,
+>(id: &NodeId, what: &str, target: &mut Expr, overrides: &mut Vec<FieldOverride>, key: &str, value: Field<T>) {
+    if let Expr::Lit(Value::Object(m)) = target {
+        *target = Expr::Map(m.iter().map(|(k, v)| (k.clone(), Expr::Lit(v.clone()))).collect());
+    } else if let Expr::Lit(Value::Null) = target {
+        *target = Expr::default();
+    }
+    let Expr::Map(m) = target else {
+        panic!("{id}: cannot set {what} {key} on {what}s that are not a map: {target:?}");
+    };
+    m.insert(key.to_string(), value.expr);
+    for mut o in value.overrides {
+        o.path.0.insert(0, PatSeg::Key(key.to_string()));
+        overrides.push(o);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct TypeId(pub String);
+pub struct TypeId(String);
+
+impl TypeId {
+    pub fn new(id: impl Into<String>) -> TypeId {
+        return TypeId(id.into());
+    }
+}
 
 impl fmt::Display for TypeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return f.write_str(&self.0);
-    }
-}
-
-impl From<&str> for TypeId {
-    fn from(s: &str) -> Self {
-        return TypeId(s.to_string());
-    }
-}
-
-impl From<String> for TypeId {
-    fn from(s: String) -> Self {
-        return TypeId(s);
     }
 }

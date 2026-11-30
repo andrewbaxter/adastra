@@ -245,7 +245,7 @@ fn fully_known(p: &Partial) -> Option<Value> {
     };
 }
 
-pub fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
+pub(crate) fn mirror_outputs(prior: &Value, inputs: &Value) -> Value {
     let mut outs = prior.clone();
     for (p, v) in inputs.leaves() {
         if prior.at(&p).is_some() {
@@ -289,6 +289,6 @@ impl Salts<'_> {
         if v.redacted().is_some() {
             return marker.redacted() == v.redacted();
         }
-        return self.red.is_some_and(|r| r.matches(marker, v));
+        return self.red.is_some_and(|r| marker.redacted().is_some_and(|h| *h == r.hash(v)));
     }
 }

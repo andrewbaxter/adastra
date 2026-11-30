@@ -1,3 +1,23 @@
+mod id {
+    use adastra::NodeId;
+
+    pub fn address() -> NodeId {
+        return NodeId::new("f38bdab3-4e90-475a-a38e-a7a260a09789");
+    }
+
+    pub fn client() -> NodeId {
+        return NodeId::new("0343179f-4be8-4927-8caa-ce7f037251cb");
+    }
+
+    pub fn gateway() -> NodeId {
+        return NodeId::new("45a97665-a3e8-4a65-bc56-f11c7025ff7d");
+    }
+
+    pub fn route() -> NodeId {
+        return NodeId::new("8fef3dd2-779e-4267-8880-616bd0ca5bd9");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -22,6 +42,7 @@ mod tests {
             Arc,
             Mutex,
         },
+        super::id,
     };
 
     #[tokio::test]
@@ -31,42 +52,35 @@ mod tests {
         let mut registry = Registry::new();
         for def in &graph.nodes {
             if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
+                registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
             parallelism: 4,
-            protect: (0 .. 3).map(|i| format!("address_{i}").as_str().into()).collect(),
+            protect: (0 .. 3).map(|i| id::address().child(i.to_string())).collect(),
             log: Log::silent(),
             ..Options::default()
         };
         let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).await.into_parts();
         result.unwrap();
         let created = std::mem::take(&mut *log.lock().unwrap());
-        let client = created.iter().position(|l| l == "create client").unwrap();
-        assert!(created.iter().take(client).filter(|l| l.starts_with("create route_")).count() == 3, "{created:?}");
-        let address = state.current(&"address_1".into()).unwrap().outputs["address"].clone();
+        let client = created.iter().position(|l| *l == format!("create {}", super::id::client())).unwrap();
+        let route = format!("create {}/", super::id::route());
+        assert!(created.iter().take(client).filter(|l| l.starts_with(&route)).count() == 3, "{created:?}");
+        let address_1 = super::id::address().child("1");
+        let address = state.current(&address_1).unwrap().outputs["address"].clone();
         let (state, result) =
             adastra::apply_with(&super::graph("debian-13"), state, &registry, &options).await.into_parts();
         result.unwrap();
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![
-                "delete route_0",
-                "delete gateway_0",
-                "create gateway_0",
-                "create route_0",
-                "delete route_1",
-                "delete gateway_1",
-                "create gateway_1",
-                "create route_1",
-                "delete route_2",
-                "delete gateway_2",
-                "create gateway_2",
-                "create route_2",
-            ]
-        );
-        assert_eq!(state.current(&"address_1".into()).unwrap().outputs["address"], address);
+        assert_eq!(*log.lock().unwrap(), (0 .. 3).flat_map(|i| {
+            return [
+                format!("delete {}/{i}", super::id::route()),
+                format!("delete {}/{i}", super::id::gateway()),
+                format!("create {}/{i}", super::id::gateway()),
+                format!("create {}/{i}", super::id::route()),
+            ];
+        }).collect::<Vec<_>>());
+        assert_eq!(state.current(&address_1).unwrap().outputs["address"], address);
         let (_, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         assert!(result.is_err());
     }
@@ -181,20 +195,32 @@ fn graph(image: &str) -> Graph {
     };
     let mut graph = Graph::new();
     let network =
-        GoogleComputeNetwork::new("network", provider.clone())
+        GoogleComputeNetwork::new(
+            NodeId::new("cb84c232-d30d-48b2-a2e5-b401f6c07264"),
+            "VPC network",
+            provider.clone(),
+        )
             .project(PROJECT)
             .name("nat")
             .auto_create_subnetworks(false)
             .build(&mut graph);
     let subnet =
-        GoogleComputeSubnetwork::new("subnet", provider.clone())
+        GoogleComputeSubnetwork::new(
+            NodeId::new("b9c44439-31dd-4d39-a767-72c54a53bfb8"),
+            "private subnet",
+            provider.clone(),
+        )
             .project(network.project())
             .region(REGION)
             .name("nat")
             .network(network.self_link().required())
             .ip_cidr_range(SUBNET)
             .build(&mut graph);
-    GoogleComputeFirewall::new("firewall", provider.clone())
+    GoogleComputeFirewall::new(
+        NodeId::new("eeea8793-2caf-4653-9cdd-0db74b342f78"),
+        "firewall allowing internal and SSH traffic",
+        provider.clone(),
+    )
         .project(network.project())
         .name("nat-allow-subnet")
         .network(network.self_link().required())
@@ -205,13 +231,21 @@ fn graph(image: &str) -> Graph {
     let mut previous_route: Option<NodeId> = None;
     for (i, zone) in ZONES.iter().enumerate() {
         let address =
-            GoogleComputeAddress::new(format!("address_{i}").as_str(), provider.clone())
+            GoogleComputeAddress::new(
+                id::address().child(i.to_string()),
+                format!("external address for gateway {i}"),
+                provider.clone(),
+            )
                 .project(network.project())
                 .region(REGION)
                 .name(format!("nat-{i}"))
                 .build(&mut graph);
         let gateway =
-            GoogleComputeInstance::new(format!("gateway_{i}").as_str(), provider.clone())
+            GoogleComputeInstance::new(
+                id::gateway().child(i.to_string()),
+                format!("NAT gateway VM {i}"),
+                provider.clone(),
+            )
                 .project(network.project())
                 .zone(*zone)
                 .name(format!("nat-{i}"))
@@ -238,10 +272,14 @@ dev=$(ip -o -4 route show to default | awk '{print $5}')
 iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$dev" -j MASQUERADE
 "#,
                 )
-                .with(|d| d.after(EventRef::PreviousDelete(format!("gateway_{i}").as_str().into())))
+                .with(|d| d.after(EventRef::PreviousDelete(id::gateway().child(i.to_string()))))
                 .build(&mut graph);
         let route =
-            GoogleComputeRoute::new(format!("route_{i}").as_str(), provider.clone())
+            GoogleComputeRoute::new(
+                id::route().child(i.to_string()),
+                format!("default route through gateway {i}"),
+                provider.clone(),
+            )
                 .project(network.project())
                 .name(format!("nat-{i}"))
                 .network(network.self_link().required())
@@ -258,7 +296,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
                 .build(&mut graph);
         previous_route = Some(route.node().clone());
     }
-    GoogleComputeInstance::new("client", provider)
+    GoogleComputeInstance::new(id::client(), "client VM routed through the gateways", provider)
         .project(network.project())
         .zone(ZONES[0])
         .name("nat-client")
@@ -273,8 +311,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
 echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.ipify.org)"
 "#)
         .with(|d| {
-            return (0 ..
-                ZONES.len()).fold(d, |d, i| d.after(EventRef::Node(format!("route_{i}").as_str().into())));
+            return (0 .. ZONES.len()).fold(d, |d, i| d.after(EventRef::Node(id::route().child(i.to_string()))));
         })
         .build(&mut graph);
     return graph;
@@ -289,7 +326,7 @@ async fn main() -> Result<(), anyhow::Error> {
         &mut registry,
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
     ).await?;
-    let addresses: BTreeSet<NodeId> = (0 .. ZONES.len()).map(|i| format!("address_{i}").as_str().into()).collect();
+    let addresses: BTreeSet<NodeId> = (0 .. ZONES.len()).map(|i| id::address().child(i.to_string())).collect();
     let mut options = Options {
         parallelism: 4,
         ..Options::default()

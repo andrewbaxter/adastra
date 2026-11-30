@@ -37,12 +37,12 @@ mod tests {
 
 use {
     crate::{
+        error::ApplyError,
         state::State,
         store::{
             Revision,
             StateStore,
             StoreError,
-            decode,
             encode,
         },
     },
@@ -299,7 +299,16 @@ impl StateStore for S3Store {
         };
         let bytes =
             response.bytes().await.map_err(|e| StoreError::Storage(format!("{name}: reading the state: {e}")))?;
-        return Ok((decode(&bytes)?, Revision(Some(revision))));
+        return Ok(
+            (
+                State::from_json(
+                    serde_json::from_slice(
+                        &bytes,
+                    ).map_err(|e| StoreError::Corrupt(ApplyError::Corrupt(e.to_string())))?,
+                ).map_err(StoreError::Corrupt)?,
+                Revision(Some(revision)),
+            ),
+        );
     }
 
     async fn lock(&self, holder: &str) -> Result<(), StoreError> {

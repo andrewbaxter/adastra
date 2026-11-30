@@ -8,6 +8,7 @@ use {
         node::{
             ChangePolicy,
             FieldOverride,
+            NodeDef,
             NodeId,
             TypeId,
         },
@@ -22,6 +23,10 @@ use {
             Value,
         },
     },
+    serde::{
+        Deserialize,
+        Serialize,
+    },
     std::{
         collections::{
             BTreeMap,
@@ -30,6 +35,7 @@ use {
             HashSet,
         },
         pin::Pin,
+        sync::Arc,
     },
 };
 
@@ -82,7 +88,7 @@ tuple_shape!(
     (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7)
 );
 
-pub trait DynExpander: Send + Sync {
+pub(crate) trait DynExpander: Send + Sync {
     fn expand<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Expansion>;
     fn schema(&self) -> Schema;
 }
@@ -97,7 +103,7 @@ impl<E: Expander> DynExpander for E {
     }
 }
 
-pub trait DynResourceType: Send + Sync {
+pub(crate) trait DynResourceType: Send + Sync {
     fn create<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Created>;
     fn delete<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, params: &'a Json) -> OpFuture<'a, ()>;
     fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json>;
@@ -141,11 +147,21 @@ impl<R: ResourceType> DynResourceType for R {
     }
 }
 
-pub trait Expander: Send + Sync + 'static {
+pub(crate) trait Expander: Send + Sync + 'static {
     fn expand(&self, ctx: &OpContext, inputs: &Json) -> impl Future<Output = Result<Expansion, OpError>> + Send;
     fn schema(&self) -> Schema;
 }
 
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be registered",
+    label = "declare this type with `adastra::resource!`"
+)]
+#[doc(hidden)]
+pub trait Register<M> {
+    fn register_into(self, registry: &mut Registry) -> Result<(), ApplyError>;
+}
+
+#[doc(hidden)]
 pub trait ResourceType: Send + Sync + 'static {
     fn create(&self, ctx: &OpContext, inputs: &Json) -> impl Future<Output = Result<Created, OpError>> + Send;
     fn delete(
@@ -219,6 +235,7 @@ impl<T: Shape> Shape for Option<T> {
     }
 }
 
+#[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Created {
     pub outputs: Value,
@@ -231,23 +248,25 @@ impl Created {
     }
 }
 
-enum Entry {
+pub(crate) enum Entry {
     Expander(Box<dyn DynExpander>),
-    Resource(Box<dyn DynResourceType>),
+    Resource(Arc<dyn DynResourceType>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Expansion {
-    pub graph: Graph,
-    pub outputs: Expr,
+pub(crate) struct Expansion {
+    pub(crate) graph: Graph,
+    pub(crate) outputs: Expr,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputAttrs {
+    #[serde(deserialize_with = "crate::value::present")]
     pub policy: Option<ChangePolicy>,
     pub sensitive: bool,
 }
 
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceView {
     pub id: InstanceId,
@@ -256,20 +275,12 @@ pub struct InstanceView {
     pub provider_state: Json,
 }
 
-pub enum Kind<'a> {
+pub(crate) enum Kind<'a> {
     Expander(&'a dyn DynExpander),
-    Resource(&'a dyn DynResourceType),
+    Resource(&'a Arc<dyn DynResourceType>),
 }
 
-impl Kind<'_> {
-    pub fn schema(&self) -> Schema {
-        return match self {
-            Kind::Resource(r) => r.schema(),
-            Kind::Expander(e) => e.schema(),
-        };
-    }
-}
-
+#[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observed {
     pub inputs: Json,
@@ -284,9 +295,9 @@ pub struct OpContext {
     pub node: NodeId,
 }
 
-pub type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>> + Send + 'a>>;
+pub(crate) type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>> + Send + 'a>>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputAttrs {
     pub expiring: bool,
     pub sensitive: bool,
@@ -298,18 +309,19 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[doc(hidden)]
     pub fn contains(&self, type_id: &TypeId) -> bool {
         return self.types.contains_key(type_id);
     }
 
-    pub fn get(&self, type_id: &TypeId) -> Result<&dyn DynResourceType, ApplyError> {
+    pub(crate) fn get(&self, type_id: &TypeId) -> Result<&dyn DynResourceType, ApplyError> {
         return match self.kind(type_id)? {
-            Kind::Resource(r) => Ok(r),
+            Kind::Resource(r) => Ok(r.as_ref()),
             Kind::Expander(_) => Err(ApplyError::NotAResource(type_id.clone())),
         };
     }
 
-    fn insert(&mut self, type_id: TypeId, entry: Entry) -> Result<(), ApplyError> {
+    pub(crate) fn insert(&mut self, type_id: TypeId, entry: Entry) -> Result<(), ApplyError> {
         if self.types.contains_key(&type_id) {
             return Err(ApplyError::DuplicateType(type_id));
         }
@@ -317,9 +329,9 @@ impl Registry {
         return Ok(());
     }
 
-    pub fn kind(&self, type_id: &TypeId) -> Result<Kind<'_>, ApplyError> {
+    pub(crate) fn kind(&self, type_id: &TypeId) -> Result<Kind<'_>, ApplyError> {
         return match self.types.get(type_id) {
-            Some(Entry::Resource(r)) => Ok(Kind::Resource(r.as_ref())),
+            Some(Entry::Resource(r)) => Ok(Kind::Resource(r)),
             Some(Entry::Expander(e)) => Ok(Kind::Expander(e.as_ref())),
             None => Err(ApplyError::UnknownType(type_id.clone())),
         };
@@ -329,30 +341,27 @@ impl Registry {
         return Registry::default();
     }
 
-    pub fn register(&mut self, type_id: impl Into<TypeId>, ty: impl ResourceType) -> Result<(), ApplyError> {
-        return self.insert(type_id.into(), Entry::Resource(Box::new(ty)));
+    pub fn register<M>(&mut self, implementation: impl Register<M>) -> Result<(), ApplyError> {
+        return implementation.register_into(self);
     }
 
-    pub fn register_expander(&mut self, type_id: impl Into<TypeId>, ex: impl Expander) -> Result<(), ApplyError> {
-        return self.insert(type_id.into(), Entry::Expander(Box::new(ex)));
+    #[doc(hidden)]
+    pub fn register_untyped(&mut self, type_id: TypeId, ty: impl ResourceType) -> Result<(), ApplyError> {
+        return self.insert(type_id, Entry::Resource(Arc::new(ty)));
     }
 
-    pub fn schema(&self, type_id: &TypeId) -> Result<Schema, ApplyError> {
-        return Ok(self.kind(type_id)?.schema());
-    }
-
-    pub fn with(mut self, type_id: impl Into<TypeId>, ty: impl ResourceType) -> Result<Registry, ApplyError> {
-        self.register(type_id, ty)?;
-        return Ok(self);
-    }
-
-    pub fn with_expander(mut self, type_id: impl Into<TypeId>, ex: impl Expander) -> Result<Registry, ApplyError> {
-        self.register_expander(type_id, ex)?;
-        return Ok(self);
+    pub(crate) fn schema(&self, def: &NodeDef) -> Result<Schema, ApplyError> {
+        if let Some(inline) = &def.inline {
+            return Ok(inline.schema.clone());
+        }
+        return Ok(match self.kind(&def.type_id)? {
+            Kind::Resource(r) => r.schema(),
+            Kind::Expander(e) => e.schema(),
+        });
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schema {
     pub default_policy: ChangePolicy,
     pub inputs: Vec<(Pattern, InputAttrs)>,
@@ -360,10 +369,6 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn delete_param_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
-        return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path));
-    }
-
     pub fn expiring_output(mut self, pattern: impl Into<Pattern>) -> Schema {
         self.outputs.push((pattern.into(), OutputAttrs {
             expiring: true,
@@ -372,6 +377,7 @@ impl Schema {
         return self;
     }
 
+    #[doc(hidden)]
     pub fn has_expiring_outputs(&self) -> bool {
         return self.outputs.iter().any(|(_, a)| a.expiring);
     }
@@ -384,7 +390,7 @@ impl Schema {
         return self;
     }
 
-    pub fn input_policy(&self, path: &Path, overrides: &[FieldOverride]) -> ChangePolicy {
+    pub(crate) fn input_policy(&self, path: &Path, overrides: &[FieldOverride]) -> ChangePolicy {
         let user =
             overrides
                 .iter()
@@ -403,6 +409,7 @@ impl Schema {
             .unwrap_or(self.default_policy);
     }
 
+    #[doc(hidden)]
     pub fn input_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
         return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path)) ||
             self.inputs.iter().any(|(p, a)| a.sensitive && p.covers(path));
@@ -415,10 +422,7 @@ impl Schema {
         };
     }
 
-    pub fn output_expiring(&self, path: &Path) -> bool {
-        return self.outputs.iter().any(|(p, a)| a.expiring && (p.covers(path) || p.reachable_from(path)));
-    }
-
+    #[doc(hidden)]
     pub fn output_sensitive(&self, path: &Path) -> bool {
         return self.outputs.iter().any(|(p, a)| a.sensitive && (p.covers(path) || p.reachable_from(path)));
     }
@@ -439,7 +443,7 @@ impl Schema {
         return self;
     }
 
-    pub fn strip_expiring(&self, mut outputs: Value) -> Value {
+    pub(crate) fn strip_expiring(&self, mut outputs: Value) -> Value {
         for (p, a) in &self.outputs {
             if a.expiring {
                 outputs.remove_pattern(&p.0);
@@ -448,11 +452,13 @@ impl Schema {
         return outputs;
     }
 
-    pub fn target_expiring(&self, target: &Target) -> bool {
-        return target.output().is_some_and(|p| self.output_expiring(p));
+    pub(crate) fn target_expiring(&self, target: &Target) -> bool {
+        return target.output().is_some_and(|path| {
+            return self.outputs.iter().any(|(p, a)| a.expiring && (p.covers(path) || p.reachable_from(path)));
+        });
     }
 
-    pub fn target_sensitive(&self, target: &Target) -> bool {
+    pub(crate) fn target_sensitive(&self, target: &Target) -> bool {
         return target.output().is_some_and(|p| self.output_sensitive(p));
     }
 }

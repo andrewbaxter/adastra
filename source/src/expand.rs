@@ -7,18 +7,14 @@ use {
         graph::Graph,
         node::{
             ChangePolicy,
-            NodeDef,
-            NodeId,
             TypeId,
         },
-        refs::{
-            RefBase,
-            Referable,
-        },
         resource::{
+            Entry,
             Expander,
             Expansion,
             OpContext,
+            Register,
             Registry,
             Schema,
             Shape,
@@ -26,7 +22,6 @@ use {
         value::{
             Field,
             Json,
-            Path,
             Pattern,
         },
     },
@@ -36,36 +31,17 @@ use {
     },
 };
 
+#[doc(hidden)]
 pub trait Expand: Send + Sync + 'static {
     const TYPE_ID: &'static str;
     type Inputs: DeserializeOwned + Shape + Send;
     type Outputs: Shape + Send;
 
-    fn build(
-        graph: &mut Graph,
-        id: impl Into<NodeId>,
-        inputs: impl Into<Field<Self::Inputs>>,
-    ) -> <Self::Outputs as Referable>::Ref
-    where
-        Self::Outputs: Referable {
-        let def = Self::node(id, inputs);
-        let refs = Self::Outputs::reference(RefBase {
-            node: def.id.clone(),
-            path: Path::root(),
-            weak: false,
-        });
-        graph.add_root(def);
-        return refs;
-    }
     fn expand(
         &self,
         ctx: &OpContext,
         inputs: Self::Inputs,
     ) -> impl Future<Output = Result<(Graph, Field<Self::Outputs>), OpError>> + Send;
-
-    fn node(id: impl Into<NodeId>, inputs: impl Into<Field<Self::Inputs>>) -> NodeDef {
-        return NodeDef::new(id, Self::TYPE_ID, inputs);
-    }
 
     fn schema(&self) -> Schema {
         let mut schema = Schema::new(ChangePolicy::Update);
@@ -73,20 +49,13 @@ pub trait Expand: Send + Sync + 'static {
         Self::Outputs::output_schema(&Pattern::root(), &mut schema);
         return schema;
     }
-
-    fn type_id() -> TypeId {
-        return TypeId::from(Self::TYPE_ID);
-    }
 }
 
-pub struct TypedExpander<E: Expand> {
+#[doc(hidden)]
+pub enum AsExpand {}
+
+struct TypedExpander<E: Expand> {
     inner: E,
-}
-
-impl<E: Expand> TypedExpander<E> {
-    pub fn new(inner: E) -> TypedExpander<E> {
-        return TypedExpander { inner: inner };
-    }
 }
 
 impl<E: Expand> Expander for TypedExpander<E> {
@@ -106,13 +75,11 @@ impl<E: Expand> Expander for TypedExpander<E> {
     }
 }
 
-impl Registry {
-    pub fn register_expand<E: Expand>(&mut self, ex: E) -> Result<(), ApplyError> {
-        return self.register_expander(E::TYPE_ID, TypedExpander::new(ex));
-    }
-
-    pub fn with_expand<E: Expand>(mut self, ex: E) -> Result<Registry, ApplyError> {
-        self.register_expand(ex)?;
-        return Ok(self);
+impl<E: Expand> Register<AsExpand> for E {
+    fn register_into(self, registry: &mut Registry) -> Result<(), ApplyError> {
+        return registry.insert(
+            TypeId::new(E::TYPE_ID),
+            Entry::Expander(Box::new(TypedExpander { inner: self })),
+        );
     }
 }

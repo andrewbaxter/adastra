@@ -1,0 +1,18 @@
+[package]
+name = "adastra-macros"
+version = "0.1.1"
+edition = "2024"
+description = "Macros for declaring Ad-Astra resources"
+repository = "https://github.com/andrewbaxter/adastra"
+license = "MIT"
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

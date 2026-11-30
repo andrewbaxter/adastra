@@ -1,3 +1,23 @@
+mod id {
+    use adastra::NodeId;
+
+    pub fn domain() -> NodeId {
+        return NodeId::new("1cffce0a-06bf-4284-b5ec-e4e6ef7e3631");
+    }
+
+    pub fn service() -> NodeId {
+        return NodeId::new("0622d42c-1b82-4f12-a126-c89484f0147a");
+    }
+
+    pub fn verification() -> NodeId {
+        return NodeId::new("6713efa6-e441-4a78-b073-9ecf9b80ef1f");
+    }
+
+    pub fn verification_dns() -> NodeId {
+        return NodeId::new("82f442c7-1e38-4992-9916-c761fb39c86e");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -22,6 +42,7 @@ mod tests {
             Arc,
             Mutex,
         },
+        super::id,
     };
 
     struct Mock {
@@ -70,7 +91,7 @@ mod tests {
         let mut registry = Registry::new();
         for def in &graph.nodes {
             if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
+                registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -82,13 +103,27 @@ mod tests {
         let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &options).await.into_parts();
         result.unwrap();
         let created = take();
-        assert!(at(&created, "create verification_dns") < at(&created, "create verification"), "{created:?}");
-        assert!(at(&created, "create verification") < at(&created, "create domain"), "{created:?}");
+        assert!(
+            at(&created, &format!("create {}", id::verification_dns())) <
+                at(&created, &format!("create {}", id::verification())),
+            "{created:?}"
+        );
+        assert!(
+            at(&created, &format!("create {}", id::verification())) < at(&created, &format!("create {}", id::domain())),
+            "{created:?}"
+        );
         let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         result.unwrap();
         let deleted = take();
-        assert!(at(&deleted, "delete verification_dns") < at(&deleted, "delete verification"), "{deleted:?}");
-        assert!(at(&deleted, "delete domain") < at(&deleted, "delete verification"), "{deleted:?}");
+        assert!(
+            at(&deleted, &format!("delete {}", id::verification_dns())) <
+                at(&deleted, &format!("delete {}", id::verification())),
+            "{deleted:?}"
+        );
+        assert!(
+            at(&deleted, &format!("delete {}", id::domain())) < at(&deleted, &format!("delete {}", id::verification())),
+            "{deleted:?}"
+        );
         assert!(state.nodes.is_empty());
     }
 }
@@ -99,6 +134,7 @@ use {
         EventRef,
         Field,
         Graph,
+        NodeId,
         Options,
         Refs,
         Registry,
@@ -159,7 +195,8 @@ fn graph() -> Graph {
     let mut graph = Graph::new();
     let mut api = |service: &str| {
         return GoogleProjectService::new(
-            format!("{}_api", service.split('.').next().unwrap_or(service)).as_str(),
+            NodeId::new("02f4a483-f16a-4218-870d-5a7af9f2078d").child(service),
+            format!("{service} API"),
             provider.clone(),
         )
             .project(PROJECT)
@@ -170,14 +207,18 @@ fn graph() -> Graph {
     let run_api = api("run.googleapis.com");
     let verification_api = api("siteverification.googleapis.com");
     let token =
-        DataGoogleSiteVerificationToken::new("verification_token", provider.clone())
+        DataGoogleSiteVerificationToken::new(
+            NodeId::new("ec44bc76-2dd2-478f-a52e-6a7c67741304"),
+            "domain verification token",
+            provider.clone(),
+        )
             .type_("INET_DOMAIN")
             .identifier(VERIFIED_DOMAIN)
             .verification_method("DNS_TXT")
             .with(|d| d.after(EventRef::Node(verification_api.node().clone())))
             .build(&mut graph);
     let token_dns =
-        GoogleDnsRecordSet::new("verification_dns", provider.clone())
+        GoogleDnsRecordSet::new(id::verification_dns(), "DNS record proving domain ownership", provider.clone())
             .project(DNS_PROJECT)
             .managed_zone(DNS_ZONE)
             .name(format!("{VERIFIED_DOMAIN}."))
@@ -186,7 +227,7 @@ fn graph() -> Graph {
             .rrdatas(Field::list([token.token().required()]))
             .build(&mut graph);
     let verification =
-        GoogleSiteVerificationWebResource::new("verification", provider.clone())
+        GoogleSiteVerificationWebResource::new(id::verification(), "verified domain", provider.clone())
             .site(
                 Field::list(
                     [GoogleSiteVerificationWebResourceInputsSiteInputFields::new(token.identifier(), token.type_())],
@@ -197,11 +238,11 @@ fn graph() -> Graph {
                 return d
                     .after(EventRef::Node(token_dns.node().clone()))
                     .delete_after(EventRef::Delete(token_dns.node().clone()))
-                    .delete_after(EventRef::Delete("domain".into()));
+                    .delete_after(EventRef::Delete(id::domain()));
             })
             .build(&mut graph);
     let service =
-        GoogleCloudRunV2Service::new("service", provider.clone())
+        GoogleCloudRunV2Service::new(id::service(), "Cloud Run hello service", provider.clone())
             .project(run_api.project())
             .location(REGION)
             .name("hello")
@@ -218,7 +259,11 @@ fn graph() -> Graph {
                 ..Default::default()
             }]))
             .build(&mut graph);
-    GoogleCloudRunV2ServiceIamMember::new("public", provider.clone())
+    GoogleCloudRunV2ServiceIamMember::new(
+        NodeId::new("2b5f39e8-436e-4e0b-a838-478d0a610ea3"),
+        "public invoker permission",
+        provider.clone(),
+    )
         .project(service.project())
         .location(service.location())
         .name(service.name())
@@ -226,7 +271,7 @@ fn graph() -> Graph {
         .member("allUsers")
         .build(&mut graph);
     let domain =
-        GoogleCloudRunDomainMapping::new("domain", provider.clone())
+        GoogleCloudRunDomainMapping::new(id::domain(), "Cloud Run domain mapping", provider.clone())
             .project(service.project())
             .location(service.location())
             .name(DOMAIN)
@@ -238,7 +283,11 @@ fn graph() -> Graph {
             .spec(Field::list([GoogleCloudRunDomainMappingInputsSpecInputFields::new(service.name())]))
             .with(|d| d.after(EventRef::Node(verification.node().clone())))
             .build(&mut graph);
-    GoogleDnsRecordSet::new("dns", provider)
+    GoogleDnsRecordSet::new(
+        NodeId::new("4d589d08-95e3-4402-ae03-2a0ab3f9c8e2"),
+        "DNS record for the domain mapping",
+        provider,
+    )
         .project(DNS_PROJECT)
         .managed_zone(DNS_ZONE)
         .name(format!("{DOMAIN}."))
@@ -260,7 +309,7 @@ async fn main() -> Result<(), anyhow::Error> {
     ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph(), &registry, &store, &Options::default()).await?;
-    if let Some(s) = store.load().await?.0.current(&"service".into()) {
+    if let Some(s) = store.load().await?.0.current(&id::service()) {
         println!("Service URL: {}", s.outputs["uri"]);
     }
     return Ok(());

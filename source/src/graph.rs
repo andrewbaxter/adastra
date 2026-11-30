@@ -27,11 +27,12 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn add(&mut self, def: NodeDef) {
-        self.nodes.push(def);
+    pub fn add(&mut self, def: impl Into<NodeDef>) {
+        self.nodes.push(def.into());
     }
 
-    pub fn add_root(&mut self, def: NodeDef) {
+    pub fn add_root(&mut self, def: impl Into<NodeDef>) {
+        let def = def.into();
         self.root.push(def.id.clone());
         self.nodes.push(def);
     }
@@ -45,21 +46,21 @@ impl Graph {
         return Graph::default();
     }
 
-    pub fn node(mut self, def: NodeDef) -> Graph {
-        self.nodes.push(def);
+    pub fn node(mut self, def: impl Into<NodeDef>) -> Graph {
+        self.nodes.push(def.into());
         return self;
     }
 
-    pub fn root_node(mut self, def: NodeDef) -> Graph {
+    pub fn root_node(mut self, def: impl Into<NodeDef>) -> Graph {
         self.add_root(def);
         return self;
     }
 
-    pub fn validate(&self, registry: &Registry) -> Result<ValidGraph, ApplyError> {
+    pub(crate) fn validate(&self, registry: &Registry) -> Result<ValidGraph, ApplyError> {
         return self.validate_within(registry, &|_| false);
     }
 
-    pub fn validate_within(
+    pub(crate) fn validate_within(
         &self,
         registry: &Registry,
         outer: &dyn Fn(&NodeId) -> bool,
@@ -90,7 +91,18 @@ impl Graph {
             }
         }
         for def in nodes.values() {
-            registry.kind(&def.type_id)?;
+            if def.descriptor.trim().is_empty() {
+                return Err(ApplyError::Invalid(format!("{}: a node needs a descriptor", def.id)));
+            }
+            match &def.inline {
+                Some(inline) if inline.implementation.is_none() => {
+                    return Err(ApplyError::Invalid(format!("{}: an inline node needs its implementation", def.id)));
+                },
+                Some(_) => { },
+                None => {
+                    registry.kind(&def.type_id)?;
+                },
+            }
             for o in &def.overrides {
                 if o.policy == Some(ChangePolicy::Update) {
                     return Err(
@@ -211,8 +223,8 @@ impl Graph {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValidGraph {
-    pub nodes: BTreeMap<NodeId, NodeDef>,
-    pub root: Vec<NodeId>,
-    pub wanted: BTreeSet<NodeId>,
+pub(crate) struct ValidGraph {
+    pub(crate) nodes: BTreeMap<NodeId, NodeDef>,
+    pub(crate) root: Vec<NodeId>,
+    pub(crate) wanted: BTreeSet<NodeId>,
 }

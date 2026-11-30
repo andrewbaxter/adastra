@@ -3,8 +3,10 @@ mod engine;
 mod ready;
 mod resolve;
 
-pub use self::diff::mirror_outputs;
-pub(crate) use self::ready::Item;
+pub(crate) use self::{
+    diff::mirror_outputs,
+    ready::Item,
+};
 use {
     crate::{
         error::ApplyError,
@@ -118,12 +120,19 @@ pub async fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<
     return apply_with(graph, state, registry, &Options::default()).await;
 }
 
-pub async fn apply_valid(
-    graph: &ValidGraph,
-    mut state: State,
-    registry: &Registry,
-    options: &Options,
-) -> Outcome<Report> {
+pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
+    let mut state = state;
+    let valid = match graph.validate(registry) {
+        Ok(v) => v,
+        Err(e) => {
+            return Outcome {
+                state: state,
+                report: Report::default(),
+                error: Some(e),
+            };
+        },
+    };
+    let graph = &valid;
     let checked = if state.is_sanitized() {
         Err(ApplyError::Sanitized)
     } else {
@@ -150,20 +159,6 @@ pub async fn apply_valid(
         report: report,
         error: error,
     };
-}
-
-pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
-    let valid = match graph.validate(registry) {
-        Ok(v) => v,
-        Err(e) => {
-            return Outcome {
-                state: state,
-                report: Report::default(),
-                error: Some(e),
-            };
-        },
-    };
-    return apply_valid(&valid, state, registry, options).await;
 }
 struct ApplyMode;
 
@@ -241,28 +236,19 @@ pub async fn diff(graph: &Graph, state: &State, registry: &Registry) -> Result<D
     return diff_with(graph, state, registry, &Options::default()).await;
 }
 
-pub async fn diff_valid(
-    graph: &ValidGraph,
-    state: &State,
-    registry: &Registry,
-    options: &Options,
-) -> Result<DiffReport, ApplyError> {
-    options.validate(Some(graph), state)?;
-    let mut scratch = state.clone();
-    let mut engine = Engine::new(&DiffMode, graph, &mut scratch, registry, options)?;
-    engine.run().await?;
-    engine.finalize()?;
-    return Ok(DiffReport { actions: engine.actions });
-}
-
 pub async fn diff_with(
     graph: &Graph,
     state: &State,
     registry: &Registry,
     options: &Options,
 ) -> Result<DiffReport, ApplyError> {
-    let valid = graph.validate(registry)?;
-    return diff_valid(&valid, state, registry, options).await;
+    let graph = &graph.validate(registry)?;
+    options.validate(Some(graph), state)?;
+    let mut scratch = state.clone();
+    let mut engine = Engine::new(&DiffMode, graph, &mut scratch, registry, options)?;
+    engine.run().await?;
+    engine.finalize()?;
+    return Ok(DiffReport { actions: engine.actions });
 }
 struct DiffMode;
 
@@ -339,13 +325,13 @@ impl Options {
         return self;
     }
 
-    pub fn protect(mut self, node: impl Into<NodeId>) -> Options {
-        self.protect.insert(node.into());
+    pub fn protect(mut self, node: NodeId) -> Options {
+        self.protect.insert(node);
         return self;
     }
 
-    pub fn replace(mut self, node: impl Into<NodeId>) -> Options {
-        self.replace.insert(node.into());
+    pub fn replace(mut self, node: NodeId) -> Options {
+        self.replace.insert(node);
         return self;
     }
 
@@ -560,21 +546,21 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn dependencies<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+    pub fn dependencies(nodes: impl IntoIterator<Item = NodeId>) -> Scope {
         return Scope {
             closure: Closure::Dependencies,
             ..Scope::exact(nodes)
         };
     }
 
-    pub fn dependents<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+    pub fn dependents(nodes: impl IntoIterator<Item = NodeId>) -> Scope {
         return Scope {
             closure: Closure::Dependents,
             ..Scope::exact(nodes)
         };
     }
 
-    pub fn exact<I: IntoIterator<Item = T>, T: Into<NodeId>>(nodes: I) -> Scope {
+    pub fn exact(nodes: impl IntoIterator<Item = NodeId>) -> Scope {
         return Scope {
             nodes: nodes.into_iter().map(Into::into).collect(),
             closure: Closure::Exact,

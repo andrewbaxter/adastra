@@ -176,9 +176,9 @@ pub trait Refs: Sized {
         return &self.base().node;
     }
 
-    fn of(node: impl Into<NodeId>) -> Self {
+    fn of(node: NodeId) -> Self {
         return Self::from_base(RefBase {
-            node: node.into(),
+            node: node,
             path: Path::root(),
             weak: false,
         });

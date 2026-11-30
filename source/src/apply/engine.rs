@@ -6,6 +6,7 @@ use {
             OpError,
         },
         graph::ValidGraph,
+        inline::Remnant,
         node::{
             ChangePolicy,
             Edge,
@@ -534,27 +535,27 @@ impl<'a> Engine<'a> {
         options: &'a Options,
     ) -> Result<Engine<'a>, ApplyError> {
         let mut schemas: HashMap<TypeId, Schema> = HashMap::new();
-        let mut want_schema = |type_id: &TypeId| -> Result<(), ApplyError> {
-            if !schemas.contains_key(type_id) {
-                schemas.insert(type_id.clone(), registry.schema(type_id)?);
+        let mut want_schema = |def: &NodeDef| -> Result<(), ApplyError> {
+            if !schemas.contains_key(&def.type_id) {
+                schemas.insert(def.type_id.clone(), registry.schema(def)?);
             }
             return Ok(());
         };
         let mut work = BTreeMap::new();
         for (id, def) in &graph.nodes {
-            want_schema(&def.type_id)?;
+            want_schema(def)?;
             let current = state.current(id).map(|c| c.id);
             work.insert(id.clone(), Work::new(def.clone(), true, current));
         }
         for (id, ns) in &state.nodes {
             id.check().map_err(ApplyError::Corrupt)?;
             for inst in ns.instances() {
-                want_schema(&inst.def.type_id)?;
+                want_schema(&inst.def)?;
             }
             if work.contains_key(id) {
                 continue;
             }
-            want_schema(&ns.def.type_id)?;
+            want_schema(&ns.def)?;
             work.insert(id.clone(), Work::new(ns.def.clone(), false, ns.current.as_ref().map(|c| c.id)));
         }
         for (id, ns) in &state.nodes {
@@ -1004,7 +1005,7 @@ impl<'a> Engine<'a> {
                     let valid = expansion.graph.validate_within(self.registry, &|id| self.work.contains_key(id))?;
                     let place = |id: &NodeId| -> NodeId {
                         return if local.contains(id) {
-                            parent.join(id)
+                            id.segments().iter().fold(parent.clone(), |n, seg| n.child(seg.clone()))
                         } else {
                             id.clone()
                         };
@@ -1061,7 +1062,7 @@ impl<'a> Engine<'a> {
                     })
                 };
                 for d in defs.into_values() {
-                    self.schemas.entry(d.type_id.clone()).or_insert(self.registry.schema(&d.type_id)?);
+                    self.schemas.entry(d.type_id.clone()).or_insert(self.registry.schema(&d)?);
                     let current = self.state.current(&d.id).map(|c| c.id);
                     let id = d.id.clone();
                     match self.work.get_mut(&id) {
@@ -1192,15 +1193,18 @@ impl<'a> Engine<'a> {
             prepared.push(p);
         }
         let registry = self.registry;
-        let mut jobs: Vec<(Prepared, Option<&dyn DynResourceType>, OpContext)> = Vec::new();
+        let mut jobs: Vec<(Prepared, Option<Arc<dyn DynResourceType>>, OpContext)> = Vec::new();
         for p in prepared {
-            let type_id: &TypeId = match &p {
-                Prepared::Create { def, .. } | Prepared::Update { def, .. } => &def.type_id,
-                Prepared::Delete { inst, .. } | Prepared::Refresh { inst, .. } => &inst.def.type_id,
+            let def: &NodeDef = match &p {
+                Prepared::Create { def, .. } | Prepared::Update { def, .. } => def,
+                Prepared::Delete { inst, .. } | Prepared::Refresh { inst, .. } => &inst.def,
             };
-            let ty = match registry.kind(type_id)? {
-                Kind::Resource(r) => Some(r),
-                Kind::Expander(_) => None,
+            let ty = match &def.inline {
+                Some(inline) => Some(inline.implementation.clone().unwrap_or_else(|| Arc::new(Remnant))),
+                None => match registry.kind(&def.type_id)? {
+                    Kind::Resource(r) => Some(r.clone()),
+                    Kind::Expander(_) => None,
+                },
             };
             let ctx = self.ctx(p.node());
             jobs.push((p, ty, ctx));

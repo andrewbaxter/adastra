@@ -153,7 +153,7 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
     });
     let retyped: ResourceDescription = serde_json::from_value(retyped).unwrap();
     assert_ne!(retyped.hash(), d.hash());
-    assert_eq!(d.type_id(), adastra::TypeId::from("exterra:fake:fake_db_instance"));
+    assert_eq!(d.type_id(), adastra::TypeId::new("exterra:fake:fake_db_instance"));
 }
 
 #[test]

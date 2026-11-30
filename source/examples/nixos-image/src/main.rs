@@ -1,3 +1,23 @@
+mod id {
+    use adastra::NodeId;
+
+    pub fn bucket() -> NodeId {
+        return NodeId::new("6bee18e9-47d5-447d-9f0c-3d3e814b6b5f");
+    }
+
+    pub fn image() -> NodeId {
+        return NodeId::new("f607572c-65e6-4396-bdcf-9160d6fd10cf");
+    }
+
+    pub fn nixos() -> NodeId {
+        return NodeId::new("07c7d07d-963e-45e7-8a4f-7cf4e70bc8f0");
+    }
+
+    pub fn upload() -> NodeId {
+        return NodeId::new("7cdcdd86-e1a9-41e7-99c1-2e0604217544");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -22,7 +42,7 @@ mod tests {
             Arc,
             Mutex,
         },
-        super::StorageUrl,
+        super::id,
     };
 
     struct Mock {
@@ -74,10 +94,10 @@ mod tests {
     #[tokio::test]
     async fn upload_is_deleted_once_the_image_exists_and_not_recreated() {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = Registry::new().with_pure(StorageUrl).unwrap();
+        let mut registry = Registry::new();
         for def in &super::graph("a").nodes {
             if !registry.contains(&def.type_id) {
-                registry.register(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
+                registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
         }
         let options = Options {
@@ -91,12 +111,12 @@ mod tests {
         assert_eq!(
             take(),
             vec![
-                "create nixos a",
-                "create bucket my-project-nixos-image-upload",
-                "create upload nixos-a.raw.tar.gz",
-                "create image nixos-a",
-                "delete upload nixos-a.raw.tar.gz",
-                "delete bucket my-project-nixos-image-upload",
+                format!("create {} a", id::nixos()),
+                format!("create {} my-project-nixos-image-upload", id::bucket()),
+                format!("create {} nixos-a.raw.tar.gz", id::upload()),
+                format!("create {} nixos-a", id::image()),
+                format!("delete {} nixos-a.raw.tar.gz", id::upload()),
+                format!("delete {} my-project-nixos-image-upload", id::bucket()),
             ]
         );
         let (state, result) =
@@ -109,21 +129,21 @@ mod tests {
         assert_eq!(
             take(),
             vec![
-                "create nixos b",
-                "create bucket my-project-nixos-image-upload",
-                "create upload nixos-b.raw.tar.gz",
-                "create image nixos-b",
-                "delete image nixos-a",
-                "delete nixos nixos-a",
-                "delete upload nixos-b.raw.tar.gz",
-                "delete bucket my-project-nixos-image-upload",
+                format!("create {} b", id::nixos()),
+                format!("create {} my-project-nixos-image-upload", id::bucket()),
+                format!("create {} nixos-b.raw.tar.gz", id::upload()),
+                format!("create {} nixos-b", id::image()),
+                format!("delete {} nixos-a", id::image()),
+                format!("delete {} nixos-a", id::nixos()),
+                format!("delete {} nixos-b.raw.tar.gz", id::upload()),
+                format!("delete {} my-project-nixos-image-upload", id::bucket()),
             ]
         );
-        assert!(state.current(&"upload".into()).is_none());
-        assert!(state.current(&"bucket".into()).is_none());
+        assert!(state.current(&id::upload()).is_none());
+        assert!(state.current(&id::bucket()).is_none());
         let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &options).await.into_parts();
         result.unwrap();
-        assert_eq!(take(), vec!["delete image nixos-b", "delete nixos nixos-b"]);
+        assert_eq!(take(), vec![format!("delete {} nixos-b", id::image()), format!("delete {} nixos-b", id::nixos())]);
         assert!(state.nodes.is_empty());
     }
 }
@@ -131,27 +151,22 @@ mod tests {
 use {
     aargvark::vark,
     adastra::{
-        Empty,
         EventRef,
         Field,
         Graph,
-        OpContext,
+        NodeId,
         OpError,
         Options,
-        Pure,
         Refs,
         Registry,
-        Resource,
         StateStore,
-        TypedCreated,
-        TypedInstance,
         Value,
         app::{
             Command,
             run,
         },
-        inputs,
-        outputs,
+        inline,
+        resource,
         store::FileStore,
     },
     crate::google::{
@@ -176,30 +191,48 @@ use {
 
 exterra_adastra::import!(google);
 
-inputs!{
-    #[derive(Clone, Debug)] struct NixImageInputs => NixImageFields {
-        derivation: String,
-    }
-}
-
-inputs!{
-    #[derive(Clone, Debug)] struct StorageUrlInputs => StorageUrlFields {
-        bucket: String,
-        object: String,
-    }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct NixImageOutputs => NixImageRefs {
+resource!{
+    #[type_id = "example:nix_image"]
+    struct NixImage;
+    inputs { derivation: String, }
+    outputs {
         name: String,
         archive: String,
         file: String,
     }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct StorageUrlOutputs => StorageUrlRefs {
-        url: String,
+    async fn create(_ctx, inputs) {
+        let path = NixImage::store_path(&inputs.derivation, true).await?;
+        let reading = |e: std::io::Error| OpError::failed(format!("reading {path}: {e}"));
+        let mut entries = tokio::fs::read_dir(&path).await.map_err(reading)?;
+        let file = loop {
+            let Some(entry) = entries.next_entry().await.map_err(reading)? else {
+                return Err(OpError::failed(format!("no .tar.gz in {path}")));
+            };
+            if entry.path().to_string_lossy().ends_with(".tar.gz") {
+                break entry.path();
+            }
+        };
+        let name = NixImage::name(&path);
+        return Ok(Created::new(Outputs {
+            archive: format!("{name}.raw.tar.gz"),
+            name: name,
+            file: file.to_string_lossy().into_owned(),
+        }));
+    }
+    async fn create_dry(_ctx, inputs) {
+        let name = NixImage::name(&NixImage::store_path(&inputs.derivation, false).await?);
+        let mut outputs = Value::from(json!({
+            "name": name,
+            "archive": format !("{name}.raw.tar.gz"),
+        }));
+        outputs["file"] = Value::Unknown;
+        return Ok(outputs);
+    }
+    async fn delete(_ctx, _instance, _params) {
+        return Ok(());
+    }
+    async fn update(_ctx, _instance, _inputs) {
+        return Err(OpError::RequiresReplace("a different derivation is a different image".into()));
     }
 }
 
@@ -213,36 +246,42 @@ fn graph(derivation: &str) -> Graph {
         ..Default::default()
     };
     let mut graph = Graph::new();
-    let nixos = NixImage::build(&mut graph, "nixos", NixImageFields { derivation: derivation.into() });
+    let nixos = NixImage::node(id::nixos(), "NixOS disk image build").derivation(derivation).build(&mut graph);
     graph.add(
-        GoogleStorageBucket::new("bucket", provider.clone())
+        GoogleStorageBucket::new(id::bucket(), "image upload bucket", provider.clone())
             .project(PROJECT)
             .name("my-project-nixos-image-upload")
             .location(REGION)
             .uniform_bucket_level_access(true)
-            .force_destroy(true)
-            .into(),
+            .force_destroy(true),
     );
-    let bucket = GoogleStorageBucketRefs::of("bucket");
+    let bucket = GoogleStorageBucketRefs::of(id::bucket());
     graph.add(
-        GoogleStorageBucketObject::new("upload", provider.clone())
+        GoogleStorageBucketObject::new(id::upload(), "uploaded image archive", provider.clone())
             .bucket(bucket.name())
             .name(nixos.archive())
             .source(nixos.file())
-            .with(|d| d.delete_after(EventRef::Node("image".into())))
-            .into(),
+            .with(|d| d.delete_after(EventRef::Node(id::image()))),
     );
-    let upload = GoogleStorageBucketObjectRefs::of("upload").weak();
-    let url = StorageUrl::build(&mut graph, "upload_url", StorageUrlFields {
-        bucket: upload.bucket(),
-        object: upload.name(),
-    });
-    GoogleComputeImage::new("image", provider)
+    let upload = GoogleStorageBucketObjectRefs::of(id::upload()).weak();
+    let url =
+        inline!(
+            &mut graph,
+            NodeId::new("429a7427-b2df-4709-86c6-f07334aae0ec"),
+            "public URL of the uploaded image",
+            (bucket = upload.bucket(), object = upload.name()) -> {
+                url: String
+            }
+            {
+                return Ok(Outputs { url: format!("https://storage.googleapis.com/{bucket}/{object}") });
+            }
+        );
+    GoogleComputeImage::new(id::image(), "NixOS compute image", provider)
         .project(PROJECT)
         .name(nixos.name().replace())
         .family("nixos")
         .raw_disk(Field::list([GoogleComputeImageInputsRawDiskInputFields::new(url.url())]))
-        .with(|d| d.previous_delete_after(EventRef::Node("image".into())))
+        .with(|d| d.previous_delete_after(EventRef::Node(id::image())))
         .build(&mut graph);
     return graph;
 }
@@ -256,7 +295,8 @@ async fn main() -> Result<(), anyhow::Error> {
         anyhow::bail!("nix-instantiate {} failed: {}", expression.display(), String::from_utf8_lossy(&out.stderr));
     }
     let derivation = String::from_utf8(out.stdout)?.trim().to_string();
-    let mut registry = Registry::new().with_resource(NixImage)?.with_pure(StorageUrl)?;
+    let mut registry = Registry::new();
+    registry.register(NixImage)?;
     google::register(
         &Host::new(None)?,
         &mut registry,
@@ -264,12 +304,11 @@ async fn main() -> Result<(), anyhow::Error> {
     ).await?;
     let store = FileStore::new("state.json");
     run(command, &graph(&derivation), &registry, &store, &Options::default()).await?;
-    if let Some(i) = store.load().await?.0.current(&"image".into()) {
+    if let Some(i) = store.load().await?.0.current(&id::image()) {
         println!("Image: {}", i.outputs["self_link"]);
     }
     return Ok(());
 }
-struct NixImage;
 
 impl NixImage {
     fn name(store_path: &str) -> String {
@@ -299,74 +338,5 @@ impl NixImage {
             .next()
             .map(str::to_string)
             .ok_or_else(|| OpError::failed(format!("nix-store printed no path for {derivation}")));
-    }
-}
-
-impl Resource for NixImage {
-    const TYPE_ID: &'static str = "example:nix_image";
-    type DeleteParams = Empty;
-    type Inputs = NixImageInputs;
-    type Outputs = NixImageOutputs;
-    type ProviderState = Empty;
-
-    async fn create(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<TypedCreated<Self>, OpError> {
-        let path = NixImage::store_path(&inputs.derivation, true).await?;
-        let reading = |e: std::io::Error| OpError::failed(format!("reading {path}: {e}"));
-        let mut entries = tokio::fs::read_dir(&path).await.map_err(reading)?;
-        let file = loop {
-            let Some(entry) = entries.next_entry().await.map_err(reading)? else {
-                return Err(OpError::failed(format!("no .tar.gz in {path}")));
-            };
-            if entry.path().to_string_lossy().ends_with(".tar.gz") {
-                break entry.path();
-            }
-        };
-        let name = NixImage::name(&path);
-        return Ok(TypedCreated::new(NixImageOutputs {
-            archive: format!("{name}.raw.tar.gz"),
-            name: name,
-            file: file.to_string_lossy().into_owned(),
-        }));
-    }
-
-    async fn create_dry(&self, _ctx: &OpContext, inputs: &NixImageInputs) -> Result<Value, OpError> {
-        let name = NixImage::name(&NixImage::store_path(&inputs.derivation, false).await?);
-        let mut outputs = Value::from(json!({
-            "name": name,
-            "archive": format !("{name}.raw.tar.gz"),
-        }));
-        outputs["file"] = Value::Unknown;
-        return Ok(outputs);
-    }
-
-    async fn delete(
-        &self,
-        _ctx: &OpContext,
-        _instance: &TypedInstance<Self>,
-        _params: &Empty,
-    ) -> Result<(), OpError> {
-        return Ok(());
-    }
-
-    async fn update(
-        &self,
-        _ctx: &OpContext,
-        _instance: &TypedInstance<Self>,
-        _inputs: &NixImageInputs,
-    ) -> Result<TypedCreated<Self>, OpError> {
-        return Err(OpError::RequiresReplace("a different derivation is a different image".into()));
-    }
-}
-struct StorageUrl;
-
-impl Pure for StorageUrl {
-    const TYPE_ID: &'static str = "example:storage_url";
-    type Inputs = StorageUrlInputs;
-    type Outputs = StorageUrlOutputs;
-
-    fn compute(&self, _ctx: &OpContext, inputs: StorageUrlInputs) -> Result<StorageUrlOutputs, OpError> {
-        return Ok(
-            StorageUrlOutputs { url: format!("https://storage.googleapis.com/{}/{}", inputs.bucket, inputs.object) },
-        );
     }
 }

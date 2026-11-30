@@ -30,7 +30,7 @@ use {
     std::collections::HashMap,
 };
 
-pub fn fresh_salt() -> String {
+pub(crate) fn fresh_salt() -> String {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).expect("the operating system provides random bytes");
     return hex(&salt);
@@ -115,7 +115,7 @@ fn redact_inputs<
     return out;
 }
 
-pub fn salted_hash(salt: &str, v: &Value) -> Hash {
+pub(crate) fn salted_hash(salt: &str, v: &Value) -> Hash {
     let mut h = Sha256::new();
     h.update(salt.as_bytes());
     h.update(b"\n");
@@ -134,7 +134,7 @@ pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError>
     for ns in state.nodes.values() {
         for d in std::iter::once(&ns.def).chain(ns.instances().map(|i| &i.def)) {
             if !schemas.contains_key(&d.type_id) {
-                schemas.insert(d.type_id.clone(), registry.schema(&d.type_id)?);
+                schemas.insert(d.type_id.clone(), registry.schema(d)?);
             }
         }
     }
@@ -169,15 +169,11 @@ pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError>
 }
 
 impl Redaction {
-    pub fn hash(&self, v: &Value) -> Hash {
+    pub(crate) fn hash(&self, v: &Value) -> Hash {
         return salted_hash(&self.salt, v);
     }
 
-    pub fn matches(&self, marker: &Value, v: &Value) -> bool {
-        return marker.redacted().is_some_and(|h| *h == self.hash(v));
-    }
-
-    pub fn redact(&self, v: &Value) -> Value {
+    pub(crate) fn redact(&self, v: &Value) -> Value {
         return Value::Redacted(self.hash(v));
     }
 }

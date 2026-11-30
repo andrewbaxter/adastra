@@ -38,8 +38,9 @@ async fn import(
 
 fn null_node(triggers: serde_json::Value) -> NodeDef {
     return NodeDef::new(
+        NodeId::new("n"),
         "n",
-        NULL_TYPE,
+        TypeId::new(NULL_TYPE),
         Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(triggers))]),
     );
 }
@@ -59,7 +60,7 @@ async fn null_resource_lifecycle_through_exterra() {
     assert!(code.contains("pub fn triggers(self"));
     let mut reg = Registry::new();
     let ids = host.register_all(&mut reg, &bin, descs).unwrap();
-    assert_eq!(ids, vec![TypeId::from(NULL_TYPE), TypeId::from("exterra:null:data.null_data_source")]);
+    assert_eq!(ids, vec![TypeId::new(NULL_TYPE), TypeId::new("exterra:null:data.null_data_source")]);
     let mut state = State::new();
     let g1 = Graph::new().root_node(null_node(json!({
         "a": "1"
@@ -69,7 +70,7 @@ async fn null_resource_lifecycle_through_exterra() {
         created: 1,
         ..Default::default()
     });
-    let first = state.current(&"n".into()).unwrap().clone();
+    let first = state.current(&NodeId::new("n")).unwrap().clone();
     let first_id = first.outputs["id"].as_str().unwrap().to_string();
     assert!(!first_id.is_empty());
     assert_eq!(first.outputs["triggers"], json!({
@@ -83,16 +84,16 @@ async fn null_resource_lifecycle_through_exterra() {
         refreshed: 1,
         ..Default::default()
     });
-    assert_eq!(state.current(&"n".into()).unwrap().outputs["id"], json!(first_id));
+    assert_eq!(state.current(&NodeId::new("n")).unwrap().outputs["id"], json!(first_id));
     let g2 = Graph::new().root_node(null_node(json!({
         "a": "2"
     })));
     let lines: Vec<String> =
         diff(&g2, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
-    assert!(lines[0].starts_with("replace n#1"), "{lines:?}");
+    assert!(lines[0].starts_with("replace n (n)#1"), "{lines:?}");
     assert!(lines[0].contains("changed: triggers/a"), "{lines:?}");
     assert_eq!(lines.len(), 2, "{lines:?}");
-    let forced = diff_with(&g1, &state, &reg, &Options::default().replace("n")).await.unwrap();
+    let forced = diff_with(&g1, &state, &reg, &Options::default().replace(NodeId::new("n"))).await.unwrap();
     assert!(forced.actions[0].to_string().ends_with("(forced)"), "{forced}");
     let events = Collect::default();
     let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).await.unwrap();
@@ -107,11 +108,11 @@ async fn null_resource_lifecycle_through_exterra() {
             .iter()
             .any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider")))
     );
-    let second = state.current(&"n".into()).unwrap();
+    let second = state.current(&NodeId::new("n")).unwrap();
     assert_ne!(second.outputs["id"], json!(first_id));
-    assert!(state.node(&"n".into()).unwrap().previous.is_empty());
+    assert!(state.node(&NodeId::new("n")).unwrap().previous.is_empty());
     let mut other = State::new();
-    let res = import(&g2, &mut other, &reg, &"n".into(), &json!({
+    let res = import(&g2, &mut other, &reg, &NodeId::new("n"), &json!({
         "id": second.outputs["id"],
         "provider": {
         }
@@ -139,8 +140,9 @@ async fn operations_on_one_provider_run_concurrently() {
         g =
             g.root_node(
                 NodeDef::new(
+                    NodeId::new(format!("n{i}")),
                     format!("n{i}"),
-                    NULL_TYPE,
+                    TypeId::new(NULL_TYPE),
                     Expr::map([("provider", Expr::lit(json!({ }))), ("triggers", Expr::lit(json!({
                         "i": i.to_string()
                     })))]),
@@ -173,19 +175,21 @@ async fn terraform_state_is_adopted_without_changes() {
     host.register_all(&mut reg, &bin, vec![host.describe("null", &bin, "null_resource").await.unwrap()]).unwrap();
     let child =
         NodeDef::new(
+            NodeId::new("child"),
             "child",
-            NULL_TYPE,
+            TypeId::new(NULL_TYPE),
             Expr::map(
                 [
                     ("provider", Expr::lit(json!({ }))),
-                    ("triggers", Expr::map([("parent", Expr::strong("base", "id"))])),
+                    ("triggers", Expr::map([("parent", Expr::strong(NodeId::new("base"), "id"))])),
                 ],
             ),
         );
     let base =
         NodeDef::new(
+            NodeId::new("base"),
             "base",
-            NULL_TYPE,
+            TypeId::new(NULL_TYPE),
             Expr::map(
                 [("provider", Expr::lit(json!({ }))), ("triggers", Expr::map([("a", Expr::lit("1"))]))],
             ),
@@ -212,7 +216,7 @@ async fn terraform_state_is_adopted_without_changes() {
             "a": "1"
         }))]
     });
-    let addresses = [("base", "null_resource.base"), ("child", "null_resource.child")];
+    let addresses = [(NodeId::new("base"), "null_resource.base"), (NodeId::new("child"), "null_resource.child")];
     let opts = Options {
         log: Log::silent(),
         ..Options::default()
@@ -223,12 +227,12 @@ async fn terraform_state_is_adopted_without_changes() {
             .await
             .store(&mut state)
             .unwrap();
-    assert_eq!(adopted, vec![NodeId::from("base"), NodeId::from("child")]);
-    let base = state.current(&"base".into()).unwrap();
+    assert_eq!(adopted, vec![NodeId::new("base"), NodeId::new("child")]);
+    let base = state.current(&NodeId::new("base")).unwrap();
     assert_eq!(base.outputs["id"], json!("100"));
-    let held = &state.current(&"child".into()).unwrap().refs;
+    let held = &state.current(&NodeId::new("child")).unwrap().refs;
     assert_eq!(held, &vec![InstanceRef {
-        node: "base".into(),
+        node: NodeId::new("base"),
         instance: Some(base.id),
         strong: true,
     }]);
@@ -252,9 +256,9 @@ async fn verified_registration_checks_the_binary_schema() {
     let d = host.describe("null", &bin, "null_resource").await.unwrap();
     let mut reg = Registry::new();
     let ids = host.register_generated(&mut reg, &bin, "null", &[("null_resource", &d.hash())]).await.unwrap();
-    assert_eq!(ids, vec![TypeId::from(NULL_TYPE)]);
+    assert_eq!(ids, vec![TypeId::new(NULL_TYPE)]);
     let mut other = Registry::new();
     let err = host.register_generated(&mut other, &bin, "null", &[("null_resource", "0000")]).await.unwrap_err();
     assert!(err.to_string().contains("different shape"), "{err}");
-    assert!(!other.contains(&TypeId::from(NULL_TYPE)));
+    assert!(!other.contains(&TypeId::new(NULL_TYPE)));
 }

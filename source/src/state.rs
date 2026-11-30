@@ -26,7 +26,19 @@ use {
 };
 
 const OLDEST_MIGRATABLE: u32 = 2;
-pub const STATE_VERSION: u32 = 3;
+pub const STATE_VERSION: u32 = 4;
+
+fn each_instance(v: &mut Json, f: impl Fn(&mut Json)) {
+    for ns in v["nodes"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+        for key in ["current", "previous"] {
+            match ns.get_mut(key) {
+                Some(Json::Array(a)) => a.iter_mut().for_each(&f),
+                Some(Json::Null) | None => { },
+                Some(one) => f(one),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expanded {
@@ -249,20 +261,17 @@ impl State {
             return Err(ApplyError::TooOld(version, OLDEST_MIGRATABLE));
         }
         if version == 2 {
-            fn mark(inst: &mut Json) {
+            each_instance(&mut v, |inst| {
                 inst["partial"] = Json::Bool(false);
                 inst["expansion"] = Json::Null;
-            }
-
+            });
+            v["version"] = Json::from(3);
+        }
+        if v["version"] == 3 {
             for ns in v["nodes"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
-                for key in ["current", "previous"] {
-                    match ns.get_mut(key) {
-                        Some(Json::Array(a)) => a.iter_mut().for_each(mark),
-                        Some(Json::Null) | None => { },
-                        Some(one) => mark(one),
-                    }
-                }
+                ns["def"]["inline"] = Json::Null;
             }
+            each_instance(&mut v, |inst| inst["def"]["inline"] = Json::Null);
             v["version"] = Json::from(STATE_VERSION);
         }
         let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;

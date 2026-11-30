@@ -467,7 +467,7 @@ impl Host {
         let mut ids = Vec::new();
         for desc in descs {
             let id = desc.type_id();
-            registry.register(id.clone(), ExterraType::new(self.clone(), binary, desc)?)?;
+            registry.register_untyped(id.clone(), ExterraType::new(self.clone(), binary, desc)?)?;
             ids.push(id);
         }
         return Ok(ids);

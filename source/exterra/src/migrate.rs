@@ -125,7 +125,7 @@ pub async fn adopt(
     state: State,
     registry: &Registry,
     tfstate: &Value,
-    addresses: &[(&str, &str)],
+    addresses: &[(NodeId, &str)],
     options: &Options,
 ) -> Outcome<Vec<NodeId>> {
     let mut state = state;
@@ -135,18 +135,16 @@ pub async fn adopt(
             Ok(i) => i,
             Err(e) => break 'run Err(ApplyError::Invalid(e.0)),
         };
-        let by_address: BTreeMap<&str, &str> = addresses.iter().map(|(n, a)| (*a, *n)).collect();
+        let by_address: BTreeMap<&str, &NodeId> = addresses.iter().map(|(n, a)| (*a, n)).collect();
         let mut pending = Vec::new();
         let mut unmatched = Vec::new();
         for inst in instances.iter().filter(|i| !i.address.data) {
             let address = inst.address.to_string();
-            let Some(def) = by_address.get(address.as_str()).and_then(|n| {
-                let id = NodeId::from(*n);
-                return graph.nodes.iter().find(|d| d.id == id);
-            }) else {
-                unmatched.push(address);
-                continue;
-            };
+            let Some(def) =
+                by_address.get(address.as_str()).and_then(|n| graph.nodes.iter().find(|d| d.id == **n)) else {
+                    unmatched.push(address);
+                    continue;
+                };
             if state.current(&def.id).is_none() {
                 pending.push((inst, def));
             }
@@ -330,7 +328,7 @@ pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Err
          add `mod graph;`; dependencies: adastra, exterra-adastra, serde (derive), serde_json, tokio; build dependency: exterra-adastra\n\
          download the providers before building, from the crate directory:\n    {}\n\
          register them at run time with graph::<provider>::register(&host, &mut registry, Path::new(\"{PROVIDERS_DIR}/<provider>\"))\n\
-         then adopt the Terraform state once with exterra_adastra::adopt(&graph::graph(), ..., graph::TERRAFORM_ADDRESSES, ...)",
+         then adopt the Terraform state once with exterra_adastra::adopt(&graph::graph(), ..., &graph::terraform_addresses(), ...)",
         build.display(),
         graph.display(),
         if todos > 0 {
@@ -534,7 +532,7 @@ impl<'a> Gen<'a> {
             self.providers.insert(key, var.clone());
             break 'provider format!("{var}.clone()");
         };
-        let mut s = format!("{name}::new({:?}, {provider})", self.res[i].id);
+        let mut s = format!("{name}::new(::adastra::NodeId::new({:?}), {what:?}, {provider})", self.res[i].id);
         let inputs = format!("{name}Inputs");
         let params = fields(&desc.params, &what)?;
         for f in &params {
@@ -597,7 +595,7 @@ impl<'a> Gen<'a> {
                             let _ =
                                 write!(
                                     with,
-                                    ".previous_delete_after(::adastra::EventRef::Node({:?}.into()))",
+                                    ".previous_delete_after(::adastra::EventRef::Node(::adastra::NodeId::new({:?})))",
                                     self.res[i].id
                                 );
                         },
@@ -1037,7 +1035,6 @@ pub fn generate(
         decls: Vec::new(),
         depth: 0,
     };
-    let mut seen = BTreeSet::new();
     for Found { address, body, provider, .. } in found {
         let segment = |name: &str, index: &Option<String>| -> String {
             let index = index.as_ref().map(|i| format!("[{}]", i.trim_matches('"'))).unwrap_or_default();
@@ -1052,11 +1049,9 @@ pub fn generate(
             format!("{}.{}", address.resource_type, address.name)
         };
         segs.push(segment(&leaf, &address.index));
-        let id = segs.join("/");
-        if !seen.insert(id.clone()) {
-            return Err(SchemaError(format!("{address} and another resource both map to node id {id}")));
-        }
-        let var = g.fresh(&id);
+        let h = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(address.to_string()));
+        let id = format!("{}-{}-{}-{}-{}", &h[0 .. 8], &h[8 .. 12], &h[12 .. 16], &h[16 .. 20], &h[20 .. 32]);
+        let var = g.fresh(&segs.join("_"));
         g.by_address.insert(address.to_string(), g.res.len());
         g.res.push(Res {
             address: address,
@@ -1140,11 +1135,13 @@ pub fn generate(
             o,
             "/// Node ids and the Terraform addresses they were migrated from, for `exterra_adastra::adopt`."
         );
-    let _ = writeln!(o, "pub const TERRAFORM_ADDRESSES: &[(&str, &str)] = &[");
+    let _ = writeln!(o, "pub fn terraform_addresses() -> Vec<(::adastra::NodeId, &'static str)> {{");
+    let _ = writeln!(o, "    return vec![");
     for r in &g.res {
-        let _ = writeln!(o, "    ({:?}, {:?}),", r.id, r.address.to_string());
+        let _ = writeln!(o, "        (::adastra::NodeId::new({:?}), {:?}),", r.id, r.address.to_string());
     }
-    let _ = writeln!(o, "];");
+    let _ = writeln!(o, "    ];");
+    let _ = writeln!(o, "}}");
     let _ = writeln!(o);
     let _ = writeln!(o, "pub fn graph() -> ::adastra::Graph {{");
     o.push_str(&body);

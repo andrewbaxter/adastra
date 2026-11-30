@@ -262,7 +262,7 @@ impl ResourceDescription {
     }
 
     pub fn type_id(&self) -> TypeId {
-        return TypeId(format!("exterra:{}:{}", self.provider_name, self.resource_type));
+        return TypeId::new(format!("exterra:{}:{}", self.provider_name, self.resource_type));
     }
 }
 

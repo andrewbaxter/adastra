@@ -13,30 +13,6 @@ use {
     },
 };
 
-inputs!{
-    #[derive(Clone, Debug)] struct JoinInputs => JoinFields {
-        parts: Vec < String >,
-    }
-}
-
-inputs!{
-    #[derive(Clone, Debug)] struct SecretInputs => SecretFields {
-        value: String[sensitive],
-    }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct JoinOutputs => JoinRefs {
-        value: String,
-    }
-}
-
-outputs!{
-    #[derive(Clone, Debug)] struct SecretOutputs => SecretRefs {
-        upper: String[sensitive],
-    }
-}
-
 async fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
     return adastra::apply_with(graph, std::mem::take(state), reg, opts).await.store(state);
 }
@@ -54,12 +30,27 @@ async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_ar
     ] {
         let mut state = State::new();
         let mk = |image: &str| {
-            let net = NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))]));
-            return Graph::new().node(if dbc {
-                net.after(EventRef::PreviousDelete("net".into()))
-            } else {
-                net
-            }).root_node(NodeDef::new("vm", "thing", Expr::map([("size", Expr::strong("net", "id"))])));
+            let net =
+                NodeDef::new(
+                    NodeId::new("net"),
+                    "net",
+                    TypeId::new("thing"),
+                    Expr::map([("image", Expr::lit(image))]),
+                );
+            return Graph::new()
+                .node(if dbc {
+                    net.after(EventRef::PreviousDelete(NodeId::new("net")))
+                } else {
+                    net
+                })
+                .root_node(
+                    NodeDef::new(
+                        NodeId::new("vm"),
+                        "vm",
+                        TypeId::new("thing"),
+                        Expr::map([("size", Expr::strong(NodeId::new("net"), "id"))]),
+                    ),
+                );
         };
         run(&mk("a"), &mut state, &reg).await.unwrap();
         cloud.take_log();
@@ -73,9 +64,22 @@ async fn expiring_values_dirty_readers_by_policy() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mk = |inert: bool| {
-        let vm = NodeDef::new("vm", "thing", Expr::map([("token", Expr::weak("cred", "token"))]));
+        let vm =
+            NodeDef::new(
+                NodeId::new("vm"),
+                "vm",
+                TypeId::new("thing"),
+                Expr::map([("token", Expr::weak(NodeId::new("cred"), "token"))]),
+            );
         return Graph::new()
-            .root_node(NodeDef::new("cred", "cred", Expr::map([("scope", Expr::lit("x"))])))
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("cred"),
+                    "cred",
+                    TypeId::new("cred"),
+                    Expr::map([("scope", Expr::lit("x"))]),
+                ),
+            )
             .root_node(if inert {
                 vm.policy("token", ChangePolicy::Inert)
             } else {
@@ -101,13 +105,21 @@ async fn generation_pseudo_output_triggers_replacement_on_any_change() {
     let mut state = State::new();
     let mk = |size: i64| {
         return Graph::new()
-            .root_node(NodeDef::new("cfg", "thing", Expr::map([("size", Expr::lit(size))])))
             .root_node(
                 NodeDef::new(
+                    NodeId::new("cfg"),
+                    "cfg",
+                    TypeId::new("thing"),
+                    Expr::map([("size", Expr::lit(size))]),
+                ),
+            )
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("worker"),
                     "worker",
-                    "thing",
+                    TypeId::new("thing"),
                     Expr::map([("image", Expr::lit("x")), ("restart_on", Expr::Ref(Reference {
-                        node: "cfg".into(),
+                        node: NodeId::new("cfg"),
                         target: Target::Generation,
                         weak: true,
                     }))]),
@@ -115,46 +127,105 @@ async fn generation_pseudo_output_triggers_replacement_on_any_change() {
             );
     };
     run(&mk(1), &mut state, &reg).await.unwrap();
-    assert_eq!(state.current(&"cfg".into()).unwrap().generation, 1);
-    assert_eq!(state.current(&"worker".into()).unwrap().inputs["restart_on"], json!(1));
+    assert_eq!(state.current(&NodeId::new("cfg")).unwrap().generation, 1);
+    assert_eq!(state.current(&NodeId::new("worker")).unwrap().inputs["restart_on"], json!(1));
     cloud.take_log();
     assert!(diff(&mk(1), &state, &reg).await.unwrap().is_empty());
     let report = run(&mk(2), &mut state, &reg).await.unwrap();
     assert_eq!((report.updated, report.created, report.deleted), (1, 1, 1));
-    assert_eq!(state.current(&"cfg".into()).unwrap().generation, 2);
+    assert_eq!(state.current(&NodeId::new("cfg")).unwrap().generation, 2);
     let log = cloud.take_log();
     assert_eq!(log[0], r#"update cfg {"size":2}"#);
     assert!(log.contains(&r#"create worker {"image":"x","restart_on":2}"#.to_string()), "{log:?}");
 }
-struct Join;
 
-impl Pure for Join {
-    const TYPE_ID: &'static str = "join";
-    type Inputs = JoinInputs;
-    type Outputs = JoinOutputs;
-
-    fn compute(&self, _ctx: &OpContext, inputs: JoinInputs) -> Result<JoinOutputs, OpError> {
-        return Ok(JoinOutputs { value: inputs.parts.join("-") });
-    }
+#[tokio::test]
+async fn inline_resources_compute_in_diffs_and_applies() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut g =
+        Graph
+        ::new().node(
+            NodeDef::new(NodeId::new("net"), "net", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))])),
+        );
+    let name = inline!(&mut g, NodeId::new("name"), "name", (parts: Vec < String > = Field:: list(["vm", "prod"])) -> {
+        value: String
+    } {
+        return Ok(Outputs { value: parts.join("-") });
+    });
+    g.add_root(
+        NodeDef::new(
+            NodeId::new("vm"),
+            "vm",
+            TypeId::new("thing"),
+            Expr::map([("size", Expr::lit(1))]),
+        ).input::<String>("name", name.value()),
+    );
+    let state = State::new();
+    let lines: Vec<String> = diff(&g, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    assert!(lines.iter().any(|l| l == r#"create vm (vm) {"name":"vm-prod","size":1}"#), "{lines:?}");
+    assert!(cloud.take_diffs().iter().any(|l| l.starts_with("diff-create vm")));
+    let mut state = State::new();
+    let report = run(&g, &mut state, &reg).await.unwrap();
+    assert_eq!(report.created, 2, "net is not wanted; the inline node and vm are");
+    assert_eq!(cloud.take_log(), vec![r#"create vm {"name":"vm-prod","size":1}"#]);
+    assert!(diff(&g, &state, &reg).await.unwrap().is_empty());
+    let mut state = reload(&state);
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
+    assert!(state.nodes.is_empty(), "inline nodes delete without their implementation");
+    let mut g = Graph::new();
+    let u = inline!(&mut g, NodeId::new("u"), "u", (#[sensitive] value: String = "abc") -> {
+        #[sensitive] upper: String
+    } {
+        return Ok(Outputs { upper: value.to_uppercase() });
+    });
+    g.add_root(
+        NodeDef::new(
+            NodeId::new("vm"),
+            "vm",
+            TypeId::new("thing"),
+            Expr::map([("size", Expr::lit(1))]),
+        ).input::<String>("name", u.upper()),
+    );
+    let mut state = State::new();
+    let (r, events) = run_collect(&g, &mut state, &reg).await;
+    r.unwrap();
+    assert_eq!(state.current(&NodeId::new("u")).unwrap().outputs, json!({
+        "upper": "ABC"
+    }));
+    let created_vm = events.iter().find_map(|e| match e {
+        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
+        _ => None,
+    }).unwrap();
+    assert_eq!(created_vm["name"], json!("<redacted>"), "declared sensitive outputs redact their readers");
+    let public = sanitize(&reload(&state), &reg).unwrap();
+    assert!(public.current(&NodeId::new("u")).unwrap().outputs["upper"].redacted().is_some());
+    assert!(public.current(&NodeId::new("u")).unwrap().inputs["value"].redacted().is_some());
 }
 
 #[tokio::test]
 async fn list_insertions_report_one_change_at_the_inserted_index() {
     let cloud = Cloud::new();
-    let reg =
-        Registry::new()
-            .with(
-                "fw",
-                Mock::new(
-                    &cloud,
-                    Schema::new(
-                        ChangePolicy::Update,
-                    ).input(Pattern::from("rules").any().key("port"), ChangePolicy::Replace),
-                ),
-            )
-            .unwrap();
+    let mut reg = Registry::new();
+    reg
+        .register_untyped(
+            TypeId::new("fw"),
+            Mock::new(
+                &cloud,
+                Schema::new(
+                    ChangePolicy::Update,
+                ).input(Pattern::from("rules").any().key("port"), ChangePolicy::Replace),
+            ),
+        )
+        .unwrap();
     let mut state = State::new();
-    let mk = |rules: serde_json::Value| NodeDef::new("fw", "fw", Expr::map([("rules", Expr::lit(rules))]));
+    let mk =
+        |rules: serde_json::Value| NodeDef::new(
+            NodeId::new("fw"),
+            "fw",
+            TypeId::new("fw"),
+            Expr::map([("rules", Expr::lit(rules))]),
+        );
     run(&Graph::new().root_node(mk(json!([{
         "port": 22
     }, {
@@ -199,20 +270,27 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
 }
 
 fn named_registry(cloud: &Arc<Cloud>) -> Registry {
-    return Registry::new().with("named", Mock::new(cloud, Schema::new(ChangePolicy::Replace))).unwrap();
+    let mut reg = Registry::new();
+    reg.register_untyped(TypeId::new("named"), Mock::new(cloud, Schema::new(ChangePolicy::Replace))).unwrap();
+    return reg;
 }
 
 fn net_and_reader(net: &str, vm: &str, image: &str, weak: bool) -> Graph {
     let name = if weak {
-        Expr::weak(net, "name")
+        Expr::weak(NodeId::new(net), "name")
     } else {
-        Expr::strong(net, "name")
+        Expr::strong(NodeId::new(net), "name")
     };
     return Graph::new()
         .root_node(
-            NodeDef::new(net, "named", Expr::map([("name", Expr::lit("core")), ("image", Expr::lit(image))])),
+            NodeDef::new(
+                NodeId::new(net),
+                net,
+                TypeId::new("named"),
+                Expr::map([("name", Expr::lit("core")), ("image", Expr::lit(image))]),
+            ),
         )
-        .root_node(NodeDef::new(vm, "named", Expr::map([("net_name", name)])));
+        .root_node(NodeDef::new(NodeId::new(vm), vm, TypeId::new("named"), Expr::map([("net_name", name)])));
 }
 
 #[tokio::test]
@@ -220,11 +298,19 @@ async fn protect_refuses_deletes_before_any_provider_call() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let mut state = State::new();
-    let g = Graph::new().root_node(NodeDef::new("db", "thing", Expr::map([("image", Expr::lit("a"))])));
+    let g =
+        Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("db"), "db", TypeId::new("thing"), Expr::map([("image", Expr::lit("a"))])),
+        );
     run(&g, &mut state, &reg).await.unwrap();
     cloud.take_log();
-    let g2 = Graph::new().root_node(NodeDef::new("db", "thing", Expr::map([("image", Expr::lit("b"))])));
-    let opts = Options::default().log(Log::silent()).protect("db");
+    let g2 =
+        Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("db"), "db", TypeId::new("thing"), Expr::map([("image", Expr::lit("b"))])),
+        );
+    let opts = Options::default().log(Log::silent()).protect(NodeId::new("db"));
     assert!(
         matches!(diff_with(&g2, &state, &reg, &opts).await, Err(ApplyError::Protected(n)) if n.to_string() == "db")
     );
@@ -235,7 +321,7 @@ async fn protect_refuses_deletes_before_any_provider_call() {
     assert!(matches!(apply_with(&Graph::new(), &mut state, &reg, &opts).await, Err(ApplyError::Protected(_))));
     assert!(
         matches!(
-            apply_with(&g, &mut state, &reg, &Options::default().protect("nope")).await,
+            apply_with(&g, &mut state, &reg, &Options::default().protect(NodeId::new("nope"))).await,
             Err(ApplyError::Invalid(_))
         )
     );
@@ -249,8 +335,22 @@ async fn reader_of_replaced_node_it_holds_is_classified_without_waiting() {
     let mut state = State::new();
     let mk = |image: &str| {
         return Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("image", Expr::lit(image))])))
-            .root_node(NodeDef::new("vm", "thing", Expr::map([("net", Expr::strong("net", "id"))])));
+            .node(
+                NodeDef::new(
+                    NodeId::new("net"),
+                    "net",
+                    TypeId::new("thing"),
+                    Expr::map([("image", Expr::lit(image))]),
+                ),
+            )
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("vm"),
+                    "vm",
+                    TypeId::new("thing"),
+                    Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
+                ),
+            );
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
@@ -293,10 +393,38 @@ async fn refresh_can_be_scoped_to_a_subgraph() {
     let mut state = State::new();
     let g =
         Graph::new()
-            .node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])))
-            .node(NodeDef::new("vm", "thing", Expr::map([("net", Expr::strong("net", "id"))])))
-            .root_node(NodeDef::new("app", "thing", Expr::map([("vm", Expr::strong("vm", "id"))])))
-            .root_node(NodeDef::new("other", "thing", Expr::map([("size", Expr::lit(1))])));
+            .node(
+                NodeDef::new(
+                    NodeId::new("net"),
+                    "net",
+                    TypeId::new("thing"),
+                    Expr::map([("size", Expr::lit(1))]),
+                ),
+            )
+            .node(
+                NodeDef::new(
+                    NodeId::new("vm"),
+                    "vm",
+                    TypeId::new("thing"),
+                    Expr::map([("net", Expr::strong(NodeId::new("net"), "id"))]),
+                ),
+            )
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("app"),
+                    "app",
+                    TypeId::new("thing"),
+                    Expr::map([("vm", Expr::strong(NodeId::new("vm"), "id"))]),
+                ),
+            )
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("other"),
+                    "other",
+                    TypeId::new("thing"),
+                    Expr::map([("size", Expr::lit(1))]),
+                ),
+            );
     run(&g, &mut state, &reg).await.unwrap();
     cloud.take_log();
     let refreshed = async |opts: Options, cloud: &Cloud| -> Vec<String> {
@@ -311,24 +439,31 @@ async fn refresh_can_be_scoped_to_a_subgraph() {
         out.sort();
         return out;
     };
-    assert_eq!(refreshed(Options::default().log(Log::silent()).scope(Scope::exact(["vm"])), &cloud).await, vec!["vm"]);
     assert_eq!(
-        refreshed(Options::default().log(Log::silent()).scope(Scope::dependents(["vm"])), &cloud).await,
+        refreshed(Options::default().log(Log::silent()).scope(Scope::exact([NodeId::new("vm")])), &cloud).await,
+        vec!["vm"]
+    );
+    assert_eq!(
+        refreshed(Options::default().log(Log::silent()).scope(Scope::dependents([NodeId::new("vm")])), &cloud).await,
         vec!["app", "vm"]
     );
     assert_eq!(
-        refreshed(Options::default().log(Log::silent()).scope(Scope::dependencies(["vm"])), &cloud).await,
+        refreshed(Options::default().log(Log::silent()).scope(Scope::dependencies([NodeId::new("vm")])), &cloud).await,
         vec!["net", "vm"]
     );
     assert_eq!(refreshed(Options::default().log(Log::silent()), &cloud).await, vec!["app", "net", "other", "vm"]);
     let r =
-        refresh_with(&mut state, &reg, &Options::default().log(Log::silent()).scope(Scope::exact(["vm"])))
+        refresh_with(
+            &mut state,
+            &reg,
+            &Options::default().log(Log::silent()).scope(Scope::exact([NodeId::new("vm")])),
+        )
             .await
             .unwrap();
     assert_eq!(r.refreshed, 1);
     assert!(
         matches!(
-            refresh_with(&mut state, &reg, &Options::default().scope(Scope::exact(["nope"]))).await,
+            refresh_with(&mut state, &reg, &Options::default().scope(Scope::exact([NodeId::new("nope")]))).await,
             Err(ApplyError::Invalid(_))
         )
     );
@@ -346,7 +481,7 @@ async fn sanitize_redacts_sensitive_delete_parameters() {
     let g =
         Graph
         ::new().root_node(
-            NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))]))
+            NodeDef::new(NodeId::new("vm"), "vm", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))]))
                 .delete_params(Expr::map([("admin_password", Expr::lit("hunter2")), ("force", Expr::lit(true))]))
                 .sensitive_delete_param("admin_password"),
         );
@@ -365,7 +500,15 @@ async fn scheduling_is_near_linear() {
     let opts = Options::default().log(Log::silent());
     let mut g = Graph::new();
     for i in 0 .. 800 {
-        g = g.root_node(NodeDef::new(format!("n{i:05}"), "thing", Expr::map([("size", Expr::lit(1))])));
+        g =
+            g.root_node(
+                NodeDef::new(
+                    NodeId::new(format!("n{i:05}")),
+                    format!("n{i:05}"),
+                    TypeId::new("thing"),
+                    Expr::map([("size", Expr::lit(1))]),
+                ),
+            );
     }
     let mut state = State::new();
     let t = std::time::Instant::now();
@@ -377,9 +520,15 @@ async fn scheduling_is_near_linear() {
     for i in 0 .. 400 {
         let mut inputs = vec![("size".to_string(), Expr::lit(1))];
         if i > 0 {
-            inputs.push(("prev".to_string(), Expr::strong(format!("n{:05}", i - 1), "id")));
+            inputs.push(("prev".to_string(), Expr::strong(NodeId::new(format!("n{:05}", i - 1)), "id")));
         }
-        let def = NodeDef::new(format!("n{i:05}"), "thing", Expr::Map(inputs.into_iter().collect()));
+        let def =
+            NodeDef::new(
+                NodeId::new(format!("n{i:05}")),
+                format!("n{i:05}"),
+                TypeId::new("thing"),
+                Expr::Map(inputs.into_iter().collect()),
+            );
         g = if i == 399 {
             g.root_node(def)
         } else {
@@ -406,7 +555,11 @@ async fn state_version_and_cancellation() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let flag = Arc::new(AtomicBool::new(true));
-    let g = Graph::new().root_node(NodeDef::new("a", "thing", Expr::map([("size", Expr::lit(1))])));
+    let g =
+        Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("a"), "a", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))])),
+        );
     let mut state = State::new();
     let err =
         apply_with(&g, &mut state, &reg, &Options::default().log(Log::silent()).cancel(flag.clone()))
@@ -416,79 +569,62 @@ async fn state_version_and_cancellation() {
     assert!(cloud.take_log().is_empty());
     flag.store(false, Ordering::SeqCst);
     apply_with(&g, &mut state, &reg, &Options::default().log(Log::silent()).cancel(flag)).await.unwrap();
-    assert!(state.current(&"a".into()).is_some());
+    assert!(state.current(&NodeId::new("a")).is_some());
+    let mut older = state.to_json();
+    older["version"] = json!(3);
+    older["nodes"]["a"]["def"].as_object_mut().unwrap().remove("inline");
+    older["nodes"]["a"]["current"]["def"].as_object_mut().unwrap().remove("inline");
+    assert_eq!(State::from_json(older).unwrap(), state, "version 3 states gain empty inline fields");
     cloud.fail_once("update a");
-    let g2 = Graph::new().root_node(NodeDef::new("a", "thing", Expr::map([("size", Expr::lit(2))])));
+    let g2 =
+        Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("a"), "a", TypeId::new("thing"), Expr::map([("size", Expr::lit(2))])),
+        );
     let (r, events) = run_collect(&g2, &mut state, &reg).await;
     assert!(matches!(r, Err(ApplyError::Op { action: Op::Update, .. })));
     assert!(events.iter().any(|e| matches!(e, Event::Failed { action: Op::Update, .. })));
 }
 
 #[tokio::test]
-async fn stateless_helpers_compute_in_diffs_and_applies() {
-    let cloud = Cloud::new();
-    let reg = registry(&cloud).with_pure(Join).unwrap();
-    let mut g = Graph::new().node(NodeDef::new("net", "thing", Expr::map([("size", Expr::lit(1))])));
-    let name = Join::build(&mut g, "name", JoinFields { parts: Field::list(["vm", "prod"]) });
-    g.root = Vec::new();
-    g.add_root(
-        NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))])).input::<String>("name", name.value()),
-    );
-    let state = State::new();
-    let lines: Vec<String> = diff(&g, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
-    assert!(lines.iter().any(|l| l == r#"create vm {"name":"vm-prod","size":1}"#), "{lines:?}");
-    assert!(cloud.take_diffs().iter().any(|l| l.starts_with("diff-create vm")));
-    let mut state = State::new();
-    let report = run(&g, &mut state, &reg).await.unwrap();
-    assert_eq!(report.created, 2, "net is not wanted; the helper and vm are");
-    assert_eq!(cloud.take_log(), vec![r#"create vm {"name":"vm-prod","size":1}"#]);
-    assert!(diff(&g, &state, &reg).await.unwrap().is_empty());
-    let typed = registry(&cloud).with_pure(Upper).unwrap();
-    let mut g = Graph::new();
-    let u = Upper::build(&mut g, "u", SecretFields { value: "abc".into() });
-    g.add_root(
-        NodeDef::new("vm", "thing", Expr::map([("size", Expr::lit(1))])).input::<String>("name", u.upper()),
-    );
-    let mut state = State::new();
-    let (r, events) = run_collect(&g, &mut state, &typed).await;
-    r.unwrap();
-    assert_eq!(state.current(&"u".into()).unwrap().outputs, json!({
-        "upper": "ABC"
-    }));
-    let created_vm = events.iter().find_map(|e| match e {
-        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
-        _ => None,
-    }).unwrap();
-    assert_eq!(created_vm["name"], json!("<redacted>"), "declared sensitive outputs redact their readers");
-    let public = sanitize(&state, &typed).unwrap();
-    assert!(public.current(&"u".into()).unwrap().outputs["upper"].redacted().is_some());
-}
-
-#[tokio::test]
 async fn type_change_diff_redacts_sensitive_inputs() {
     let cloud = Cloud::new();
-    let reg =
-        Registry::new()
-            .with("t1", Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")))
-            .unwrap()
-            .with("t2", Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")))
-            .unwrap();
+    let mut reg = Registry::new();
+    reg
+        .register_untyped(
+            TypeId::new("t1"),
+            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")),
+        )
+        .unwrap();
+    reg
+        .register_untyped(
+            TypeId::new("t2"),
+            Mock::new(&cloud, Schema::new(ChangePolicy::Replace).sensitive_input("password")),
+        )
+        .unwrap();
     let mut state = State::new();
-    let g1 = Graph::new().root_node(NodeDef::new("db", "t1", Expr::map([("password", Expr::lit("hunter2"))])));
+    let g1 =
+        Graph
+        ::new().root_node(
+            NodeDef::new(
+                NodeId::new("db"),
+                "db",
+                TypeId::new("t1"),
+                Expr::map([("password", Expr::lit("hunter2"))]),
+            ),
+        );
     run(&g1, &mut state, &reg).await.unwrap();
-    let g2 = Graph::new().root_node(NodeDef::new("db", "t2", Expr::map([("password", Expr::lit("hunter3"))])));
+    let g2 =
+        Graph
+        ::new().root_node(
+            NodeDef::new(
+                NodeId::new("db"),
+                "db",
+                TypeId::new("t2"),
+                Expr::map([("password", Expr::lit("hunter3"))]),
+            ),
+        );
     let shown = diff(&g2, &state, &reg).await.unwrap().to_string();
     assert!(!shown.contains("hunter"), "{shown}");
     assert!(shown.contains("<root>"), "{shown}");
-}
-struct Upper;
-
-impl Pure for Upper {
-    const TYPE_ID: &'static str = "upper";
-    type Inputs = SecretInputs;
-    type Outputs = SecretOutputs;
-
-    fn compute(&self, _ctx: &OpContext, inputs: SecretInputs) -> Result<SecretOutputs, OpError> {
-        return Ok(SecretOutputs { upper: inputs.value.to_uppercase() });
-    }
 }

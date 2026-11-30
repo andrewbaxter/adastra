@@ -40,7 +40,7 @@ fn doc_lines(description: Option<&str>, notes: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn emit(desc: &ResourceDescription, shared_provider: Option<&str>) -> Result<String, SchemaError> {
-    let type_id = desc.type_id().0;
+    let type_id = desc.type_id().to_string();
     let name = camel(&desc.resource_type);
     let provider_name = shared_provider.map(|p| format!("super::{p}")).unwrap_or_else(|| format!("{name}Provider"));
     let inputs_name = format!("{name}Inputs");
@@ -75,16 +75,20 @@ pub(crate) fn emit(desc: &ResourceDescription, shared_provider: Option<&str>) ->
     let _ = writeln!(o, "    pub const TYPE_ID: &'static str = {type_id:?};");
     let _ = writeln!(o, "    pub const RESOURCE_TYPE: &'static str = {:?};", desc.resource_type);
     let _ = writeln!(o);
-    let _ = writeln!(o, "    /// A node with the given id and provider configuration (credentials, region, ...).");
     let _ =
         writeln!(
             o,
-            "    pub fn new(id: impl Into<::adastra::NodeId>, provider: impl Into<::adastra::Field<{provider_name}>>) -> Self {{"
+            "    /// A node with the given id, human-readable descriptor (shown in logs), and provider configuration (credentials, region, ...)."
         );
     let _ =
         writeln!(
             o,
-            "        Self {{ def: ::adastra::NodeDef::new(id, Self::TYPE_ID, ::adastra::Expr::default()).input({PROVIDER_KEY:?}, provider) }}"
+            "    pub fn new(id: ::adastra::NodeId, descriptor: impl Into<String>, provider: impl Into<::adastra::Field<{provider_name}>>) -> Self {{"
+        );
+    let _ =
+        writeln!(
+            o,
+            "        Self {{ def: ::adastra::NodeDef::new(id, descriptor, ::adastra::TypeId::new(Self::TYPE_ID), ::adastra::Expr::default()).input({PROVIDER_KEY:?}, provider) }}"
         );
     let _ = writeln!(o, "    }}");
     let _ = writeln!(o);
