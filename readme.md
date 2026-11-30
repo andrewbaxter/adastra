@@ -160,26 +160,26 @@ resource! {
         } 
     )?
 
-    $(async)? fn create(ctx, inputs) -> Result<TypedCreated<NAMERegistration>, OpError> { 
+    async fn create(ctx, inputs) -> Result<TypedCreated<NAMERegistration>, OpError> { 
         // -> Result<TypedCreated<NAMERegistration>, OpError> 
     }
 
-    $(async)? fn update(ctx, registration, inputs) { 
+    async fn update(ctx, registration, inputs) { 
         // -> Result<TypedCreated<NAMERegistration>, OpError>
     }
 
-    $(async)? fn delete(ctx, registration, inputs) -> Result<(), OpError> {
+    async fn delete(ctx, registration, inputs) -> Result<(), OpError> {
     }
 
-    $(async)? fn fetch(ctx, registration) {
+    async fn fetch(ctx, registration) {
         // -> Result<NAMEOutputs, OpError> 
     }
 
-    $(async)? fn refresh(ctx, registration) {
+    async fn refresh(ctx, registration) {
         // -> Result<Option<TypedObserved<NAMERegistration>>, OpError> 
     }
 
-    $(async)? fn import(ctx, data) {
+    async fn import(ctx, data) {
         // -> Result<TypedObserved<NAMERegistration>, OpError> 
     }
 }
@@ -200,7 +200,7 @@ resource! {
         $( #[ATTR]* $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
-    $(async)? fn expand(PAT: &OpContext, PAT: NAMEInputs) -> Result<(Graph, Field<NAMEOutputs>), OpError> { .. }
+    async fn expand(PAT: &OpContext, PAT: NAMEInputs) -> Result<(Graph, Field<NAMEOutputs>), OpError> { .. }
 }
 ```
 
