@@ -45,7 +45,13 @@ impl FileStore {
     fn revision(bytes: &Option<Vec<u8>>) -> Revision {
         use sha2::Digest;
 
-        return Revision(bytes.as_ref().map(|b| format!("{:x}", sha2::Sha256::digest(b))));
+        return Revision(bytes.as_ref().map(|b| {
+            let mut out = String::new();
+            for x in sha2::Sha256::digest(b) {
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{x:02x}"));
+            }
+            return out;
+        }));
     }
 }
 

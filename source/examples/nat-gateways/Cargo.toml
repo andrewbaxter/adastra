@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 adastra = { path = "../..", features = ["app"] }
 exterra-adastra = { path = "../../exterra" }
-aargvark = "0.9"
+aargvark = "0.13"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

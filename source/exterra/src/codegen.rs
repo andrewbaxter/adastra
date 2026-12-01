@@ -236,6 +236,12 @@ impl<'a> Emitter<'a> {
         let _ = writeln!(o, "    }}");
         let _ = writeln!(o, "}}");
         let _ = writeln!(o);
+        let _ = writeln!(o, "impl From<{name}> for ::adastra::Field<Option<{name}>> {{");
+        let _ = writeln!(o, "    fn from(v: {name}) -> Self {{");
+        let _ = writeln!(o, "        ::adastra::Field::lit(v)");
+        let _ = writeln!(o, "    }}");
+        let _ = writeln!(o, "}}");
+        let _ = writeln!(o);
         let _ = writeln!(o, "impl ::adastra::Shape for {name} {{");
         if !members.is_empty() {
             let side = if input {
@@ -314,6 +320,12 @@ impl<'a> Emitter<'a> {
             let _ = writeln!(o, "impl From<{name}Input> for ::adastra::Field<{name}> {{");
             let _ = writeln!(o, "    fn from(i: {name}Input) -> Self {{");
             let _ = writeln!(o, "        i.record.finish()");
+            let _ = writeln!(o, "    }}");
+            let _ = writeln!(o, "}}");
+            let _ = writeln!(o);
+            let _ = writeln!(o, "impl From<{name}Input> for ::adastra::Field<Option<{name}>> {{");
+            let _ = writeln!(o, "    fn from(i: {name}Input) -> Self {{");
+            let _ = writeln!(o, "        i.record.finish().into()");
             let _ = writeln!(o, "    }}");
             let _ = writeln!(o, "}}");
         } else {

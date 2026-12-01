@@ -10,7 +10,10 @@ use {
         state::InstanceId,
     },
     std::{
-        collections::HashMap,
+        collections::{
+            BTreeSet,
+            HashMap,
+        },
         fmt,
     },
     super::engine::{
@@ -63,6 +66,10 @@ pub(super) enum Stall {
 
 impl Engine<'_> {
     pub(super) fn blockers(&self, item: &Item) -> Vec<Item> {
+        return self.blockers_with(item, true);
+    }
+
+    fn blockers_with(&self, item: &Item, deposed_block: bool) -> Vec<Item> {
         let d = self.deps(item);
         let mut out = d.items;
         for t in &d.chains {
@@ -98,6 +105,27 @@ impl Engine<'_> {
                         }
                     }
                 },
+            }
+        }
+        if deposed_block && let Item::Delete(n, i) = item {
+            let w = &self.work[n];
+            if w.deposed_now == Some(*i) && !w.acted {
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![Item::Act(n.clone())];
+                let mut waits = false;
+                while let Some(x) = stack.pop() {
+                    if x == *item {
+                        waits = true;
+                        break;
+                    }
+                    if !seen.insert(x.clone()) {
+                        continue;
+                    }
+                    stack.extend(self.blockers_with(&x, false));
+                }
+                if !waits {
+                    out.push(Item::Act(n.clone()));
+                }
             }
         }
         out.sort();

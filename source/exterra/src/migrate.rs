@@ -1039,7 +1039,7 @@ pub fn generate(
             format!("{}.{}", address.resource_type, address.name)
         };
         segs.push(segment(&leaf, &address.index));
-        let h = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(address.to_string()));
+        let h = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(address.to_string()));
         let id = format!("{}-{}-{}-{}-{}", &h[0 .. 8], &h[8 .. 12], &h[12 .. 16], &h[16 .. 20], &h[20 .. 32]);
         let var = g.fresh(&segs.join("_"));
         g.by_address.insert(address.to_string(), g.res.len());

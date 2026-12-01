@@ -20,18 +20,23 @@ mod tests;
 
 use std::path::Path;
 pub use {
+    exterra::{
+        LogLevel,
+        ProviderLog,
+    },
     fetch::download,
     migrate::adopt,
     runtime::{
         Error,
         Host,
+        log_stderr,
     },
 };
 
 #[macro_export]
 macro_rules! import{
     ($vis: vis $name: ident) => {
-        #[allow(dead_code)] $vis mod $name {
+        #[allow(dead_code, clippy::all)] $vis mod $name {
             include!(concat!(env!("OUT_DIR"), "/exterra_adastra/", stringify!($name), ".rs"));
         }
     };
@@ -67,4 +72,12 @@ pub fn generate(binary: &Path, name: &str, types: &[&str]) -> Result<(), Error> 
         tokio::fs::write(dir.join(format!("{name}.rs")), code).await?;
         return Ok(());
     });
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for b in bytes {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+    }
+    return out;
 }

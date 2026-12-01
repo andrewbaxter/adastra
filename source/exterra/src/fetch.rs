@@ -45,7 +45,7 @@ pub fn download(reference: &str, binary: &Path) -> Result<(), anyhow::Error> {
             anyhow::bail!("{meta_url}: response lacks download_url or shasum: {meta}");
         };
         let zipped = client.get(url).send().await?.error_for_status()?.bytes().await?.to_vec();
-        let actual = format!("{:x}", sha2::Sha256::digest(&zipped));
+        let actual = crate::hex(&sha2::Sha256::digest(&zipped));
         if actual != shasum {
             anyhow::bail!("{url}: checksum mismatch: registry says {shasum}, download is {actual}");
         }

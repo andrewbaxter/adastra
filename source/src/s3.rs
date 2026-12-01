@@ -48,6 +48,7 @@ use {
     },
     hmac::{
         Hmac,
+        KeyInit,
         Mac,
     },
     reqwest::{

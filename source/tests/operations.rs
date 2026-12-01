@@ -407,6 +407,83 @@ async fn diff_with_delete_before_create_cycle_reports_cycle() {
 }
 
 #[tokio::test]
+async fn dry_run_waits_for_ordered_completions_before_launching_more() {
+    struct Gate {
+        observed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ResourceType for Gate {
+        async fn create(&self, ctx: &OpContext, _inputs: &Json) -> Result<Created, OpError> {
+            self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if ctx.node == NodeId::new("a") {
+                while self.started.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                self
+                    .observed
+                    .store(
+                        self.started.load(std::sync::atomic::Ordering::SeqCst),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+            }
+            return Ok(Created {
+                outputs: json!({
+                    "id": ctx.node.to_string()
+                }).into(),
+                provider_state: Value::Null,
+            });
+        }
+
+        async fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+            return Ok(());
+        }
+
+        fn schema(&self) -> Schema {
+            return Schema::new().input(Pattern::root(), ChangePolicy::Replace);
+        }
+
+        async fn update(
+            &self,
+            _ctx: &OpContext,
+            _instance: &InstanceView,
+            _inputs: &Json,
+        ) -> Result<Created, OpError> {
+            unreachable!()
+        }
+    }
+
+    let gate = Gate {
+        observed: std::sync::Arc::default(),
+        started: std::sync::Arc::default(),
+    };
+    let observed = gate.observed.clone();
+    let mut reg = Registry::new();
+    reg.register_untyped(TypeId::new("gated"), gate).unwrap();
+    let mut graph = Graph::new();
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        graph =
+            graph.root_node(
+                NodeDef::new(
+                    NodeId::new(name),
+                    name,
+                    TypeId::new("gated"),
+                    Expr::map([("name", Expr::lit(name))]),
+                ),
+            );
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        diff_with(&graph, &State::new(), &reg, &Options::default().parallelism(2).log(Log::silent())),
+    )
+        .await
+        .expect("the dry run stalled")
+        .unwrap();
+    assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn escalated_replacement_respects_create_before_delete_and_cascades_to_readers() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);

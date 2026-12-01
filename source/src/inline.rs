@@ -38,7 +38,10 @@ where
     I: for<'de> Deserialize<'de> + Send + Sync + 'static,
     O: Serialize + Send + Sync + 'static {
     let encoded = serde_json::to_vec(&schema).expect("a schema always serializes");
-    let type_id = format!("adastra:inline:{:x}", sha2::Sha256::digest(encoded));
+    let mut type_id = "adastra:inline:".to_string();
+    for b in sha2::Sha256::digest(encoded) {
+        let _ = std::fmt::Write::write_fmt(&mut type_id, format_args!("{b:02x}"));
+    }
     let mut def = NodeDef::new::<Json>(id, descriptor, TypeId::new(type_id), Expr::default());
     def.inline = Some(Inline {
         implementation: Some(Arc::new(InlineType {

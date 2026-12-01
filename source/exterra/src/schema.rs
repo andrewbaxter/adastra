@@ -228,7 +228,7 @@ impl ResourceDescription {
         });
         let mut text = String::new();
         canonical(&v, &mut text);
-        return format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+        return crate::hex(&sha2::Sha256::digest(text.as_bytes()));
     }
 
     pub fn is_data_source(&self) -> bool {

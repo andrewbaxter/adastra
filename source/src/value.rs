@@ -415,9 +415,21 @@ impl From<&str> for Field<Option<String>> {
     }
 }
 
+impl From<&String> for Field<Option<String>> {
+    fn from(v: &String) -> Field<Option<String>> {
+        return Field::lit(v.as_str());
+    }
+}
+
 impl From<&str> for Field<String> {
     fn from(v: &str) -> Field<String> {
         return Field::lit(v);
+    }
+}
+
+impl From<&String> for Field<String> {
+    fn from(v: &String) -> Field<String> {
+        return Field::lit(v.as_str());
     }
 }
 

@@ -21,8 +21,10 @@ use {
     },
     exterra::{
         ExTerra,
+        LogLevel,
         Params,
         Provider,
+        ProviderLog,
         ResourceState,
     },
     serde_json::{
@@ -465,8 +467,15 @@ impl Host {
     }
 
     pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, Error> {
+        return Self::new_with_log(terraform_version, log_stderr(LogLevel::Warn));
+    }
+
+    pub fn new_with_log(
+        terraform_version: Option<String>,
+        log: impl Fn(&ProviderLog) + Send + Sync + 'static,
+    ) -> Result<Arc<Host>, Error> {
         return Ok(Arc::new(Host {
-            et: ExTerra::new(terraform_version)?,
+            et: ExTerra::new(terraform_version)?.log(log),
             providers: Mutex::new(HashMap::new()),
         }));
     }
@@ -520,6 +529,17 @@ impl Host {
         }
         return self.register_all(registry, binary, descs);
     }
+}
+
+pub fn log_stderr(min: LogLevel) -> impl Fn(&ProviderLog) + Send + Sync + 'static {
+    return move |l: &ProviderLog| {
+        if l.level >= min {
+            match l.resource() {
+                Some(r) => eprintln!("{} {r} {}: {}", l.engine, l.level, l.message),
+                None => eprintln!("{} {}: {}", l.engine, l.level, l.message),
+            }
+        }
+    };
 }
 
 type Providers = HashMap<(PathBuf, String), Arc<tokio::sync::OnceCell<Arc<Provider>>>>;
