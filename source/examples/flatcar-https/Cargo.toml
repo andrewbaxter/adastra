@@ -1,6 +1,6 @@
 [package]
 name = "flatcar-https"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 publish = false
 description = "Example: a hello world website on a Flatcar VM behind a Google load balancer with a Certificate Manager certificate, managed by adastra"
