@@ -44,6 +44,8 @@ use {
             StateStore,
             StoreError,
             encode,
+            failure,
+            object_key,
         },
     },
     hmac::{
@@ -109,12 +111,6 @@ fn encode_path(s: &str) -> String {
         }
     }
     return out;
-}
-
-async fn failure(name: &str, response: reqwest::Response) -> StoreError {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    return StoreError::Storage(format!("{name}: {status}: {body}"));
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -191,21 +187,7 @@ impl S3Store {
         bucket: &str,
         key: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<S3Store, StoreError> {
-        let mut parts = Vec::new();
-        for part in key {
-            let part = part.as_ref();
-            if part.is_empty() || part == "." || part == ".." || part.contains('/') {
-                return Err(
-                    StoreError::Storage(
-                        format!("state key part {part:?} must be non-empty, not `.` or `..`, and contain no `/`"),
-                    ),
-                );
-            }
-            parts.push(part.to_string());
-        }
-        if parts.is_empty() {
-            return Err(StoreError::Storage("the state key needs at least one part".into()));
-        }
+        let key = object_key(key)?;
         if bucket.is_empty() || bucket.contains('/') {
             return Err(StoreError::Storage(format!("bucket name {bucket:?} is not valid")));
         }
@@ -224,7 +206,7 @@ impl S3Store {
             client: reqwest::Client::new(),
             config: config,
             dialect: dialect,
-            key: parts.join("/"),
+            key: key,
         });
     }
 

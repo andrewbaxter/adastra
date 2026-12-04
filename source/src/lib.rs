@@ -12,6 +12,8 @@ pub mod apply;
 pub mod error;
 pub mod expand;
 pub mod fixup;
+#[cfg(feature = "gcs")]
+pub mod gcs;
 pub mod graph;
 mod inline;
 pub mod node;

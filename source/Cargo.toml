@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 app = ["dep:aargvark", "dep:tokio"]
+gcs = ["dep:reqwest", "reqwest/form"]
 s3 = ["dep:hmac", "dep:reqwest"]
 
 [dependencies]

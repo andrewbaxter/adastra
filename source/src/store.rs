@@ -10,11 +10,18 @@ pub trait StateStore: Send + Sync {
     fn unlock(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-#[cfg(any(feature = "app", feature = "s3"))]
+#[cfg(any(feature = "app", feature = "s3", feature = "gcs"))]
 pub(crate) fn encode(state: &State) -> Vec<u8> {
     let mut out = serde_json::to_vec_pretty(&state.to_json()).expect("state json always serializes");
     out.push(b'\n');
     return out;
+}
+
+#[cfg(any(feature = "s3", feature = "gcs"))]
+pub(crate) async fn failure(name: &str, response: reqwest::Response) -> StoreError {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    return StoreError::Storage(format!("{name}: {status}: {body}"));
 }
 
 #[cfg(feature = "app")]
@@ -105,6 +112,26 @@ impl StateStore for FileStore {
             Err(e) => Err(StoreError::Storage(format!("{}: {e}", path.display()))),
         };
     }
+}
+
+#[cfg(any(feature = "s3", feature = "gcs"))]
+pub(crate) fn object_key(key: impl IntoIterator<Item = impl AsRef<str>>) -> Result<String, StoreError> {
+    let mut parts = Vec::new();
+    for part in key {
+        let part = part.as_ref();
+        if part.is_empty() || part == "." || part == ".." || part.contains('/') {
+            return Err(
+                StoreError::Storage(
+                    format!("state key part {part:?} must be non-empty, not `.` or `..`, and contain no `/`"),
+                ),
+            );
+        }
+        parts.push(part.to_string());
+    }
+    if parts.is_empty() {
+        return Err(StoreError::Storage("the state key needs at least one part".into()));
+    }
+    return Ok(parts.join("/"));
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
