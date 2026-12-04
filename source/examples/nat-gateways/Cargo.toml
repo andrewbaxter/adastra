@@ -1,6 +1,6 @@
 [package]
 name = "nat-gateways"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 publish = false
 description = "Example: NAT gateway VMs with static egress addresses, replaced one at a time, managed by adastra"

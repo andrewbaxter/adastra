@@ -1,6 +1,6 @@
 [package]
 name = "adastra-macros"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Macros for declaring Ad-Astra resources"
 repository = "https://github.com/andrewbaxter/adastra"

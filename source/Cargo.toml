@@ -1,6 +1,6 @@
 [package]
 name = "adastra"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Space age infrastructure as code"
 repository = "https://github.com/andrewbaxter/adastra"
@@ -16,7 +16,7 @@ s3 = ["dep:hmac", "dep:reqwest"]
 
 [dependencies]
 aargvark = { version = "0.13", optional = true }
-adastra-macros = { path = "macros", version = "0.1.3" }
+adastra-macros = { path = "macros", version = "0.1.4" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = { version = "0.13", optional = true }
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls"] }
