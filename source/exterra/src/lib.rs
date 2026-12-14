@@ -1,17 +1,17 @@
-#[doc(hidden)]
-pub mod __private {
+mod codegen;
+mod fetch;
+
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures {
     pub use crate::{
         codegen::generate_all,
         migrate::{
             Schemas,
-            cli as migrate_cli,
-            generate as migrate,
+            generate as generate_migration,
         },
         schema::ResourceDescription,
     };
 }
-mod codegen;
-mod fetch;
 mod migrate;
 mod runtime;
 mod schema;
@@ -25,7 +25,10 @@ pub use {
         ProviderLog,
     },
     fetch::download,
-    migrate::adopt,
+    migrate::{
+        adopt,
+        cli as migrate,
+    },
     runtime::{
         Error,
         Host,

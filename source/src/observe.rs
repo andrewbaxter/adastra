@@ -2,14 +2,26 @@ use {
     crate::{
         error::Op,
         node::NodeId,
+        render::{
+            Kind,
+            who,
+        },
         state::InstanceId,
         value::Value,
     },
     std::{
+        collections::HashMap,
         fmt,
+        io::IsTerminal,
         sync::{
             Arc,
             Mutex,
+        },
+        time::{
+            Duration,
+            Instant,
+            SystemTime,
+            UNIX_EPOCH,
         },
     },
 };
@@ -73,7 +85,7 @@ pub enum Event {
     Planned {
         node: NodeId,
         descriptor: String,
-        plan: String,
+        plan: Intent,
     },
     Refreshed {
         node: NodeId,
@@ -125,61 +137,15 @@ impl Event {
     }
 }
 
-impl std::fmt::Display for Event {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        fn who(node: &NodeId, d: &str) -> String {
-            return if d.is_empty() {
-                node.to_string()
-            } else {
-                format!("{node} ({d})")
-            };
-        }
-
-        fn at(instance: &Option<InstanceId>) -> String {
-            return instance.map(|i| i.to_string()).unwrap_or_default();
-        }
-
-        return match self {
-            Event::Planned { node, descriptor, plan } => write!(f, "plan {}: {plan}", who(node, descriptor)),
-            Event::Started { node, descriptor, action, instance } => {
-                write!(f, "{action} {}{} started", who(node, descriptor), at(instance))
-            },
-            Event::Failed { node, descriptor, action, instance, error } => {
-                write!(f, "{action} {}{} failed: {error}", who(node, descriptor), at(instance))
-            },
-            Event::Demanded { node, descriptor } => write!(f, "demand {}", who(node, descriptor)),
-            Event::Deposed { node, descriptor, instance } => {
-                write!(f, "depose {}{instance}", who(node, descriptor))
-            },
-            Event::Restored { node, descriptor, instance } => {
-                write!(f, "restore {}{instance}", who(node, descriptor))
-            },
-            Event::Created { node, descriptor, instance, inputs } => {
-                write!(f, "create {}{instance} {inputs}", who(node, descriptor))
-            },
-            Event::Updated { node, descriptor, instance, inputs } => {
-                write!(f, "update {}{instance} {inputs}", who(node, descriptor))
-            },
-            Event::Deleted { node, descriptor, instance } => {
-                write!(f, "delete {}{instance}", who(node, descriptor))
-            },
-            Event::Forgot { node, descriptor } => write!(f, "forget {}", who(node, descriptor)),
-            Event::Refreshed { node, descriptor, instance, drifted } => {
-                let note = if *drifted {
-                    " (drifted)"
-                } else {
-                    ""
-                };
-                write!(f, "refresh {}{instance}{note}", who(node, descriptor))
-            },
-            Event::Vanished { node, descriptor, instance } => {
-                write!(f, "vanished {}{instance}", who(node, descriptor))
-            },
-            Event::Imported { node, descriptor, instance } => {
-                write!(f, "import {}{instance}", who(node, descriptor))
-            },
-        };
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    Create,
+    Expand,
+    Replace {
+        forced: bool,
+        reason: Option<String>,
+    },
+    Update,
 }
 
 #[derive(Clone)]
@@ -199,12 +165,87 @@ impl Log {
     }
 
     pub fn stderr() -> Log {
-        return Log::new(|event, in_progress| {
-            if in_progress == 0 {
-                eprintln!("{event}");
+        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let started: Mutex<HashMap<(NodeId, Op, Option<InstanceId>), Instant>> = Mutex::new(HashMap::new());
+        return Log::new(move |event, running| {
+            let started = &mut *started.lock().unwrap();
+            let (kind, text) = match event {
+                Event::Planned { node, descriptor, plan: Intent::Replace { forced, reason } } => {
+                    let why = match (forced, reason) {
+                        (true, _) => " (forced)".to_string(),
+                        (false, Some(r)) => format!(" ({r})"),
+                        (false, None) => String::new(),
+                    };
+                    (Kind::Replace, format!("{}: replacing{why}", who(node, descriptor, None)))
+                },
+                Event::Planned { .. } | Event::Demanded { .. } | Event::Deposed { .. } | Event::Restored { .. } => {
+                    return;
+                },
+                Event::Started { node, descriptor, action, instance } => {
+                    started.insert((node.clone(), *action, *instance), Instant::now());
+                    let (kind, verb) = match action {
+                        Op::Create => (Kind::Create, "creating"),
+                        Op::Update => (Kind::Update, "updating"),
+                        Op::Delete => (Kind::Delete, "deleting"),
+                        Op::Refresh => (Kind::Context, "refreshing"),
+                        Op::Fetch => (Kind::Context, "fetching"),
+                        Op::Import => (Kind::Context, "importing"),
+                        Op::Expand => (Kind::Context, "expanding"),
+                    };
+                    (kind, format!("{}: {verb}", who(node, descriptor, *instance)))
+                },
+                Event::Created { node, descriptor, instance, .. } => {
+                    let took = took(started, node, Op::Create, None);
+                    (Kind::Create, format!("{}: created{took}", who(node, descriptor, Some(*instance))))
+                },
+                Event::Updated { node, descriptor, instance, .. } => {
+                    let took = took(started, node, Op::Update, Some(*instance));
+                    (Kind::Update, format!("{}: updated{took}", who(node, descriptor, Some(*instance))))
+                },
+                Event::Deleted { node, descriptor, instance } => {
+                    let took = took(started, node, Op::Delete, Some(*instance));
+                    (Kind::Delete, format!("{}: deleted{took}", who(node, descriptor, Some(*instance))))
+                },
+                Event::Refreshed { node, descriptor, instance, drifted } => {
+                    let took = took(started, node, Op::Refresh, Some(*instance));
+                    let who = who(node, descriptor, Some(*instance));
+                    if *drifted {
+                        (Kind::Update, format!("{who}: refreshed{took}, drifted"))
+                    } else {
+                        (Kind::Context, format!("{who}: refreshed{took}"))
+                    }
+                },
+                Event::Vanished { node, descriptor, instance } => {
+                    let took = took(started, node, Op::Refresh, Some(*instance));
+                    (Kind::Delete, format!("{}: vanished{took}", who(node, descriptor, Some(*instance))))
+                },
+                Event::Imported { node, descriptor, instance } => {
+                    let took = took(started, node, Op::Import, None);
+                    (Kind::Context, format!("{}: imported{took}", who(node, descriptor, Some(*instance))))
+                },
+                Event::Failed { node, descriptor, action, instance, error } => {
+                    let took = took(started, node, *action, *instance);
+                    (
+                        Kind::Failure,
+                        format!(
+                            "{}: {action} failed{took}: {}",
+                            who(node, descriptor, *instance),
+                            error.replace('\n', "\n    ")
+                        ),
+                    )
+                },
+                Event::Forgot { node, descriptor } => {
+                    (Kind::Context, format!("{}: forgotten", who(node, descriptor, None)))
+                },
+            };
+            let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) % 86400;
+            let clock = format!("{:02}:{:02}:{:02}Z [{running} running]", secs / 3600, secs / 60 % 60, secs % 60);
+            let clock = if color {
+                format!("\x1b[2m{clock}\x1b[0m")
             } else {
-                eprintln!("[{in_progress} in progress] {event}");
-            }
+                clock
+            };
+            eprintln!("{clock} {}", kind.paint(&format!("{} {text}", kind.sign()), color));
         });
     }
 }
@@ -219,4 +260,24 @@ impl fmt::Debug for Log {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return f.write_str("Log");
     }
+}
+
+fn took(
+    started: &mut HashMap<(NodeId, Op, Option<InstanceId>), Instant>,
+    node: &NodeId,
+    action: Op,
+    instance: Option<InstanceId>,
+) -> String {
+    let Some(at) = started.remove(&(node.clone(), action, instance)) else {
+        return String::new();
+    };
+    let d: Duration = at.elapsed();
+    let secs = d.as_secs();
+    return if secs < 60 {
+        format!(" in {:.1}s", d.as_secs_f64())
+    } else if secs < 3600 {
+        format!(" in {}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!(" in {}h{:02}m", secs / 3600, secs / 60 % 60)
+    };
 }

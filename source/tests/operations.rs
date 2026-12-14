@@ -191,12 +191,12 @@ async fn diff_changes_carry_typed_nested_paths_with_before_and_after() {
         }
     }), "hunter3")), &state, &reg).await.unwrap();
     let [Action::Update { changes, .. }] = report.actions.as_slice() else {
-        panic!("{report}");
+        panic!("{report:?}");
     };
     assert_eq!(changes, &vec![Change {
         path: Path::from(["auth", "password"]),
-        before: Some(json!("<redacted>").into()),
-        after: Some(json!("<redacted>").into()),
+        before: Some(Value::Redacted(Hash(String::new()))),
+        after: Some(Value::Redacted(Hash(String::new()))),
         sensitive: true,
     }, Change {
         path: Path::from(["spec", "labels", "new"]),
@@ -241,7 +241,7 @@ async fn diff_fails_on_a_reference_to_an_output_that_does_not_exist() {
 }
 
 async fn diff_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {
-    return diff(graph, state, reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    return diff(graph, state, reg).await.unwrap().actions.iter().map(compact).collect();
 }
 
 #[tokio::test]
@@ -277,7 +277,6 @@ async fn diff_matches_apply_for_update_replace_and_delete() {
             "delete net (net)#1",
             "delete old (old)#2",
             "delete vm (vm)#3",
-            "forget old (old)",
             r#"replace net (net)#1 {"cidr":"10/8","size":1}; changed: cidr: (none) -> "10/8""#,
             r#"replace vm (vm)#3 {"image":"a","net":{"$unknown":true},"size":2}; changed: net: "net-1" -> {"$unknown":true}, size: 1 -> 2"#,
         ]
@@ -286,17 +285,17 @@ async fn diff_matches_apply_for_update_replace_and_delete() {
     assert!(pos("replace net") < pos("replace vm"));
     assert!(pos("replace vm") < pos("delete vm"));
     assert!(pos("delete vm") < pos("delete net"), "the old vm is a strong dependent of net");
-    assert_eq!(pos("forget old"), lines.len() - 1);
+    assert!(!lines.iter().any(|l| l.starts_with("forget")), "a deleted node is not also listed as forgotten");
     let before = state.clone();
     let report = run(&g2, &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         created: 2,
         deleted: 3,
-        forgotten: 1,
+        forgotten: 0,
         ..Default::default()
     });
     assert_eq!(cloud.take_log().len(), 5);
-    assert_eq!(diff(&g2, &before, &reg).await.unwrap().actions.len(), 6);
+    assert_eq!(diff(&g2, &before, &reg).await.unwrap().actions.len(), 5);
 }
 
 #[tokio::test]
@@ -558,7 +557,7 @@ async fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
     cloud.take_log();
     let opts = Options::default().replace(NodeId::new("net"));
     let lines: Vec<String> =
-        diff_with(&g, &state, &reg, &opts).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+        diff_with(&g, &state, &reg, &opts).await.unwrap().actions.iter().map(compact).collect();
     assert_eq!(lines[0], r#"replace net (net)#1 {"size":1}; changed:  (forced)"#);
     assert!(lines[1].starts_with("replace vm (vm)#2"), "vm holds net's id with replace policy: {lines:?}");
     assert_eq!(lines.len(), 4);
@@ -576,7 +575,10 @@ async fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
         node,
         plan,
         ..
-    } if node.to_string() == "net" && plan == "replace (forced)")));
+    } if node.to_string() == "net" && * plan == Intent:: Replace {
+        forced: true,
+        reason: None
+    })));
     assert_eq!(state.current(&NodeId::new("net")).unwrap().outputs["id"], json!("net-3"));
     assert_eq!(state.current(&NodeId::new("vm")).unwrap().inputs["net"], json!("net-3"));
     assert!(
@@ -592,7 +594,7 @@ async fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
             .unwrap()
             .actions
             .iter()
-            .map(|a| a.to_string())
+            .map(compact)
             .collect();
     assert!(lines[0].starts_with("create vm"), "{lines:?}");
 }
@@ -886,7 +888,7 @@ async fn refresh_drops_vanished_instances_and_apply_recreates_them() {
     assert_eq!(report, RefreshReport {
         refreshed: 1,
         vanished: 1,
-        forgotten: 1,
+        forgotten: 0,
         ..Default::default()
     });
     assert!(state.node(&NodeId::new("vm")).is_none());
@@ -1031,7 +1033,7 @@ fn reports_read_as_counts_in_a_fixed_order() {
         deleted: 3,
         forgotten: 0,
     };
-    assert_eq!(report.to_string(), "created 2, updated 1, deleted 3, forgot 0");
+    assert_eq!(report.to_string(), "created 2, updated 1, deleted 3");
     assert_eq!(Report::default().to_string(), "no changes");
     let refreshed = RefreshReport {
         refreshed: 5,
@@ -1136,7 +1138,7 @@ async fn sanitized_state_hides_secrets_but_still_diffs() {
     assert_eq!(lines.len(), 2);
     assert_eq!(
         lines[0],
-        r#"replace db (db)#1 {"name":"main","password":"<redacted>"}; changed: password: "<redacted>" -> "<redacted>""#
+        r#"replace db (db)#1 {"name":"main","password":{"$redacted":""}}; changed: password: {"$redacted":""} -> {"$redacted":""}"#
     );
     assert!(cloud.take_log().len() == 1, "only the initial create");
     let again = reload(&public);
@@ -1234,7 +1236,17 @@ async fn update_refused_by_provider_escalates_to_replacement() {
     assert_eq!(log[0], "refuse-update vm");
     assert!(log.contains(&r#"create vm {"image":"a","net":"net-1","size":2}"#.to_string()));
     assert!(log.contains(&"delete vm-2".to_string()));
-    assert!(events.iter().any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider"))));
+    assert!(
+        events
+            .iter()
+            .any(
+                |e| matches!(
+                    e,
+                    Event::Planned { plan: Intent::Replace { reason: Some(r), .. }, .. }
+                    if r.starts_with("provider")
+                )
+            )
+    );
     let ns = state.node(&NodeId::new("vm")).unwrap();
     assert!(ns.previous.is_empty());
     assert_eq!(ns.current.as_ref().unwrap().outputs["id"], json!("vm-3"));

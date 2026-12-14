@@ -17,6 +17,7 @@ use {
         },
         observe::{
             Event,
+            Intent,
             Log,
         },
         resource::{
@@ -38,6 +39,7 @@ use {
         },
         value::{
             Expr,
+            Hash,
             Path,
             Pattern,
             Value,
@@ -101,6 +103,7 @@ pub(super) struct Engine<'a> {
     pub refresh_report: RefreshReport,
     pub refreshed: BTreeSet<InstanceId>,
     pub registry: &'a Registry,
+    removed: BTreeSet<NodeId>,
     pub report: Report,
     pub salt: String,
     schemas: HashMap<TypeId, Schema>,
@@ -308,7 +311,10 @@ impl<'a> Engine<'a> {
         self.log(Event::Planned {
             node: n.clone(),
             descriptor: descriptor,
-            plan: format!("replace ({why})"),
+            plan: Intent::Replace {
+                forced: false,
+                reason: Some(why.to_string()),
+            },
         });
         self.ensure_deposed(n);
         self.touch(n);
@@ -357,6 +363,9 @@ impl<'a> Engine<'a> {
         let dead: Vec<NodeId> = self.state.nodes.keys().filter(|id| !live.contains(id)).cloned().collect();
         for id in dead {
             let ns = self.state.nodes.remove(&id).unwrap();
+            if self.removed.contains(&id) {
+                continue;
+            }
             self.report.forgotten += 1;
             self.actions.push(Action::Forget {
                 node: id.clone(),
@@ -652,6 +661,7 @@ impl<'a> Engine<'a> {
             redaction: redaction,
             salt: salt,
             refreshed: BTreeSet::new(),
+            removed: BTreeSet::new(),
             report: Report::default(),
             refresh_report: RefreshReport::default(),
             actions: Vec::new(),
@@ -838,11 +848,13 @@ impl<'a> Engine<'a> {
                             w.plan = Some(plan);
                             w.changed = Vec::new();
                             w.forced = false;
-                            self.log(Event::Planned {
-                                node: n.clone(),
-                                descriptor: def.descriptor.clone(),
-                                plan: plan.to_string(),
-                            });
+                            if let Some(intent) = plan.intent(false) {
+                                self.log(Event::Planned {
+                                    node: n.clone(),
+                                    descriptor: def.descriptor.clone(),
+                                    plan: intent,
+                                });
+                            }
                             self.touch(n);
                             return Ok(());
                         }
@@ -922,7 +934,7 @@ impl<'a> Engine<'a> {
                                         if c.sensitive {
                                             for v in [&mut c.before, &mut c.after].into_iter().flatten() {
                                                 if !v.is_unknown() {
-                                                    *v = Value::String("<redacted>".into());
+                                                    *v = Value::Redacted(Hash(String::new()));
                                                 }
                                             }
                                         }
@@ -965,16 +977,13 @@ impl<'a> Engine<'a> {
                         w.plan = Some(plan);
                         w.changed = effective;
                         w.forced = forced && plan == Plan::Replace;
-                        let shown = if forced && plan == Plan::Replace {
-                            format!("{plan} (forced)")
-                        } else {
-                            plan.to_string()
-                        };
-                        self.log(Event::Planned {
-                            node: n.clone(),
-                            descriptor: def.descriptor.clone(),
-                            plan: shown,
-                        });
+                        if let Some(intent) = plan.intent(forced) {
+                            self.log(Event::Planned {
+                                node: n.clone(),
+                                descriptor: def.descriptor.clone(),
+                                plan: intent,
+                            });
+                        }
                         self.ensure_deposed(n);
                         self.touch(n);
                         return Ok(());
@@ -1223,6 +1232,7 @@ impl<'a> Engine<'a> {
                                         instance: i,
                                     });
                                 }
+                                self.removed.insert(n.clone());
                                 self.log(Event::Deleted {
                                     node: n.clone(),
                                     descriptor: d,
@@ -1238,6 +1248,7 @@ impl<'a> Engine<'a> {
                                     self.index(n, &inst, false);
                                     self.state.nodes.get_mut(n).unwrap().take_instance(i);
                                     self.refresh_report.vanished += 1;
+                                    self.removed.insert(n.clone());
                                     self.log(Event::Vanished {
                                         node: n.clone(),
                                         descriptor: d,
@@ -1395,6 +1406,19 @@ pub(super) enum Plan {
 impl Plan {
     pub(super) fn acts(&self) -> bool {
         return !matches!(self, Plan::Clean | Plan::Fresh { dirty: false });
+    }
+
+    fn intent(&self, forced: bool) -> Option<Intent> {
+        return match self {
+            Plan::Clean | Plan::Fresh { dirty: false } => None,
+            Plan::Fresh { dirty: true } => Some(Intent::Create),
+            Plan::Update => Some(Intent::Update),
+            Plan::Expand => Some(Intent::Expand),
+            Plan::Replace => Some(Intent::Replace {
+                forced: forced,
+                reason: None,
+            }),
+        };
     }
 }
 

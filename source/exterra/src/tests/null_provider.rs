@@ -26,6 +26,33 @@ async fn binary() -> PathBuf {
     return bin;
 }
 
+#[test]
+fn downloads_need_a_full_provider_reference() {
+    let err = crate::download("hashicorp/null", &PathBuf::from("/nonexistent/null")).unwrap_err();
+    assert!(err.to_string().contains("is not `[registry/]namespace/name@version`"), "{err}");
+}
+
+#[tokio::test]
+async fn host_log_handlers_receive_classified_provider_output() {
+    let bin = binary().await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<crate::ProviderLog>::new()));
+    let host = Host::new_with_log(None, {
+        let seen = seen.clone();
+        let stderr = crate::log_stderr(crate::LogLevel::Error);
+        move |l: &crate::ProviderLog| {
+            seen.lock().unwrap().push(l.clone());
+            stderr(l);
+        }
+    }).unwrap();
+    host.describe("null", &bin, "null_resource").await.unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while seen.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|l| l.engine == "null" && l.level == crate::LogLevel::Info), "{seen:?}");
+}
+
 async fn import(
     graph: &Graph,
     state: &mut State,
@@ -88,13 +115,19 @@ async fn null_resource_lifecycle_through_exterra() {
     let g2 = Graph::new().root_node(null_node(json!({
         "a": "2"
     })));
-    let lines: Vec<String> =
-        diff(&g2, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
-    assert!(lines[0].starts_with("replace n (n)#1"), "{lines:?}");
-    assert!(lines[0].contains("changed: triggers/a"), "{lines:?}");
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    let planned = diff(&g2, &state, &reg).await.unwrap();
+    assert!(
+        matches!(&planned.actions[0], Action::Create {
+            node,
+            replaces: Some(InstanceId(1)),
+            changes,
+            ..
+        } if node == & NodeId:: new("n") && changes.iter().any(|c| c.path.to_string().starts_with("triggers/a"))),
+        "{planned:?}"
+    );
+    assert_eq!(planned.actions.len(), 2, "{planned:?}");
     let forced = diff_with(&g1, &state, &reg, &Options::default().replace(NodeId::new("n"))).await.unwrap();
-    assert!(forced.actions[0].to_string().ends_with("(forced)"), "{forced}");
+    assert!(matches!(forced.actions[0], Action::Create { forced: true, .. }), "{forced:?}");
     let events = Collect::default();
     let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).await.unwrap();
     assert_eq!(report, Report {
@@ -106,7 +139,13 @@ async fn null_resource_lifecycle_through_exterra() {
         events
             .events()
             .iter()
-            .any(|e| matches!(e, Event::Planned { plan, .. } if plan.starts_with("replace (provider")))
+            .any(
+                |e| matches!(
+                    e,
+                    Event::Planned { plan: Intent::Replace { reason: Some(r), .. }, .. }
+                    if r.starts_with("provider")
+                )
+            )
     );
     let second = state.current(&NodeId::new("n")).unwrap();
     assert_ne!(second.outputs["id"], json!(first_id));
@@ -121,7 +160,7 @@ async fn null_resource_lifecycle_through_exterra() {
     let report = apply(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 1,
-        forgotten: 1,
+        forgotten: 0,
         ..Default::default()
     });
     assert!(state.nodes.is_empty());
@@ -228,7 +267,7 @@ async fn terraform_state_is_adopted_without_changes() {
         strong: true,
     }]);
     let plan = adastra::diff(&graph, &state, &reg).await.unwrap();
-    assert!(plan.is_empty(), "{plan}");
+    assert!(plan.is_empty(), "{plan:?}");
     let again =
         crate::adopt(&graph, std::mem::take(&mut state), &reg, &tfstate, &addresses, &opts)
             .await

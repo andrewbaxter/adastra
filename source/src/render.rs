@@ -1,0 +1,205 @@
+use {
+    crate::{
+        apply::{
+            Action,
+            Change,
+            DiffReport,
+        },
+        node::NodeId,
+        state::InstanceId,
+        value::{
+            Seg,
+            Value,
+        },
+    },
+    std::fmt::Write,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Context,
+    Create,
+    Delete,
+    Failure,
+    Replace,
+    Update,
+}
+
+impl Kind {
+    pub fn paint(self, text: &str, color: bool) -> String {
+        let code = match self {
+            Kind::Context => return text.to_string(),
+            Kind::Create => "32",
+            Kind::Delete => "31",
+            Kind::Failure => "1;31",
+            Kind::Replace => "35",
+            Kind::Update => "33",
+        };
+        if !color {
+            return text.to_string();
+        }
+        return format!("\x1b[{code}m{text}\x1b[0m");
+    }
+
+    pub fn sign(self) -> char {
+        return match self {
+            Kind::Context => ' ',
+            Kind::Create => '+',
+            Kind::Delete => '-',
+            Kind::Failure => '!',
+            Kind::Replace => '±',
+            Kind::Update => '~',
+        };
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub kind: Kind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lines(pub Vec<Line>);
+
+impl Lines {
+    fn changes(&mut self, changes: &[Change]) {
+        let mut sorted: Vec<&Change> = changes.iter().collect();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut shown: &[Seg] = &[];
+        for c in sorted {
+            let (parents, label) = match c.path.0.split_last() {
+                Some((last, parents)) => (parents, Some(last.to_string())),
+                None => (&[][..], None),
+            };
+            let common = shown.iter().zip(parents).take_while(|(a, b)| a == b).count();
+            for (i, s) in parents.iter().enumerate().skip(common) {
+                self.push(Kind::Context, format!("{}{s}:", "  ".repeat(2 + i)));
+            }
+            shown = parents;
+            if let Some(before) = &c.before {
+                self.value(Kind::Delete, 2 + parents.len(), label.clone(), before);
+            }
+            if let Some(after) = &c.after {
+                self.value(Kind::Create, 2 + parents.len(), label, after);
+            }
+        }
+    }
+
+    pub fn diff(report: &DiffReport) -> Lines {
+        let mut out = Lines::default();
+        if report.actions.is_empty() {
+            out.push(Kind::Context, "no changes".to_string());
+        }
+        for (i, action) in report.actions.iter().enumerate() {
+            if i > 0 {
+                out.push(Kind::Context, String::new());
+            }
+            match action {
+                Action::Create { node, descriptor, inputs, changes, replaces: None, forced: false } if
+                    changes.is_empty() => {
+                    out.push(Kind::Create, format!("{}: create", who(node, descriptor, None)));
+                    out.value(Kind::Create, 2, None, inputs);
+                },
+                Action::Create { node, descriptor, changes, replaces, forced, .. } => {
+                    let forced = if *forced {
+                        " (forced)"
+                    } else {
+                        ""
+                    };
+                    out.push(Kind::Replace, format!("{}: replace{forced}", who(node, descriptor, *replaces)));
+                    out.changes(changes);
+                },
+                Action::Update { node, descriptor, instance, changes, .. } => {
+                    out.push(Kind::Update, format!("{}: update", who(node, descriptor, Some(*instance))));
+                    out.changes(changes);
+                },
+                Action::Delete { node, descriptor, instance } => {
+                    out.push(Kind::Delete, format!("{}: delete", who(node, descriptor, Some(*instance))));
+                },
+                Action::Forget { node, descriptor } => {
+                    out.push(Kind::Context, format!("{}: forget", who(node, descriptor, None)));
+                },
+            }
+        }
+        return out;
+    }
+
+    pub fn markdown(&self) -> String {
+        return format!("```diff\n{}```\n", self.text(false));
+    }
+
+    pub fn push(&mut self, kind: Kind, text: String) {
+        self.0.push(Line {
+            kind: kind,
+            text: text,
+        });
+    }
+
+    pub fn text(&self, color: bool) -> String {
+        let mut out = String::new();
+        for line in &self.0 {
+            if line.text.is_empty() {
+                out.push('\n');
+            } else {
+                writeln!(out, "{}", line.kind.paint(&format!("{} {}", line.kind.sign(), line.text), color)).unwrap();
+            }
+        }
+        return out;
+    }
+
+    pub fn value(&mut self, kind: Kind, depth: usize, label: Option<String>, v: &Value) {
+        let pad = "  ".repeat(depth);
+        let leaf = match v {
+            Value::Null => Some("null".to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::String(s) => Some(serde_json::to_string(s).expect("a string serializes")),
+            Value::Unknown => Some("(known after apply)".to_string()),
+            Value::Redacted(_) => Some("(sensitive)".to_string()),
+            Value::Expired(_) => Some("(expired)".to_string()),
+            Value::Object(m) if m.is_empty() => Some("{}".to_string()),
+            Value::Array(a) if a.is_empty() => Some("[]".to_string()),
+            Value::Object(_) | Value::Array(_) => None,
+        };
+        if let Some(leaf) = leaf {
+            self.push(kind, match label {
+                Some(l) => format!("{pad}{l}: {leaf}"),
+                None => format!("{pad}{leaf}"),
+            });
+            return;
+        }
+        let depth = match label {
+            Some(l) => {
+                self.push(kind, format!("{pad}{l}:"));
+                depth + 1
+            },
+            None => depth,
+        };
+        match v {
+            Value::Object(m) => {
+                for (k, c) in m {
+                    self.value(kind, depth, Some(k.clone()), c);
+                }
+            },
+            Value::Array(a) => {
+                for (i, c) in a.iter().enumerate() {
+                    self.value(kind, depth, Some(i.to_string()), c);
+                }
+            },
+            _ => unreachable!("scalars are leaves"),
+        }
+    }
+}
+
+pub fn who(node: &NodeId, descriptor: &str, instance: Option<InstanceId>) -> String {
+    let id = match instance {
+        Some(i) => format!("{node} {i}"),
+        None => node.to_string(),
+    };
+    return if descriptor.is_empty() {
+        id
+    } else {
+        format!("{descriptor} ({id})")
+    };
+}

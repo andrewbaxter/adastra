@@ -338,7 +338,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let (state, _) = store.load().await?;
     for id in &addresses {
         if let Some(a) = state.current(id) {
-            println!("{id}: {}", a.outputs["address"]);
+            println!("{id}: {}", a.outputs["address"].as_str().unwrap_or("(unknown)"));
         }
     }
     return Ok(());

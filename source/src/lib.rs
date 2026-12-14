@@ -19,6 +19,7 @@ mod inline;
 pub mod node;
 pub mod observe;
 pub mod refs;
+pub mod render;
 pub mod resource;
 #[cfg(feature = "s3")]
 pub mod s3;
@@ -75,6 +76,7 @@ pub use {
     observe::{
         Collect,
         Event,
+        Intent,
         Log,
     },
     refs::{

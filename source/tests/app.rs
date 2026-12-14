@@ -41,6 +41,25 @@ async fn a_held_lock_stops_other_runs_until_unlocked() {
     run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
     store.lock("next").await.unwrap();
 }
+struct Broken;
+
+impl ResourceType for Broken {
+    async fn create(&self, _ctx: &OpContext, _inputs: &Json) -> Result<Created, OpError> {
+        return Err(OpError::Failed("quota exceeded\nsecond line".into()));
+    }
+
+    async fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        return Ok(());
+    }
+
+    fn schema(&self) -> Schema {
+        return Schema::new().input(Pattern::root(), ChangePolicy::Update);
+    }
+
+    async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
+        return Err(OpError::Failed("quota exceeded".into()));
+    }
+}
 
 #[tokio::test]
 async fn commands_apply_refresh_and_destroy_through_the_store() {
@@ -73,6 +92,29 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
     assert!(live.lock().unwrap().is_empty());
     let (state, _) = store.load().await.unwrap();
     assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn failed_operations_are_summarized_once_the_run_ends() {
+    let mut registry = Registry::new();
+    registry.register_untyped(TypeId::new("broken"), Broken).unwrap();
+    let graph =
+        Graph::new()
+            .root_node(
+                NodeDef::new(NodeId::new("a"), "a", TypeId::new("broken"), Expr::map([("size", Expr::lit(1))])),
+            )
+            .root_node(
+                NodeDef::new(NodeId::new("b"), "b", TypeId::new("broken"), Expr::map([("size", Expr::lit(2))])),
+            );
+    let store = FileStore::new(scratch("failed"));
+    let options = Options::default().log(Log::silent());
+    let err = run(Command::Apply, &graph, &registry, &store, &options).await.unwrap_err();
+    let Error::Failed { count } = err else {
+        panic!("{err:?}");
+    };
+    assert!((1 ..= 2).contains(&count), "{count}");
+    assert_eq!(err.to_string(), format!("operations failed: {count}"));
+    store.lock("next").await.unwrap();
 }
 
 #[tokio::test]

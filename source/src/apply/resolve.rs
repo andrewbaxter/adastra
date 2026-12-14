@@ -21,6 +21,7 @@ use {
         },
         value::{
             Expr,
+            Hash,
             Path,
             Reference,
             Seg,
@@ -248,7 +249,7 @@ impl Engine<'_> {
         let mut out = inputs.clone();
         for (p, v) in inputs.leaves() {
             if self.sensitive_at(def, &p) && !v.is_marker() {
-                out.set(&p, Value::String("<redacted>".into()));
+                out.set(&p, Value::Redacted(Hash(String::new())));
             }
         }
         return out;

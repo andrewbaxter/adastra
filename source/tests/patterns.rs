@@ -305,7 +305,7 @@ async fn descriptor_changes_are_free_and_recorded() {
     }), &mut state, &reg).await;
     assert_eq!(r.unwrap(), Report::default());
     assert_eq!(state.node(&NodeId::new("vm")).unwrap().def.descriptor, "new");
-    assert!(events.iter().any(|e| matches!(e, Event::Planned { descriptor, .. } if descriptor == "new")));
+    assert!(!events.iter().any(|e| matches!(e, Event::Planned { .. })), "{events:?}");
 }
 
 #[tokio::test]
@@ -338,7 +338,7 @@ async fn empty_graph_tears_down_in_reverse_holding_order() {
     let report = run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 3,
-        forgotten: 3,
+        forgotten: 0,
         ..Default::default()
     });
     assert_eq!(cloud.take_log(), vec!["delete c-3", "delete b-2", "delete a-1"]);
@@ -374,13 +374,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
     assert_eq!(run(&pool(&["a", "b"], 1), &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
     let lines: Vec<String> =
-        diff(&pool(&["a", "b", "c"], 1), &state, &reg)
-            .await
-            .unwrap()
-            .actions
-            .iter()
-            .map(|a| a.to_string())
-            .collect();
+        diff(&pool(&["a", "b", "c"], 1), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[0].starts_with("create pool/c"), "{lines:?}");
     assert!(lines[1].starts_with("replace lb"), "{lines:?}");
@@ -398,7 +392,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
         updated: 1,
         created: 1,
         deleted: 3,
-        forgotten: 2,
+        forgotten: 0,
     });
     let log = cloud.take_log();
     assert_eq!(log[0], r#"update pool/a {"size":2}"#, "{log:?}");
@@ -407,7 +401,7 @@ async fn expander_fans_out_into_children_and_reexpands_incrementally() {
     let report = run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 2,
-        forgotten: 3,
+        forgotten: 0,
         ..Default::default()
     });
     let log = cloud.take_log();
@@ -442,8 +436,7 @@ async fn expander_with_unknown_inputs_leaves_children_alone_in_diffs() {
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create net {"image":"a"}"#, r#"create pool/net-1 {"size":1}"#]);
-    let lines: Vec<String> =
-        diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> = diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert_eq!(lines.len(), 2, "replace net and delete the old one; children unknown: {lines:?}");
     assert!(lines.iter().all(|l| !l.contains("pool/")), "{lines:?}");
     let report = run(&mk("b"), &mut state, &reg).await.unwrap();
@@ -660,7 +653,7 @@ async fn removing_a_node_from_the_graph_deletes_it() {
     let report = run(&Graph::new().root_node(thing("a")), &mut state, &reg).await.unwrap();
     assert_eq!(report, Report {
         deleted: 1,
-        forgotten: 1,
+        forgotten: 0,
         ..Default::default()
     });
     assert_eq!(cloud.take_log(), vec!["delete b-2"]);
@@ -816,9 +809,7 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
         Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
         _ => None,
     }).unwrap();
-    assert_eq!(created_vm, json!({
-        "token": "<redacted>"
-    }));
+    assert_eq!(created_vm, Value::Object([("token".to_string(), Value::Redacted(Hash(String::new())))].into()));
     let mut state = reload(&state);
     assert_eq!(run(&graph, &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());
@@ -827,7 +818,7 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
     assert_eq!(report, Report {
         created: 1,
         deleted: 2,
-        forgotten: 2,
+        forgotten: 0,
         ..Default::default()
     });
     assert_eq!(

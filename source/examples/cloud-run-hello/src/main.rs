@@ -326,7 +326,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let store = FileStore::new("state.json");
     run(command, &graph(), &registry, &store, &Options::default()).await?;
     if let Some(s) = store.load().await?.0.current(&id::service()) {
-        println!("Service URL: {}", s.outputs["uri"]);
+        println!("Service URL: {}", s.outputs["uri"].as_str().unwrap_or("(unknown)"));
     }
     return Ok(());
 }

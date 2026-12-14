@@ -1044,12 +1044,6 @@ impl Default for Value {
     }
 }
 
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return f.write_str(&serde_json::to_string(self).expect("a value serializes"));
-    }
-}
-
 impl From<Json> for Value {
     fn from(v: Json) -> Value {
         return match v {
@@ -1125,7 +1119,7 @@ impl std::ops::IndexMut<&str> for Value {
             *self = Value::Object(BTreeMap::new());
         }
         let Value::Object(m) = self else {
-            panic!("cannot index {self} by key");
+            panic!("cannot index {self:?} by key");
         };
         return m.entry(key.to_string()).or_insert(Value::Null);
     }

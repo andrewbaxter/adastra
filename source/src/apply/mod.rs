@@ -72,47 +72,6 @@ pub enum Action {
     },
 }
 
-impl fmt::Display for Action {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn who(node: &NodeId, d: &str) -> String {
-            return if d.is_empty() {
-                node.to_string()
-            } else {
-                format!("{node} ({d})")
-            };
-        }
-
-        fn paths(cs: &[Change]) -> String {
-            return cs.iter().map(Change::to_string).collect::<Vec<_>>().join(", ");
-        }
-
-        return match self {
-            Action::Create { node, descriptor, inputs, changes, replaces: None, forced: false } if
-                changes.is_empty() => {
-                write!(f, "create {} {inputs}", who(node, descriptor))
-            },
-            Action::Create { node, descriptor, inputs, changes, replaces, forced } => {
-                write!(f, "replace {}", who(node, descriptor))?;
-                if let Some(i) = replaces {
-                    write!(f, "{i}")?;
-                }
-                write!(f, " {inputs}; changed: {}", paths(changes))?;
-                if *forced {
-                    write!(f, " (forced)")?;
-                }
-                Ok(())
-            },
-            Action::Update { node, descriptor, instance, inputs, changes } => {
-                write!(f, "update {}{instance} {inputs}; changed: {}", who(node, descriptor), paths(changes))
-            },
-            Action::Delete { node, descriptor, instance } => {
-                write!(f, "delete {}{instance}", who(node, descriptor))
-            },
-            Action::Forget { node, descriptor } => write!(f, "forget {}", who(node, descriptor)),
-        };
-    }
-}
-
 pub async fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<Report> {
     return apply_with(graph, state, registry, &Options::default()).await;
 }
@@ -185,24 +144,6 @@ pub struct Change {
     pub sensitive: bool,
 }
 
-impl fmt::Display for Change {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn side(v: &Option<Value>) -> String {
-            return match v {
-                Some(v) => v.to_string(),
-                None => "(none)".to_string(),
-            };
-        }
-
-        if self.path.is_empty() {
-            f.write_str("<root>")?;
-        } else {
-            write!(f, "{}", self.path)?;
-        }
-        return write!(f, ": {} -> {}", side(&self.before), side(&self.after));
-    }
-}
-
 #[derive(Clone)]
 pub struct Checkpoint(Arc<dyn Fn(&State) + Send + Sync>);
 
@@ -227,6 +168,15 @@ pub enum Closure {
     Dependencies,
     Dependents,
     Exact,
+}
+
+fn counts(f: &mut fmt::Formatter<'_>, counts: &[(&str, usize)]) -> fmt::Result {
+    let shown: Vec<String> =
+        counts.iter().filter(|(_, n)| *n > 0).map(|(what, n)| format!("{what} {n}")).collect();
+    if shown.is_empty() {
+        return f.write_str("no changes");
+    }
+    return f.write_str(&shown.join(", "));
 }
 
 pub async fn diff(graph: &Graph, state: &State, registry: &Registry) -> Result<DiffReport, ApplyError> {
@@ -275,18 +225,6 @@ pub struct DiffReport {
 impl DiffReport {
     pub fn is_empty(&self) -> bool {
         return self.actions.is_empty();
-    }
-}
-
-impl fmt::Display for DiffReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.actions.is_empty() {
-            return f.write_str("no changes");
-        }
-        for a in &self.actions {
-            writeln!(f, "{a}")?;
-        }
-        return Ok(());
     }
 }
 
@@ -498,16 +436,14 @@ pub struct RefreshReport {
 
 impl fmt::Display for RefreshReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if *self == RefreshReport::default() {
-            return f.write_str("no changes");
-        }
-        return write!(
+        return counts(
             f,
-            "refreshed {}, drifted {}, vanished {}, forgot {}",
-            self.refreshed,
-            self.drifted,
-            self.vanished,
-            self.forgotten
+            &[
+                ("refreshed", self.refreshed),
+                ("drifted", self.drifted),
+                ("vanished", self.vanished),
+                ("forgot", self.forgotten),
+            ],
         );
     }
 }
@@ -522,16 +458,14 @@ pub struct Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if *self == Report::default() {
-            return f.write_str("no changes");
-        }
-        return write!(
+        return counts(
             f,
-            "created {}, updated {}, deleted {}, forgot {}",
-            self.created,
-            self.updated,
-            self.deleted,
-            self.forgotten
+            &[
+                ("created", self.created),
+                ("updated", self.updated),
+                ("deleted", self.deleted),
+                ("forgot", self.forgotten),
+            ],
         );
     }
 }

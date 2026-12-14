@@ -119,7 +119,7 @@ pub(crate) fn salted_hash(salt: &str, v: &Value) -> Hash {
     let mut h = Sha256::new();
     h.update(salt.as_bytes());
     h.update(b"\n");
-    h.update(v.to_string().as_bytes());
+    h.update(serde_json::to_string(v).expect("a value serializes").as_bytes());
     return Hash(hex(&h.finalize()));
 }
 

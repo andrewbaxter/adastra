@@ -13,6 +13,15 @@ use {
         },
         error::ApplyError,
         graph::Graph,
+        observe::{
+            Event,
+            Log,
+        },
+        render::{
+            Kind,
+            Lines,
+            who,
+        },
         resource::Registry,
         state::State,
         store::{
@@ -21,11 +30,15 @@ use {
             encode,
         },
     },
-    std::sync::{
-        Arc,
-        atomic::{
-            AtomicBool,
-            Ordering,
+    std::{
+        io::IsTerminal,
+        sync::{
+            Arc,
+            Mutex,
+            atomic::{
+                AtomicBool,
+                Ordering,
+            },
         },
     },
 };
@@ -56,6 +69,10 @@ pub enum Error {
         #[from]
         ApplyError,
     ),
+    #[error("operations failed: {count}")]
+    Failed {
+        count: usize,
+    },
     #[error("{source}; the state was written to {} instead", .fallback.display())]
     Saved {
         fallback: std::path::PathBuf,
@@ -66,9 +83,9 @@ pub enum Error {
         #[from]
         StoreError,
     ),
-    #[error("{source}; writing the state to {fallback} also failed, so it was printed above")]
+    #[error("{source}; writing a copy of the state also failed ({attempts}), so this run's state changes are lost")]
     Unsaved {
-        fallback: String,
+        attempts: String,
         source: StoreError,
     },
 }
@@ -84,7 +101,12 @@ pub async fn run(
         Command::Unlock => return Ok(store.unlock().await?),
         Command::Diff => {
             let (state, _) = store.load().await?;
-            println!("{}", diff_with(graph, &state, registry, options).await?);
+            let lines = Lines::diff(&diff_with(graph, &state, registry, options).await?);
+            if std::io::stdout().is_terminal() {
+                print!("{}", lines.text(std::env::var_os("NO_COLOR").is_none()));
+            } else {
+                print!("{}", lines.markdown());
+            }
             return Ok(());
         },
         Command::Apply | Command::Destroy | Command::Refresh => { },
@@ -112,6 +134,27 @@ pub async fn run(
             }
         });
         let (snapshots, mut latest) = tokio::sync::watch::channel(None::<State>);
+        let failures = Arc::new(Mutex::new(Lines::default()));
+        let user_log = options.log.clone();
+        options.log = Log::new({
+            let failures = failures.clone();
+            move |event, running| {
+                if let Event::Failed { node, descriptor, action, instance, error } = event {
+                    failures
+                        .lock()
+                        .unwrap()
+                        .push(
+                            Kind::Failure,
+                            format!(
+                                "{}: {action} failed: {}",
+                                who(node, descriptor, *instance),
+                                error.replace('\n', "\n    ")
+                            ),
+                        );
+                }
+                user_log.event(event, running);
+            }
+        });
         let user = options.checkpoint.take();
         options.checkpoint = Some(Checkpoint::new(move |state| {
             if let Some(c) = &user {
@@ -155,33 +198,49 @@ pub async fn run(
         let saved = match store.save(&state, &revision).await {
             Ok(_) => Ok(()),
             Err(source) => {
-                let fallback = std::path::PathBuf::from(format!("errored-state-{}.json", std::process::id()));
-                Err(match tokio::fs::write(&fallback, encode(&state)).await {
-                    Ok(()) => Error::Saved {
+                let name = format!("errored-state-{}.json", std::process::id());
+                let mut attempts = Vec::new();
+                let mut fallback = None;
+                for dir in [std::path::PathBuf::from("."), std::env::temp_dir()] {
+                    let path = dir.join(&name);
+                    match tokio::fs::write(&path, encode(&state)).await {
+                        Ok(()) => {
+                            fallback = Some(path);
+                            break;
+                        },
+                        Err(e) => attempts.push(format!("{}: {e}", path.display())),
+                    }
+                }
+                Err(match fallback {
+                    Some(fallback) => Error::Saved {
                         fallback: fallback,
                         source: source,
                     },
-                    Err(e) => {
-                        eprintln!("{}", String::from_utf8_lossy(&encode(&state)));
-                        Error::Unsaved {
-                            fallback: format!("{}: {e}", fallback.display()),
-                            source: source,
-                        }
+                    None => Error::Unsaved {
+                        attempts: attempts.join("; "),
+                        source: source,
                     },
                 })
             },
         };
-        return match (result, saved) {
-            (Ok(summary), Ok(())) => {
+        let failures = std::mem::take(&mut *failures.lock().unwrap());
+        if !failures.0.is_empty() {
+            let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+            eprint!("\nFailed:\n{}", failures.text(color));
+        }
+        let result = match result {
+            Ok(summary) => {
                 println!("{summary}");
                 Ok(())
             },
-            (Err(e), Ok(())) => Err(Error::Apply(e)),
-            (result, Err(e)) => {
-                match result {
-                    Ok(summary) => println!("{summary}"),
-                    Err(a) => eprintln!("{a}"),
-                }
+            Err(_) if !failures.0.is_empty() => Err(Error::Failed { count: failures.0.len() }),
+            Err(e) => Err(Error::Apply(e)),
+        };
+        return match (result, saved) {
+            (result, Ok(())) => result,
+            (Ok(()), Err(e)) => Err(e),
+            (Err(a), Err(e)) => {
+                eprintln!("{a}");
                 Err(e)
             },
         };

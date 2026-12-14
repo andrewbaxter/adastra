@@ -512,7 +512,7 @@ async fn refresh_and_import_go_through_typed_observed() {
     }));
     let actions = diff(&g, &state, &reg).await.unwrap();
     assert_eq!(actions.actions.len(), 1, "{actions:?}");
-    assert!(actions.actions[0].to_string().contains("update"), "{actions:?}");
+    assert!(matches!(actions.actions[0], Action::Update { .. }), "{actions:?}");
     buckets.live.lock().unwrap().clear();
     let report = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(report.vanished, 1);

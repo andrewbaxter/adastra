@@ -5,9 +5,12 @@ use {
     },
     crate::{
         codegen,
+        fixtures::{
+            ResourceDescription,
+            generate_all,
+        },
         schema::{
             ProviderSource,
-            ResourceDescription,
             fields,
         },
     },
@@ -56,7 +59,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert_eq!(codegen::ident("id", &["id"]), "id_");
     assert_eq!(codegen::ident("9lives", &[]), "_9lives");
     assert_eq!(codegen::camel("data.google_compute_image"), "DataGoogleComputeImage");
-    let all = codegen::generate_all(&[fixture("null_resource"), d.clone()]).unwrap();
+    let all = generate_all(&[fixture("null_resource"), d.clone()]).unwrap();
     assert!(!all.contains("pub mod "), "no per-type modules");
     assert!(all.contains("pub const TYPE_ID: &'static str = \"exterra:fake:null_resource\";"));
     assert!(!all.contains("FakeProvider"), "providers differ, so each type keeps its own");
@@ -71,7 +74,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
         }
     });
     replica.state = serde_json::from_value(state).unwrap();
-    let shared = codegen::generate_all(&[d.clone(), replica.clone()]).unwrap();
+    let shared = generate_all(&[d.clone(), replica.clone()]).unwrap();
     assert!(shared.contains("pub struct FakeProvider {"));
     assert!(shared.contains("pub struct BuildFakeProvider {\n    pub region: ::adastra::Field<String>,\n}"));
     assert!(shared.contains("impl FakeProviderInput {"));
@@ -88,9 +91,9 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(shared.contains("    host.register_generated(registry, binary, \"fake\", SCHEMAS).await"));
     let mut other = replica.clone();
     other.provider_name = "other".to_string();
-    let err = codegen::generate_all(&[d.clone(), other]).unwrap_err();
+    let err = generate_all(&[d.clone(), other]).unwrap_err();
     assert!(err.0.contains("is from provider other"), "{err}");
-    assert!(codegen::generate_all(&[]).is_err());
+    assert!(generate_all(&[]).is_err());
 }
 
 #[test]

@@ -308,7 +308,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let store = FileStore::new("state.json");
     run(command, &graph(&derivation), &registry, &store, &Options::default()).await?;
     if let Some(i) = store.load().await?.0.current(&id::image()) {
-        println!("Image: {}", i.outputs["self_link"]);
+        println!("Image: {}", i.outputs["self_link"].as_str().unwrap_or("(unknown)"));
     }
     return Ok(());
 }

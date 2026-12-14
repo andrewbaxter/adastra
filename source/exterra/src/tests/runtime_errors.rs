@@ -4,6 +4,7 @@ use {
         InstanceView,
         NodeId,
         OpContext,
+        OpError,
         ResourceType,
         Value,
     },
@@ -23,6 +24,35 @@ fn ctx(dry: bool, provider_config: Value) -> OpContext {
         dry: dry,
         provider_config: provider_config,
     };
+}
+
+#[tokio::test]
+async fn failures_carry_the_provider_output_logged_while_they_ran() {
+    let text =
+        std::fs::read_to_string(format!("{}/fixtures/fake_db_instance.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let desc: ResourceDescription = serde_json::from_str(&text).unwrap();
+    let host = Host::new(None).unwrap();
+    let t = ExterraType::new(host.clone(), Path::new("/nonexistent/provider"), desc).unwrap();
+    let line = |engine: &str, level: exterra::LogLevel, message: &str| exterra::ProviderLog {
+        engine: engine.to_string(),
+        fields: serde_json::Map::new(),
+        level: level,
+        message: message.to_string(),
+    };
+    host.recent.lock().unwrap().record(&line("provider", exterra::LogLevel::Error, "from an earlier operation"));
+    let failed = t.logged(async {
+        let mut recent = host.recent.lock().unwrap();
+        recent.record(&line("provider", exterra::LogLevel::Debug, "Authorization: Bearer secret"));
+        recent.record(&line("provider", exterra::LogLevel::Warn, "quota is low"));
+        recent.record(&line("other", exterra::LogLevel::Error, "another provider"));
+        recent.record(&line("provider", exterra::LogLevel::Error, "panic: boom"));
+        return Err::<(), _>(OpError::Failed("create failed".into()));
+    }).await.unwrap_err();
+    assert_eq!(failed.to_string(), "create failed\nprovider logged:\n  warn: quota is low\n  error: panic: boom");
+    let quiet = t.logged(async {
+        return Err::<(), _>(OpError::Failed("no output".into()));
+    }).await.unwrap_err();
+    assert_eq!(quiet.to_string(), "no output");
 }
 
 fn fake_db() -> ExterraType {

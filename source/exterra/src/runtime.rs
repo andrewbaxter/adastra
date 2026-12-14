@@ -112,6 +112,36 @@ impl ExterraType {
         return self.desc.is_data_source();
     }
 
+    pub(crate) async fn logged<T>(&self, op: impl Future<Output = Result<T, OpError>>) -> Result<T, OpError> {
+        let mark = self.host.recent.lock().unwrap().next;
+        let result = op.await;
+        if !matches!(result, Err(OpError::Failed(_) | OpError::Partial(..))) {
+            return result;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let engine = self.binary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let shown: Vec<String> =
+            self
+                .host
+                .recent
+                .lock()
+                .unwrap()
+                .lines
+                .iter()
+                .filter(|(seq, e, _)| *seq >= mark && *e == engine)
+                .map(|(_, _, line)| format!("\n  {line}"))
+                .collect();
+        if shown.is_empty() {
+            return result;
+        }
+        let shown = format!("\n{engine} logged:{}", shown.concat());
+        return result.map_err(|e| match e {
+            OpError::Failed(m) => OpError::Failed(m + &shown),
+            OpError::Partial(created, m) => OpError::Partial(created, m + &shown),
+            other => other,
+        });
+    }
+
     pub(crate) fn new(
         host: Arc<Host>,
         binary: &Path,
@@ -215,129 +245,142 @@ impl ExterraType {
 
 impl ResourceType for ExterraType {
     async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-        let params = Self::params(inputs)?;
-        let provider = Self::provider_config(ctx)?;
-        if self.is_data_source() {
-            let Some(provider) = provider else {
+        return self.logged(async {
+            let params = Self::params(inputs)?;
+            let provider = Self::provider_config(ctx)?;
+            if self.is_data_source() {
+                let Some(provider) = provider else {
+                    return Ok(Created {
+                        outputs: AValue::Unknown,
+                        provider_state: AValue::Unknown,
+                    });
+                };
+                return Ok(Self::created(self.read_data(&provider, params).await?));
+            }
+            if ctx.dry {
                 return Ok(Created {
-                    outputs: AValue::Unknown,
-                    provider_state: AValue::Unknown,
+                    outputs: self.predict(None, &params),
+                    provider_state: AValue::Null,
                 });
+            }
+            let Some(provider) = provider else {
+                unreachable!("the provider configuration is always resolved outside a dry run");
             };
-            return Ok(Self::created(self.read_data(&provider, params).await?));
-        }
-        if ctx.dry {
-            return Ok(Created {
-                outputs: self.predict(None, &params),
-                provider_state: AValue::Null,
-            });
-        }
-        let Some(provider) = provider else {
-            unreachable!("the provider configuration is always resolved outside a dry run");
-        };
-        let p = self.provider(&provider).await?;
-        return applied(p.create(&self.desc.resource_type, Params(params)).await);
+            let p = self.provider(&provider).await?;
+            return applied(p.create(&self.desc.resource_type, Params(params)).await);
+        }).await;
     }
 
     async fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
-        if self.is_data_source() {
-            return Ok(());
-        }
-        let Some(provider) = Self::provider_config(ctx)? else {
-            return Ok(());
-        };
-        let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider).await?;
-        return p.delete(&self.desc.resource_type, rs).await.map_err(fail);
+        return self.logged(async {
+            if self.is_data_source() {
+                return Ok(());
+            }
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Ok(());
+            };
+            let rs = Self::resource_state(instance)?;
+            let p = self.provider(&provider).await?;
+            return p.delete(&self.desc.resource_type, rs).await.map_err(fail);
+        }).await;
     }
 
     async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        if !self.is_data_source() {
-            return Ok(instance.outputs.clone());
-        }
-        let Some(provider) = Self::provider_config(ctx)? else {
-            return Ok(instance.outputs.clone());
-        };
-        return Ok(self.read_data(&provider, Self::params(&instance.inputs)?).await?.state);
+        return self.logged(async {
+            if !self.is_data_source() {
+                return Ok(instance.outputs.clone());
+            }
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Ok(instance.outputs.clone());
+            };
+            return Ok(self.read_data(&provider, Self::params(&instance.inputs)?).await?.state);
+        }).await;
     }
 
     async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
-        if self.is_data_source() {
-            return Err(OpError::Unsupported("data sources are read, not imported".into()));
-        }
-        let Some(m) = id.as_object() else {
-            return Err(OpError::Failed(format!("import id must be an object with `id` or `state`, got {id}")));
-        };
-        let Some(provider) = Self::provider_config(ctx)? else {
-            return Err(OpError::Failed("import needs a resolved provider configuration".into()));
-        };
-        let p = self.provider(&provider).await?;
-        let rs = match m.get("state") {
-            Some(s) => {
-                let private =
-                    base64::engine::general_purpose::STANDARD
-                        .decode(s.get("private").and_then(Value::as_str).unwrap_or_default())
-                        .map_err(|e| OpError::Failed(format!("Terraform state has invalid private bytes: {e}")))?;
-                let prior = ResourceState {
-                    state: s.get("attributes").cloned().unwrap_or(Value::Null),
-                    schema_version: s.get("schema_version").and_then(Value::as_i64).unwrap_or(0),
-                    private: private,
-                };
-                let rs = p.refresh(&self.desc.resource_type, prior).await.map_err(fail)?;
-                if rs.state.is_null() {
-                    return Err(OpError::Failed("the resource in the Terraform state no longer exists".into()));
-                }
-                rs
-            },
-            None => {
-                let id =
-                    m
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .ok_or("import object needs a string `id` or a Terraform `state`")?
-                        .to_string();
-                p.import(&self.desc.resource_type, &id).await.map_err(fail)?
-            },
-        };
-        let inputs = self.inputs_from_state(&rs.state, m.get("shape").and_then(Value::as_object));
-        return Ok(Observed {
-            inputs: inputs,
-            provider_state: Self::provider_state(&rs),
-            outputs: rs.state,
-        });
+        return self.logged(async {
+            if self.is_data_source() {
+                return Err(OpError::Unsupported("data sources are read, not imported".into()));
+            }
+            let Some(m) = id.as_object() else {
+                return Err(OpError::Failed(format!("import id must be an object with `id` or `state`, got {id}")));
+            };
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Err(OpError::Failed("import needs a resolved provider configuration".into()));
+            };
+            let p = self.provider(&provider).await?;
+            let rs = match m.get("state") {
+                Some(s) => {
+                    let private =
+                        base64::engine::general_purpose::STANDARD
+                            .decode(s.get("private").and_then(Value::as_str).unwrap_or_default())
+                            .map_err(
+                                |e| OpError::Failed(format!("Terraform state has invalid private bytes: {e}")),
+                            )?;
+                    let prior = ResourceState {
+                        state: s.get("attributes").cloned().unwrap_or(Value::Null),
+                        schema_version: s.get("schema_version").and_then(Value::as_i64).unwrap_or(0),
+                        private: private,
+                    };
+                    let rs = p.refresh(&self.desc.resource_type, prior).await.map_err(fail)?;
+                    if rs.state.is_null() {
+                        return Err(OpError::Failed("the resource in the Terraform state no longer exists".into()));
+                    }
+                    rs
+                },
+                None => {
+                    let id =
+                        m
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .ok_or("import object needs a string `id` or a Terraform `state`")?
+                            .to_string();
+                    p.import(&self.desc.resource_type, &id).await.map_err(fail)?
+                },
+            };
+            let inputs = self.inputs_from_state(&rs.state, m.get("shape").and_then(Value::as_object));
+            return Ok(Observed {
+                inputs: inputs,
+                provider_state: Self::provider_state(&rs),
+                outputs: rs.state,
+            });
+        }).await;
     }
 
     async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
-        let params = Self::params(&instance.inputs)?;
-        let Some(provider) = Self::provider_config(ctx)? else {
-            return Err(OpError::Failed("refresh needs a resolved provider configuration".into()));
-        };
-        if self.is_data_source() {
-            let rs = self.read_data(&provider, params).await?;
+        return self.logged(async {
+            let params = Self::params(&instance.inputs)?;
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Err(OpError::Failed("refresh needs a resolved provider configuration".into()));
+            };
+            if self.is_data_source() {
+                let rs = self.read_data(&provider, params).await?;
+                return Ok(Some(Observed {
+                    inputs: instance.inputs.clone(),
+                    provider_state: Self::provider_state(&rs),
+                    outputs: rs.state,
+                }));
+            }
+            let rs = Self::resource_state(instance)?;
+            let p = self.provider(&provider).await?;
+            let rs = p.refresh(&self.desc.resource_type, rs).await.map_err(fail)?;
+            if rs.state.is_null() {
+                return Ok(None);
+            }
+            let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
+            if inputs != instance.inputs {
+                let plan =
+                    p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)).await.map_err(fail)?;
+                if !plan.changed && plan.requires_replace.is_empty() {
+                    inputs = instance.inputs.clone();
+                }
+            }
             return Ok(Some(Observed {
-                inputs: instance.inputs.clone(),
+                inputs: inputs,
                 provider_state: Self::provider_state(&rs),
                 outputs: rs.state,
             }));
-        }
-        let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider).await?;
-        let rs = p.refresh(&self.desc.resource_type, rs).await.map_err(fail)?;
-        if rs.state.is_null() {
-            return Ok(None);
-        }
-        let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
-        if inputs != instance.inputs {
-            let plan = p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)).await.map_err(fail)?;
-            if !plan.changed && plan.requires_replace.is_empty() {
-                inputs = instance.inputs.clone();
-            }
-        }
-        return Ok(Some(Observed {
-            inputs: inputs,
-            provider_state: Self::provider_state(&rs),
-            outputs: rs.state,
-        }));
+        }).await;
     }
 
     fn schema(&self) -> Schema {
@@ -345,45 +388,48 @@ impl ResourceType for ExterraType {
     }
 
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
-        let params = Self::params(inputs)?;
-        let provider = Self::provider_config(ctx)?;
-        if self.is_data_source() {
+        return self.logged(async {
+            let params = Self::params(inputs)?;
+            let provider = Self::provider_config(ctx)?;
+            if self.is_data_source() {
+                let Some(provider) = provider else {
+                    return Ok(Created {
+                        outputs: AValue::Unknown,
+                        provider_state: AValue::Unknown,
+                    });
+                };
+                return Ok(Self::created(self.read_data(&provider, params).await?));
+            }
+            if params == Self::params(&instance.inputs)? {
+                return Ok(Created {
+                    outputs: AValue::from(instance.outputs.clone()),
+                    provider_state: AValue::from(instance.provider_state.clone()),
+                });
+            }
             let Some(provider) = provider else {
                 return Ok(Created {
-                    outputs: AValue::Unknown,
-                    provider_state: AValue::Unknown,
+                    outputs: self.predict(Some(&instance.outputs), &params),
+                    provider_state: AValue::from(instance.provider_state.clone()),
                 });
             };
-            return Ok(Self::created(self.read_data(&provider, params).await?));
-        }
-        if params == Self::params(&instance.inputs)? {
-            return Ok(Created {
-                outputs: AValue::from(instance.outputs.clone()),
-                provider_state: AValue::from(instance.provider_state.clone()),
-            });
-        }
-        let Some(provider) = provider else {
-            return Ok(Created {
-                outputs: self.predict(Some(&instance.outputs), &params),
-                provider_state: AValue::from(instance.provider_state.clone()),
-            });
-        };
-        let rs = Self::resource_state(instance)?;
-        let p = self.provider(&provider).await?;
-        if ctx.dry {
-            let plan = p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())).await.map_err(fail)?;
-            if !plan.requires_replace.is_empty() {
-                let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
-                return Err(
-                    OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
-                );
+            let rs = Self::resource_state(instance)?;
+            let p = self.provider(&provider).await?;
+            if ctx.dry {
+                let plan =
+                    p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())).await.map_err(fail)?;
+                if !plan.requires_replace.is_empty() {
+                    let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
+                    return Err(
+                        OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
+                    );
+                }
+                return Ok(Created {
+                    outputs: self.predict(Some(&instance.outputs), &params),
+                    provider_state: AValue::from(instance.provider_state.clone()),
+                });
             }
-            return Ok(Created {
-                outputs: self.predict(Some(&instance.outputs), &params),
-                provider_state: AValue::from(instance.provider_state.clone()),
-            });
-        }
-        return applied(p.modify(&self.desc.resource_type, rs, Params(params)).await);
+            return applied(p.modify(&self.desc.resource_type, rs, Params(params)).await);
+        }).await;
     }
 }
 
@@ -443,6 +489,7 @@ fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
 pub struct Host {
     et: ExTerra,
     providers: Mutex<Providers>,
+    pub(crate) recent: Arc<Mutex<Recent>>,
 }
 
 impl Host {
@@ -467,16 +514,22 @@ impl Host {
     }
 
     pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, Error> {
-        return Self::new_with_log(terraform_version, log_stderr(LogLevel::Warn));
+        return Self::new_with_log(terraform_version, |_| { });
     }
 
     pub fn new_with_log(
         terraform_version: Option<String>,
         log: impl Fn(&ProviderLog) + Send + Sync + 'static,
     ) -> Result<Arc<Host>, Error> {
+        let recent = Arc::new(Mutex::new(Recent::default()));
+        let keep = recent.clone();
         return Ok(Arc::new(Host {
-            et: ExTerra::new(terraform_version)?.log(log),
+            et: ExTerra::new(terraform_version)?.log(move |l: &ProviderLog| {
+                keep.lock().unwrap().record(l);
+                log(l);
+            }),
             providers: Mutex::new(HashMap::new()),
+            recent: recent,
         }));
     }
 
@@ -543,3 +596,26 @@ pub fn log_stderr(min: LogLevel) -> impl Fn(&ProviderLog) + Send + Sync + 'stati
 }
 
 type Providers = HashMap<(PathBuf, String), Arc<tokio::sync::OnceCell<Arc<Provider>>>>;
+
+#[derive(Default)]
+pub(crate) struct Recent {
+    lines: std::collections::VecDeque<(u64, String, String)>,
+    next: u64,
+}
+
+impl Recent {
+    pub(crate) fn record(&mut self, l: &ProviderLog) {
+        if l.level < LogLevel::Info {
+            return;
+        }
+        let line = match l.resource() {
+            Some(t) => format!("{} {t}: {}", l.level, l.message),
+            None => format!("{}: {}", l.level, l.message),
+        };
+        self.lines.push_back((self.next, l.engine.clone(), line));
+        self.next += 1;
+        if self.lines.len() > 200 {
+            self.lines.pop_front();
+        }
+    }
+}

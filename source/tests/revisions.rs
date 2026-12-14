@@ -90,8 +90,7 @@ async fn expiring_values_dirty_readers_by_policy() {
     run(&mk(true), &mut state, &reg).await.unwrap();
     cloud.take_log();
     assert!(diff(&mk(true), &state, &reg).await.unwrap().is_empty(), "inert reader ignores the rotated token");
-    let lines: Vec<String> =
-        diff(&mk(false), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> = diff(&mk(false), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert!(lines.iter().any(|l| l.starts_with("replace vm")), "the token rotates on fetch: {lines:?}");
     assert!(cloud.take_log().iter().any(|l| l == "fetch cred"), "plan reads the live value");
     let text = serde_json::to_string(&state.to_json()).unwrap();
@@ -162,7 +161,7 @@ async fn inline_resources_compute_in_diffs_and_applies() {
         ).input::<String>("name", name.value()),
     );
     let state = State::new();
-    let lines: Vec<String> = diff(&g, &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> = diff(&g, &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert!(lines.iter().any(|l| l == r#"create vm (vm) {"name":"vm-prod","size":1}"#), "{lines:?}");
     assert!(cloud.take_diffs().iter().any(|l| l.starts_with("diff-create vm")));
     let mut state = State::new();
@@ -197,7 +196,11 @@ async fn inline_resources_compute_in_diffs_and_applies() {
         Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
         _ => None,
     }).unwrap();
-    assert_eq!(created_vm["name"], json!("<redacted>"), "declared sensitive outputs redact their readers");
+    assert_eq!(
+        created_vm["name"],
+        Value::Redacted(Hash(String::new())),
+        "declared sensitive outputs redact their readers"
+    );
     let public = sanitize(&reload(&state), &reg).unwrap();
     assert!(public.current(&NodeId::new("u")).unwrap().outputs["upper"].redacted().is_some());
     assert!(public.current(&NodeId::new("u")).unwrap().inputs["value"].redacted().is_some());
@@ -239,7 +242,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
         "port": 443
     }]))), &state, &reg).await.unwrap();
     let [Action::Update { changes, .. }] = report.actions.as_slice() else {
-        panic!("{report}");
+        panic!("{report:?}");
     };
     assert_eq!(changes, &vec![Change {
         path: Path::from("rules").index(1),
@@ -253,7 +256,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
         "port": 22
     }]))), &state, &reg).await.unwrap();
     let [Action::Update { changes, .. }] = report.actions.as_slice() else {
-        panic!("{report}");
+        panic!("{report:?}");
     };
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, Path::from("rules").index(1));
@@ -264,7 +267,7 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
         "port": 8443
     }]))), &state, &reg).await.unwrap();
     let Some(Action::Create { changes, .. }) = report.actions.first() else {
-        panic!("positional edit of a port replaces: {report}");
+        panic!("positional edit of a port replaces: {report:?}");
     };
     assert_eq!(changes[0].path, Path::from("rules").index(1).key("port"));
 }
@@ -359,8 +362,7 @@ async fn reader_of_replaced_node_it_holds_is_classified_without_waiting() {
     };
     run(&mk("a"), &mut state, &reg).await.unwrap();
     cloud.take_log();
-    let lines: Vec<String> =
-        diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(|a| a.to_string()).collect();
+    let lines: Vec<String> = diff(&mk("b"), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert!(lines.iter().any(|l| l.starts_with("replace vm") && l.contains(r#"{"$unknown":true}"#)), "{lines:?}");
 }
 
@@ -630,7 +632,7 @@ async fn type_change_diff_redacts_sensitive_inputs() {
                 Expr::map([("password", Expr::lit("hunter3"))]),
             ),
         );
-    let shown = diff(&g2, &state, &reg).await.unwrap().to_string();
+    let shown = render::Lines::diff(&diff(&g2, &state, &reg).await.unwrap()).text(false);
     assert!(!shown.contains("hunter"), "{shown}");
-    assert!(shown.contains("<root>"), "{shown}");
+    assert!(shown.contains("password: (sensitive)"), "{shown}");
 }

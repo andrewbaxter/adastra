@@ -482,7 +482,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let store = FileStore::new("state.json");
     run(command, &graph, &registry, &store, &Options::default()).await?;
     if let Some(a) = store.load().await?.0.current(&id::address()) {
-        println!("Load balancer address: {}", a.outputs["address"]);
+        println!("Load balancer address: {}", a.outputs["address"].as_str().unwrap_or("(unknown)"));
     }
     return Ok(());
 }

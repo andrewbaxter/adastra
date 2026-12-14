@@ -94,6 +94,47 @@ impl Cloud {
     }
 }
 
+pub fn compact(a: &Action) -> String {
+    let who = |node: &NodeId, d: &str| -> String {
+        return if d.is_empty() {
+            node.to_string()
+        } else {
+            format!("{node} ({d})")
+        };
+    };
+    let json = |v: &Value| serde_json::to_string(v).unwrap();
+    let changes = |cs: &[Change]| -> String {
+        return cs.iter().map(|c| {
+            let side = |v: &Option<Value>| v.as_ref().map(json).unwrap_or_else(|| "(none)".to_string());
+            let path = if c.path.is_empty() {
+                "<root>".to_string()
+            } else {
+                c.path.to_string()
+            };
+            format!("{path}: {} -> {}", side(&c.before), side(&c.after))
+        }).collect::<Vec<_>>().join(", ");
+    };
+    return match a {
+        Action::Create { node, descriptor, inputs, changes: cs, replaces: None, forced: false } if cs.is_empty() => {
+            format!("create {} {}", who(node, descriptor), json(inputs))
+        },
+        Action::Create { node, descriptor, inputs, changes: cs, replaces, forced } => {
+            let at = replaces.map(|i| i.to_string()).unwrap_or_default();
+            let forced = if *forced {
+                " (forced)"
+            } else {
+                ""
+            };
+            format!("replace {}{at} {}; changed: {}{forced}", who(node, descriptor), json(inputs), changes(cs))
+        },
+        Action::Update { node, descriptor, instance, inputs, changes: cs } => {
+            format!("update {}{instance} {}; changed: {}", who(node, descriptor), json(inputs), changes(cs))
+        },
+        Action::Delete { node, descriptor, instance } => format!("delete {}{instance}", who(node, descriptor)),
+        Action::Forget { node, descriptor } => format!("forget {}", who(node, descriptor)),
+    };
+}
+
 pub struct Mock {
     pub cloud: Arc<Cloud>,
     pub schema: Schema,

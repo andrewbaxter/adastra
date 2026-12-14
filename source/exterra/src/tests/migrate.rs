@@ -1,12 +1,16 @@
 use {
-    crate::migrate::{
-        Address,
-        Schemas,
-        Step,
-        generate,
-        providers,
-        read_state,
-        traversal,
+    crate::{
+        fixtures::{
+            Schemas,
+            generate_migration,
+        },
+        migrate::{
+            Address,
+            Step,
+            providers,
+            read_state,
+            traversal,
+        },
     },
     serde_json::json,
     std::path::Path,
@@ -111,7 +115,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
             }
         }
     });
-    let g = generate(&schemas(), Some(&config), None).unwrap();
+    let g = generate_migration(&schemas(), Some(&config), None).unwrap();
     let code = &g.code;
     let id = |address: &str| {
         let line = code.lines().find(|l| l.contains(&format!("\"{address}\")"))).unwrap();
@@ -173,6 +177,15 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     }
 }
 
+#[tokio::test]
+async fn migrating_needs_terraform_config_or_state() {
+    let dir = std::env::temp_dir().join(format!("exterra-adastra-migrate-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let err = crate::migrate(&dir, &dir.join("out")).await.unwrap_err();
+    assert!(err.to_string().contains("no *.tf.json and no terraform.tfstate"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn missing_descriptions_are_an_error() {
     let config = json!({
@@ -183,7 +196,7 @@ fn missing_descriptions_are_an_error() {
             }
         }
     });
-    let err = generate(&schemas(), Some(&config), None).unwrap_err();
+    let err = generate_migration(&schemas(), Some(&config), None).unwrap_err();
     assert_eq!(err.0, "no description for google_dns_record_set");
 }
 
@@ -276,7 +289,7 @@ fn state_values_become_literals_without_secrets_or_empty_defaults() {
             }]
         }]
     })).unwrap();
-    let g = generate(&schemas(), None, Some(&state)).unwrap();
+    let g = generate_migration(&schemas(), None, Some(&state)).unwrap();
     let code = &g.code;
     assert!(!code.contains("hunter2") && !code.contains("s3cret"), "{code}");
     assert!(
