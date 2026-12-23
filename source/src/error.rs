@@ -157,10 +157,15 @@ pub struct OutputMissingError {
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
-#[error("{error}; the partial result was recorded")]
 pub struct PartialResult {
     pub created: Box<Created>,
     pub error: String,
+}
+
+impl fmt::Display for PartialResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        return write!(f, "{}; the partial result was recorded", self.error);
+    }
 }
 
 #[derive(Debug, Error)]
