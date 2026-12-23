@@ -21,7 +21,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: source/examples/providers
-          key: providers-${{ runner.os }}-${{ hashFiles('source/examples/download-providers.sh') }}
+          key: providers-${{ runner.os }}-${{ hashFiles('source/examples/adastra-lock.json', 'source/examples/adastra-signers.json') }}
       # The examples' build scripts generate code from these binaries.
       - name: Download providers
         run: source/examples/download-providers.sh

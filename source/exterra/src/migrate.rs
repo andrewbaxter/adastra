@@ -295,7 +295,10 @@ pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Err
             );
         }
         downloads.push(
-            format!("exterra-adastra-download --out {PROVIDERS_DIR}/{} {}", source.name, source.reference()),
+            format!(
+                "exterra-adastra-download --signers adastra-signers.json --add-signer --download-to {PROVIDERS_DIR} --add {}",
+                source.reference()
+            ),
         );
         schemas.push(Schemas {
             module: source.name.clone(),

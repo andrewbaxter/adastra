@@ -19,11 +19,7 @@ async fn binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    let bin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers/null"));
-    if !bin.exists() {
-        crate::download("hashicorp/null@3.2.4", &bin).unwrap();
-    }
-    return bin;
+    return providers().join("null");
 }
 
 fn created_inputs<'a>(plan: &'a DiffReport, id: &str) -> &'a Value {
@@ -34,8 +30,104 @@ fn created_inputs<'a>(plan: &'a DiffReport, id: &str) -> &'a Value {
 }
 
 #[test]
+fn downloads_are_checked_against_the_lock() {
+    let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers-tampered"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("adastra-lock.json")).unwrap()).unwrap();
+    lock["providers"].as_object_mut().unwrap().retain(|k, _| k == "null");
+    for sum in lock["providers"]["null"]["sha256"].as_object_mut().unwrap().values_mut() {
+        *sum = json!("0".repeat(64));
+    }
+    let tampered = dir.join("lock.json");
+    std::fs::write(&tampered, lock.to_string()).unwrap();
+    let err = crate::download(crate::download::Download {
+        lock: &tampered,
+        download_to: &dir,
+        ..Default::default()
+    }).unwrap_err().to_string();
+    assert!(err.contains("checksum mismatch"), "{err}");
+    assert!(!dir.join("null").exists());
+    std::fs::write(&tampered, json!({
+        "providers": {
+            "null": {
+                "source": "example/null@1.0.0",
+                "sha256": {
+                }
+            }
+        }
+    }).to_string()).unwrap();
+    let err = crate::download(crate::download::Download {
+        lock: &tampered,
+        download_to: &dir,
+        add: Some("hashicorp/null@3.2.4"),
+        ..Default::default()
+    }).unwrap_err().to_string();
+    assert!(err.contains("already has a provider named null from example/null@1.0.0"), "{err}");
+}
+
+#[test]
+fn downloads_are_checked_against_the_signers() {
+    let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers-unsigned"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("adastra-lock.json")).unwrap()).unwrap();
+    lock["providers"].as_object_mut().unwrap().retain(|k, _| k == "null");
+    let lock_path = dir.join("adastra-lock.json");
+    std::fs::write(&lock_path, lock.to_string()).unwrap();
+    let mut signers: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("adastra-signers.json")).unwrap()).unwrap();
+    for signer in signers["signers"].as_array_mut().unwrap() {
+        signer["providers"] = json!(["registry.terraform.io/hashicorp/local"]);
+        let (key, _) =
+            <pgp::composed::SignedPublicKey as pgp::composed::Deserializable>::from_string(
+                signer["public_key"].as_str().unwrap(),
+            ).unwrap();
+        let rearmored = key.to_armored_string(pgp::composed::ArmorOptions::default()).unwrap();
+        assert_ne!(signer["public_key"].as_str().unwrap(), rearmored, "a different export of the same key");
+        signer["public_key"] = json!(rearmored);
+    }
+    let signers_path = dir.join("adastra-signers.json");
+    std::fs::write(&signers_path, signers.to_string()).unwrap();
+    let download = crate::download::Download {
+        lock: &lock_path,
+        download_to: &dir,
+        signers: Some(&signers_path),
+        ..Default::default()
+    };
+    let err = crate::download(download).unwrap_err().to_string();
+    assert!(
+        err.contains("isn't signed by a key the signers file allows for registry.terraform.io/hashicorp/null"),
+        "{err}"
+    );
+    assert!(!dir.join("null").exists());
+    crate::download(crate::download::Download {
+        add_signer: true,
+        ..download
+    }).unwrap();
+    assert!(dir.join("null").exists());
+    let signers: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&signers_path).unwrap()).unwrap();
+    let entries = signers["signers"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "the registry's export matched the stored key: {signers}");
+    let key = &entries[0];
+    assert_eq!(
+        key["providers"],
+        json!(["registry.terraform.io/hashicorp/local", "registry.terraform.io/hashicorp/null"])
+    );
+    assert_eq!(key["source"], json!("HashiCorp"));
+    crate::download(download).unwrap();
+}
+
+#[test]
 fn downloads_need_a_full_provider_reference() {
-    let err = crate::download("hashicorp/null", &PathBuf::from("/nonexistent/null")).unwrap_err();
+    let err = crate::download(crate::download::Download {
+        lock: &PathBuf::from("/nonexistent/lock.json"),
+        download_to: &PathBuf::from("/nonexistent"),
+        add: Some("hashicorp/null"),
+        ..Default::default()
+    }).unwrap_err();
     assert!(err.to_string().contains("is not `[registry/]namespace/name@version`"), "{err}");
 }
 
@@ -48,6 +140,10 @@ fn file_node(id: &str, dir: &std::path::Path, content: Expr) -> NodeDef {
             [("filename", Expr::lit(dir.join(format!("{id}.txt")).to_str().unwrap())), ("content", content)],
         ),
     ).provider_config(Expr::lit(json!({ })));
+}
+
+fn fixture(name: &str) -> PathBuf {
+    return PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures")).join(name);
 }
 
 #[tokio::test]
@@ -85,11 +181,7 @@ async fn local_binary() -> PathBuf {
     unsafe {
         std::env::set_var("TF_LOG", "off")
     };
-    let bin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers/local"));
-    if !bin.exists() {
-        crate::download("hashicorp/local@2.5.3", &bin).unwrap();
-    }
-    return bin;
+    return providers().join("local");
 }
 
 fn null_node(triggers: serde_json::Value) -> NodeDef {
@@ -298,6 +390,20 @@ async fn planning_asks_the_provider_and_passes_unknowns_through() {
     assert_eq!(plan.actions.len(), 4, "{plan:?}");
     assert_eq!(created_inputs(&plan, "b")["content"], Value::Unknown);
     assert!(std::fs::read_dir(dir.path()).unwrap().count() == 3, "planning must not create files");
+}
+
+fn providers() -> PathBuf {
+    static DOWNLOADED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    return DOWNLOADED.get_or_init(|| {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers"));
+        crate::download(crate::download::Download {
+            lock: &fixture("adastra-lock.json"),
+            download_to: &dir,
+            signers: Some(&fixture("adastra-signers.json")),
+            ..Default::default()
+        }).unwrap();
+        return dir;
+    }).clone();
 }
 
 async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {

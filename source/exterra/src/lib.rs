@@ -1,4 +1,5 @@
 mod codegen;
+pub mod download;
 mod fetch;
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -71,9 +72,9 @@ pub fn generate(args: generate::Generate) -> Result<(), Error> {
     };
     if !args.binary.exists() {
         anyhow::bail!(
-            "{} does not exist: download the provider first, e.g. `exterra-adastra-download --out {} <namespace>/<type>@<version>`",
+            "{} does not exist: download the provider first, e.g. `exterra-adastra-download --download-to {} --add <namespace>/<type>@<version>`",
             args.binary.display(),
-            args.binary.display()
+            args.binary.parent().unwrap_or(std::path::Path::new(".")).display()
         );
     }
     println!("cargo::rerun-if-changed={}", args.binary.display());
