@@ -1,6 +1,6 @@
 [package]
 name = "exterra-adastra"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "Ex-Terra integration for Ad-Astra"
 repository = "https://github.com/andrewbaxter/adastra"
@@ -14,7 +14,7 @@ fixtures = []
 
 [dependencies]
 aargvark = "0.13"
-adastra = { path = "..", version = "0.1.6" }
+adastra = { path = "..", version = "0.1.7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemask_core = "0.2.1"
