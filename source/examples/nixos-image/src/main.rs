@@ -234,10 +234,9 @@ resource!{
     }
 }
 
-const PROJECT: &str = "my-project";
-const REGION: &str = "us-central1";
-
 fn graph(derivation: &str) -> Graph {
+    const PROJECT: &str = "my-project";
+    const REGION: &str = "us-central1";
     let provider: Field<GoogleProvider> =
         BuildGoogleProvider {}.build().set_project(PROJECT).set_region(REGION).into();
     let mut graph = Graph::new();

@@ -348,11 +348,11 @@ async fn delete_parameters_are_typed() {
     apply(&mk(false), &mut state, &reg).await.unwrap();
     buckets.live.lock().unwrap().clear();
     let err = apply(&Graph::new(), &mut state, &reg).await.unwrap_err();
-    assert!(matches!(err, ApplyError::Op {
+    assert!(matches!(err, ApplyError::Op(OpFailure {
         action: Op::Delete,
         source: OpError::Failed(_),
         ..
-    }), "{err}");
+    })), "{err}");
     assert!(state.current(&NodeId::new("logs")).is_some());
 }
 
@@ -378,7 +378,7 @@ async fn dry_outputs_keep_unknowns_below_the_top_level() {
     }.build().add(&mut g);
     let report = diff(&g, &State::new(), &reg).await.unwrap();
     let inputs = report.actions.iter().find_map(|a| match a {
-        Action::Create { node, inputs, .. } if *node == NodeId::new("obj") => Some(inputs.clone()),
+        Action::Create(create) if create.node == NodeId::new("obj") => Some(create.inputs.clone()),
         _ => None,
     }).unwrap();
     assert_eq!(inputs["bucket"], Value::from(json!("x")), "a known sibling stays known");
@@ -431,7 +431,7 @@ async fn inputs_that_do_not_fit_the_type_fail_the_operation() {
         );
     let err = apply(&g, &mut state, &reg).await.unwrap_err();
     match err {
-        ApplyError::Op { action: Op::Create, source: OpError::Failed(msg), .. } => {
+        ApplyError::Op(OpFailure { action: Op::Create, source: OpError::Failed(msg), .. }) => {
             assert!(msg.starts_with("example:bucket: inputs do not match the type"), "{msg}");
         },
         other => panic!("{other}"),
@@ -512,7 +512,7 @@ async fn refresh_and_import_go_through_typed_observed() {
     }));
     let actions = diff(&g, &state, &reg).await.unwrap();
     assert_eq!(actions.actions.len(), 1, "{actions:?}");
-    assert!(matches!(actions.actions[0], Action::Update { .. }), "{actions:?}");
+    assert!(matches!(actions.actions[0], Action::Update(_)), "{actions:?}");
     buckets.live.lock().unwrap().clear();
     let report = refresh(&mut state, &reg).await.unwrap();
     assert_eq!(report.vanished, 1);
@@ -531,7 +531,7 @@ async fn refresh_and_import_go_through_typed_observed() {
         descriptor: "c2".into(),
     }.build());
     let unsupported = import(&g2, &mut state, &reg, &NodeId::new("c2"), &json!("x")).await;
-    assert!(matches!(unsupported, Err(ApplyError::Op { source: OpError::Unsupported(_), .. })));
+    assert!(matches!(unsupported, Err(ApplyError::Op(OpFailure { source: OpError::Unsupported(_), .. }))));
 }
 
 fn registry() -> (Registry, BucketRegistration, ObjectRegistration) {

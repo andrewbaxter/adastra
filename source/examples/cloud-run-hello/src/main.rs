@@ -167,14 +167,13 @@ use {
 
 exterra_adastra::import!(google);
 
-const DNS_PROJECT: &str = "my-project";
-const DNS_ZONE: &str = "my-zone";
-const DOMAIN: &str = "hello.example.com";
-const PROJECT: &str = "my-project";
-const REGION: &str = "us-central1";
-const VERIFIED_DOMAIN: &str = "example.com";
-
 fn graph() -> Graph {
+    const DNS_PROJECT: &str = "my-project";
+    const DNS_ZONE: &str = "my-zone";
+    const DOMAIN: &str = "hello.example.com";
+    const PROJECT: &str = "my-project";
+    const REGION: &str = "us-central1";
+    const VERIFIED_DOMAIN: &str = "example.com";
     let provider: Field<GoogleProvider> =
         BuildGoogleProvider {}
             .build()

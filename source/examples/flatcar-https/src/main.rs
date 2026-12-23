@@ -182,15 +182,37 @@ use {
 
 exterra_adastra::import!(google);
 
-const DNS_PROJECT: &str = "my-project";
-const DNS_ZONE: &str = "my-zone";
-const DOMAIN: &str = "hello.example.com";
-const PROJECT: &str = "my-project";
-const ZONE: &str = "us-central1-a";
-
 fn graph(image: &str) -> Result<Graph, anyhow::Error> {
-    let provider: Field<GoogleProvider> =
-        BuildGoogleProvider {}.build().set_project(PROJECT).set_zone(ZONE).into();
+    const DNS_PROJECT: &str = "my-project";
+    const DNS_ZONE: &str = "my-zone";
+    const DOMAIN: &str = "hello.example.com";
+    const PROJECT: &str = "my-project";
+    const ZONE: &str = "us-central1-a";
+
+    #[derive(Serialize)]
+    struct Ignition {
+        ignition: IgnitionVersion,
+        systemd: Systemd,
+    }
+
+    #[derive(Serialize)]
+    struct IgnitionVersion {
+        version: &'static str,
+    }
+
+    #[derive(Serialize)]
+    struct Systemd {
+        units: Vec<Unit>,
+    }
+
+    #[derive(Serialize)]
+    struct Unit {
+        contents: String,
+        enabled: bool,
+        name: &'static str,
+    }
+
+    let provider: Field<GoogleProvider> = BuildGoogleProvider {}.build().set_project(PROJECT).set_zone(ZONE).into();
     let unit_sections: [(&str, &[(&str, &str)]); 3] =
         [
             (
@@ -458,17 +480,6 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     return Ok(graph);
 }
 
-#[derive(Serialize)]
-struct Ignition {
-    ignition: IgnitionVersion,
-    systemd: Systemd,
-}
-
-#[derive(Serialize)]
-struct IgnitionVersion {
-    version: &'static str,
-}
-
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
@@ -485,16 +496,4 @@ async fn main() -> Result<(), anyhow::Error> {
         println!("Load balancer address: {}", a.outputs["address"].as_str().unwrap_or("(unknown)"));
     }
     return Ok(());
-}
-
-#[derive(Serialize)]
-struct Systemd {
-    units: Vec<Unit>,
-}
-
-#[derive(Serialize)]
-struct Unit {
-    contents: String,
-    enabled: bool,
-    name: &'static str,
 }

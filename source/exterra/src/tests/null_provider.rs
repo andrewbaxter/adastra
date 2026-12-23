@@ -26,10 +26,28 @@ async fn binary() -> PathBuf {
     return bin;
 }
 
+fn created_inputs<'a>(plan: &'a DiffReport, id: &str) -> &'a Value {
+    return plan.actions.iter().find_map(|a| match a {
+        Action::Create(create) if create.node == NodeId::new(id) => Some(&create.inputs),
+        _ => None,
+    }).unwrap_or_else(|| panic!("no create for {id} in {plan:?}"));
+}
+
 #[test]
 fn downloads_need_a_full_provider_reference() {
     let err = crate::download("hashicorp/null", &PathBuf::from("/nonexistent/null")).unwrap_err();
     assert!(err.to_string().contains("is not `[registry/]namespace/name@version`"), "{err}");
+}
+
+fn file_node(id: &str, dir: &std::path::Path, content: Expr) -> NodeDef {
+    return NodeDef::new(
+        NodeId::new(id),
+        id,
+        TypeId::new("exterra:local:local_file"),
+        Expr::map(
+            [("filename", Expr::lit(dir.join(format!("{id}.txt")).to_str().unwrap())), ("content", content)],
+        ),
+    ).provider_config(Expr::lit(json!({ })));
 }
 
 #[tokio::test]
@@ -63,6 +81,17 @@ async fn import(
     return adastra::import(graph, std::mem::take(state), reg, node, id).await.store(state).map(Option::unwrap);
 }
 
+async fn local_binary() -> PathBuf {
+    unsafe {
+        std::env::set_var("TF_LOG", "off")
+    };
+    let bin = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-providers/local"));
+    if !bin.exists() {
+        crate::download("hashicorp/local@2.5.3", &bin).unwrap();
+    }
+    return bin;
+}
+
 fn null_node(triggers: serde_json::Value) -> NodeDef {
     return NodeDef::new(
         NodeId::new("n"),
@@ -81,10 +110,10 @@ async fn null_resource_lifecycle_through_exterra() {
         descs.push(host.describe("null", &bin, t).await.unwrap());
     }
     assert!(descs[1].is_data_source());
-    let ds_code = crate::codegen::emit(&descs[1], None).unwrap();
+    let ds_code = crate::codegen::render_all(crate::codegen::emit(&descs[1], None).unwrap()).unwrap();
     assert!(ds_code.contains("pub struct DataNullDataSource"));
-    let code = crate::codegen::emit(&descs[0], None).unwrap();
-    assert!(code.contains("pub fn set_triggers(self"));
+    let code = crate::codegen::render_all(crate::codegen::emit(&descs[0], None).unwrap()).unwrap();
+    assert!(code.contains("pub fn set_triggers("), "{code}");
     let mut reg = Registry::new();
     let ids = host.register_all(&mut reg, &bin, descs).unwrap();
     assert_eq!(ids, vec![TypeId::new(NULL_TYPE), TypeId::new("exterra:null:data.null_data_source")]);
@@ -117,17 +146,17 @@ async fn null_resource_lifecycle_through_exterra() {
     })));
     let planned = diff(&g2, &state, &reg).await.unwrap();
     assert!(
-        matches!(&planned.actions[0], Action::Create {
+        matches!(&planned.actions[0], Action:: Create(CreateAction {
             node,
             replaces: Some(InstanceId(1)),
             changes,
             ..
-        } if node == & NodeId:: new("n") && changes.iter().any(|c| c.path.to_string().starts_with("triggers/a"))),
+        }) if node == & NodeId:: new("n") && changes.iter().any(|c| c.path.to_string().starts_with("triggers/a"))),
         "{planned:?}"
     );
     assert_eq!(planned.actions.len(), 2, "{planned:?}");
     let forced = diff_with(&g1, &state, &reg, &Options::default().replace(NodeId::new("n"))).await.unwrap();
-    assert!(matches!(forced.actions[0], Action::Create { forced: true, .. }), "{forced:?}");
+    assert!(matches!(forced.actions[0], Action::Create(CreateAction { forced: true, .. })), "{forced:?}");
     let events = Collect::default();
     let report = apply_with(&g2, &mut state, &reg, &Options::default().log(events.log())).await.unwrap();
     assert_eq!(report, Report {
@@ -142,8 +171,9 @@ async fn null_resource_lifecycle_through_exterra() {
             .any(
                 |e| matches!(
                     e,
-                    Event::Planned { plan: Intent::Replace { reason: Some(r), .. }, .. }
-                    if r.starts_with("provider")
+                    Event:: Planned(
+                        PlannedEvent { plan: Intent::Replace(ReplaceIntent { reason: Some(r), .. }), .. }
+                    ) if r.starts_with("provider")
                 )
             )
     );
@@ -154,7 +184,7 @@ async fn null_resource_lifecycle_through_exterra() {
     let res = import(&g2, &mut other, &reg, &NodeId::new("n"), &json!({
         "id": second.outputs["id"]
     })).await;
-    assert!(matches!(res, Err(ApplyError::Op { action: Op::Import, .. })), "{res:?}");
+    assert!(matches!(res, Err(ApplyError::Op(OpFailure { action: Op::Import, .. }))), "{res:?}");
     let public = sanitize(&state, &reg).unwrap();
     assert!(public.is_sanitized());
     let report = apply(&Graph::new(), &mut state, &reg).await.unwrap();
@@ -200,8 +230,96 @@ async fn operations_on_one_provider_run_concurrently() {
     assert_eq!(report.deleted, 8);
 }
 
+#[tokio::test]
+async fn planning_asks_the_provider_and_passes_unknowns_through() {
+    let bin = local_binary().await;
+    let host = Host::new(None).unwrap();
+    let desc = host.describe("local", &bin, "local_file").await.unwrap();
+    let mut reg = Registry::new();
+    host.register_all(&mut reg, &bin, vec![desc]).unwrap();
+    let dir =
+        PathBuf::from(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../target/test-local-files"),
+        ).join(std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scopeguard(dir);
+    let graph =
+        Graph::new()
+            .root_node(file_node("a", dir.path(), Expr::lit("hello")))
+            .root_node(file_node("b", dir.path(), Expr::strong(NodeId::new("a"), "file_permission")))
+            .root_node(file_node("c", dir.path(), Expr::strong(NodeId::new("a"), "id")));
+    let plan = diff(&graph, &State::new(), &reg).await.unwrap();
+    assert_eq!(plan.actions.len(), 3, "{plan:?}");
+    assert_eq!(created_inputs(&plan, "b")["content"], Value::from("0777"));
+    assert_eq!(created_inputs(&plan, "c")["content"], Value::Unknown);
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "planning must not create files");
+    let mut state = State::new();
+    apply(&graph, &mut state, &reg).await.unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "0777");
+    assert!(diff(&graph, &state, &reg).await.unwrap().is_empty());
+    let changed =
+        Graph::new()
+            .root_node(file_node("a", dir.path(), Expr::lit("changed")))
+            .root_node(file_node("b", dir.path(), Expr::strong(NodeId::new("a"), "file_permission")))
+            .root_node(file_node("c", dir.path(), Expr::strong(NodeId::new("a"), "id")));
+    let plan = diff(&changed, &state, &reg).await.unwrap();
+    assert!(plan.actions.iter().any(|a| matches!(a, Action:: Create(CreateAction {
+        node,
+        replaces: Some(_),
+        ..
+    }) if * node == NodeId:: new("a"))), "{plan:?}");
+    assert_eq!(created_inputs(&plan, "a")["content"], Value::from("changed"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hello");
+    let public = sanitize(&state, &reg).unwrap();
+    let plan = diff(&changed, &public, &reg).await.unwrap();
+    assert!(
+        plan.actions.iter().any(|a| matches!(a, Action:: Update(update) if update.node == NodeId:: new("a"))),
+        "{plan:?}"
+    );
+    assert_eq!(plan.actions.len(), 1, "{plan:?}");
+    let hidden =
+        Graph::new()
+            .root_node(
+                file_node(
+                    "a",
+                    dir.path(),
+                    Expr::lit("hello"),
+                ).provider_config(Expr::map([("secret", Expr::redacted())])),
+            )
+            .root_node(file_node("b", dir.path(), Expr::strong(NodeId::new("a"), "file_permission")))
+            .root_node(file_node("c", dir.path(), Expr::strong(NodeId::new("a"), "id")))
+            .root_node(file_node("d", dir.path(), Expr::redacted()));
+    let plan = diff(&hidden, &public, &reg).await.unwrap();
+    assert!(
+        matches!(created_inputs(&plan, "d")["content"], Value::Redacted(None)) && plan.actions.len() == 1,
+        "{plan:?}"
+    );
+    let plan = diff(&hidden, &State::new(), &reg).await.unwrap();
+    assert_eq!(plan.actions.len(), 4, "{plan:?}");
+    assert_eq!(created_inputs(&plan, "b")["content"], Value::Unknown);
+    assert!(std::fs::read_dir(dir.path()).unwrap().count() == 3, "planning must not create files");
+}
+
 async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
     return adastra::refresh(std::mem::take(state), reg).await.store(state);
+}
+
+fn scopeguard(dir: PathBuf) -> TempDir {
+    return TempDir(dir);
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn path(&self) -> &std::path::Path {
+        return &self.0;
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[tokio::test]

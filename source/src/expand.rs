@@ -44,32 +44,29 @@ pub trait Expand: Send + Sync + 'static {
 #[doc(hidden)]
 pub enum AsExpand {}
 
-struct TypedExpander<E: Expand> {
-    inner: E,
-}
-
-impl<E: Expand> Expander for TypedExpander<E> {
-    async fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError> {
-        let inputs: E::Inputs = E::Inputs::deserialize(inputs).map_err(|e| {
-            return OpError::Failed(format!("{}: inputs do not match the type: {e}", E::TYPE_ID));
-        })?;
-        let (graph, outputs) = self.inner.expand(ctx, inputs).await?;
-        return Ok(Expansion {
-            graph: graph,
-            outputs: outputs.expr,
-        });
-    }
-
-    fn schema(&self) -> Schema {
-        return self.inner.schema();
-    }
-}
-
 impl<E: Expand> Register<AsExpand> for E {
     fn register_into(self, registry: &mut Registry) -> Result<(), ApplyError> {
-        return registry.insert(
-            TypeId::new(E::TYPE_ID),
-            Entry::Expander(Box::new(TypedExpander { inner: self })),
-        );
+        struct TypedExpander<E: Expand> {
+            inner: E,
+        }
+
+        impl<E: Expand> Expander for TypedExpander<E> {
+            async fn expand(&self, ctx: &OpContext, inputs: &Json) -> Result<Expansion, OpError> {
+                let inputs: E::Inputs = E::Inputs::deserialize(inputs).map_err(|e| {
+                    return OpError::Failed(format!("{}: inputs do not match the type: {e}", E::TYPE_ID));
+                })?;
+                let (graph, outputs) = self.inner.expand(ctx, inputs).await?;
+                return Ok(Expansion {
+                    graph: graph,
+                    outputs: outputs.expr,
+                });
+            }
+
+            fn schema(&self) -> Schema {
+                return self.inner.schema();
+            }
+        }
+
+        return registry.insert(TypeId::new(E::TYPE_ID), Entry::Expander(Box::new(TypedExpander { inner: self })));
     }
 }

@@ -3,6 +3,7 @@ use {
         apply::{
             Action,
             Change,
+            CreateAction,
             DiffReport,
         },
         node::NodeId,
@@ -96,29 +97,38 @@ impl Lines {
                 out.push(Kind::Context, String::new());
             }
             match action {
-                Action::Create { node, descriptor, inputs, changes, replaces: None, forced: false } if
+                Action::Create(CreateAction { node, descriptor, inputs, changes, replaces: None, forced: false }) if
                     changes.is_empty() => {
                     out.push(Kind::Create, format!("{}: create", who(node, descriptor, None)));
                     out.value(Kind::Create, 2, None, inputs);
                 },
-                Action::Create { node, descriptor, changes, replaces, forced, .. } => {
-                    let forced = if *forced {
+                Action::Create(create) => {
+                    let forced = if create.forced {
                         " (forced)"
                     } else {
                         ""
                     };
-                    out.push(Kind::Replace, format!("{}: replace{forced}", who(node, descriptor, *replaces)));
-                    out.changes(changes);
+                    out.push(
+                        Kind::Replace,
+                        format!("{}: replace{forced}", who(&create.node, &create.descriptor, create.replaces)),
+                    );
+                    out.changes(&create.changes);
                 },
-                Action::Update { node, descriptor, instance, changes, .. } => {
-                    out.push(Kind::Update, format!("{}: update", who(node, descriptor, Some(*instance))));
-                    out.changes(changes);
+                Action::Update(update) => {
+                    out.push(
+                        Kind::Update,
+                        format!("{}: update", who(&update.node, &update.descriptor, Some(update.instance))),
+                    );
+                    out.changes(&update.changes);
                 },
-                Action::Delete { node, descriptor, instance } => {
-                    out.push(Kind::Delete, format!("{}: delete", who(node, descriptor, Some(*instance))));
+                Action::Delete(del) => {
+                    out.push(
+                        Kind::Delete,
+                        format!("{}: delete", who(&del.node, &del.descriptor, Some(del.instance))),
+                    );
                 },
-                Action::Forget { node, descriptor } => {
-                    out.push(Kind::Context, format!("{}: forget", who(node, descriptor, None)));
+                Action::Forget(forget) => {
+                    out.push(Kind::Context, format!("{}: forget", who(&forget.node, &forget.descriptor, None)));
                 },
             }
         }

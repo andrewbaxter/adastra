@@ -13,6 +13,7 @@ use {
         codegen::{
             camel,
             ident,
+            render,
         },
         schema::{
             DATA_PREFIX,
@@ -25,6 +26,14 @@ use {
             unwrap_option,
         },
     },
+    proc_macro2::{
+        Literal,
+        TokenStream,
+    },
+    quote::{
+        format_ident,
+        quote,
+    },
     serde_json::{
         Map,
         Value,
@@ -35,10 +44,7 @@ use {
             BTreeMap,
             BTreeSet,
         },
-        fmt::{
-            Write,
-            self,
-        },
+        fmt,
         path::{
             Path,
             PathBuf,
@@ -154,6 +160,15 @@ pub async fn adopt(
             );
         }
         while !pending.is_empty() {
+            fn shape(e: &Expr) -> Value {
+                return match e {
+                    Expr::Lit(v) => v.to_json().unwrap_or(Value::Null),
+                    Expr::Ref(_) => Value::Null,
+                    Expr::List(items) => Value::Array(items.iter().map(shape).collect()),
+                    Expr::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), shape(v))).collect()),
+                };
+            }
+
             let waiting: BTreeSet<&NodeId> = pending.iter().map(|(_, d)| &d.id).collect();
             let pos = pending.iter().position(|(_, d)| {
                 let mut deps = d.inputs.ref_nodes();
@@ -183,14 +198,6 @@ pub async fn adopt(
         state: state,
         report: adopted,
         error: error.err(),
-    };
-}
-
-fn as_field(code: String, kind: &Kind, target: &str) -> String {
-    return match kind {
-        Kind::Exact(x) if x == target => code,
-        Kind::Diverge => code,
-        _ => format!("{code}.into()"),
     };
 }
 
@@ -328,28 +335,6 @@ pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Err
     return Ok(());
 }
 
-fn empty(v: &Value) -> bool {
-    return match v {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Array(a) => a.is_empty(),
-        Value::Object(o) => o.is_empty(),
-        _ => false,
-    };
-}
-
-fn env_name(what: &str) -> String {
-    let mut out = String::new();
-    for c in what.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_uppercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    return out.trim_matches('_').to_string();
-}
-
 struct Found<'a> {
     address: Address,
     body: &'a Map<String, Value>,
@@ -440,547 +425,678 @@ fn found<
     return Ok(out);
 }
 
-struct Gen<'a> {
-    bodies: Vec<String>,
-    by_address: BTreeMap<String, usize>,
-    config: Option<&'a Value>,
-    decls: Vec<String>,
-    depth: usize,
-    from_state: bool,
-    names: BTreeSet<String>,
-    notes: Vec<String>,
-    order: Vec<usize>,
-    progress: Vec<u8>,
-    providers: BTreeMap<(String, Option<String>, String), String>,
-    res: Vec<Res<'a>>,
-    types: BTreeMap<String, Type<'a>>,
-    used: Vec<bool>,
-    uses: BTreeMap<String, BTreeSet<String>>,
-}
-
-impl<'a> Gen<'a> {
-    fn emit(&mut self, i: usize) -> Result<(), SchemaError> {
-        match self.progress[i] {
-            2 => return Ok(()),
-            1 => return Err(SchemaError(format!("{} is part of a reference cycle", self.res[i].address))),
-            _ => { },
-        }
-        self.progress[i] = 1;
-        let address = self.res[i].address.clone();
-        let body = self.res[i].body;
-        let what = address.to_string();
-        let ty = &self.types[&address.type_key()];
-        let desc = ty.desc;
-        let name = camel(&desc.resource_type);
-        let scope = ty.module.clone();
-        self.use_(&scope, &format!("Build{name}"));
-        let provider: String = 'provider: {
-            let (local, alias) = self.res[i].provider.clone();
-            let ty = &self.types[&self.res[i].address.type_key()];
-            let desc = ty.desc;
-            let module = ty.module.clone();
-            let shared = ty.shared.clone();
-            let config = self.config.and_then(|c| {
-                return objects(c.pointer(&format!("/provider/{local}")))
-                    .into_iter()
-                    .find(|p| p.get("alias").and_then(Value::as_str) == alias.as_deref());
-            });
-            let mut body = config.cloned().unwrap_or_default();
-            body.remove("alias");
-            body.remove("version");
-            let label = format!("provider {local}{}", alias.as_ref().map(|a| format!(".{a}")).unwrap_or_default());
-            if config.is_none() && fields(&desc.provider, &label).is_ok_and(|f| !f.is_empty()) {
-                let note = format!("{label}: no configuration in the Terraform input; fill in its fields");
-                if !self.notes.contains(&note) {
-                    self.notes.push(note);
-                }
-            }
-            let Some(shared) = shared else {
-                let name = format!("{}Provider", camel(&desc.resource_type));
-                let was = std::mem::replace(&mut self.from_state, false);
-                let out = self.record(&desc.provider, &body, &name, &module, &label);
-                self.from_state = was;
-                break 'provider format!("{}.into()", out?);
-            };
-            let key = (local.clone(), alias.clone(), module.clone());
-            if let Some(var) = self.providers.get(&key) {
-                break 'provider format!("{var}.clone()");
-            }
-            let var = self.fresh(&match &alias {
-                Some(a) => format!("{local}_{a}"),
-                None => local.clone(),
-            });
-            let was = std::mem::replace(&mut self.from_state, false);
-            let code = self.record(&desc.provider, &body, &shared, &module, &label);
-            self.from_state = was;
-            self.decls.push(format!("let {var}: ::adastra::Field<{shared}> = {}.into();", code?));
-            self.providers.insert(key, var.clone());
-            break 'provider format!("{var}.clone()");
-        };
-        let self_id = self.res[i].id.clone();
-        let mut required = String::new();
-        let mut optional = String::new();
-        let inputs = format!("{name}Inputs");
-        let params = fields(&desc.params, &what)?;
-        for f in &params {
-            let field_what = format!("{what}.{}", f.name);
-            let hint = format!("{inputs}{}", camel(f.name));
-            let v = body.get(f.name).unwrap_or(&Value::Null);
-            let state_skip = self.from_state && (f.name == "id" || (f.optional && (empty(v))));
-            let (code, kind) = if v.is_null() || state_skip {
-                if f.optional {
-                    continue;
-                }
-                todo(&format!("{field_what} is required"))
-            } else if self.from_state && (f.sensitive || f.write_only) {
-                self.env(f.maskoid, &env_name(&field_what), &hint, &scope, &field_what)
-            } else {
-                self.render(f.maskoid, v, &hint, &scope, &field_what)?
-            };
-            if f.optional {
-                let _ = write!(optional, "\n        .{}({code})", ident(&format!("set_{}", f.name), &[]));
-            } else {
-                let t = self.rust_type(f.maskoid, &hint, &scope);
-                let _ =
-                    write!(
-                        required,
-                        "\n        {}: {},",
-                        ident(f.name, &["id", "descriptor", "provider"]),
-                        as_field(code, &kind, &t)
-                    );
-            }
-        }
-        let mut s =
-            format!(
-                "Build{name} {{\n        id: ::adastra::NodeId::new({self_id:?}),\n        descriptor: {what:?}.into(),\n        provider: {provider},{required}\n    }}.build(){optional}"
-            );
-        let mut with = String::new();
-        if !self.from_state {
-            for k in body.keys() {
-                if !k.starts_with("//") &&
-                    !&[
-                        "count",
-                        "for_each",
-                        "provider",
-                        "depends_on",
-                        "lifecycle",
-                        "provisioner",
-                        "connection",
-                    ].contains(&k.as_str()) &&
-                    !params.iter().any(|f| f.name == k) {
-                    self.notes.push(format!("{what}.{k}: not in the schema; left out"));
-                }
-            }
-            for k in ["provisioner", "connection"] {
-                if body.contains_key(k) {
-                    self.notes.push(format!("{what}: {k} blocks are not translated"));
-                }
-            }
-            for d in body.get("depends_on").and_then(Value::as_array).into_iter().flatten() {
-                let text = d.as_str().map(unwrap_interpolation).unwrap_or_default();
-                match Address::parse(text).ok().and_then(|a| self.by_address.get(&a.to_string()).copied()) {
-                    Some(dep) => {
-                        self.emit(dep)?;
-                        let _ =
-                            write!(
-                                with,
-                                "\n        .after(::adastra::EventRef::Node(::adastra::NodeId::new({:?})))",
-                                self.res[dep].id
-                            );
-                    },
-                    None => self.notes.push(format!("{what}: depends_on {d} is not a translated resource")),
-                }
-            }
-            for l in objects(body.get("lifecycle")) {
-                for (k, v) in l {
-                    match (k.as_str(), v) {
-                        ("create_before_destroy", Value::Bool(true)) => {
-                            let _ =
-                                write!(
-                                    with,
-                                    "\n        .previous_delete_after(::adastra::EventRef::Node(::adastra::NodeId::new({self_id:?})))"
-                                );
-                        },
-                        ("create_before_destroy", Value::Bool(false)) => { },
-                        ("ignore_changes", _) => {
-                            let items = match v {
-                                Value::Array(a) => a.iter().collect(),
-                                other => vec![other],
-                            };
-                            for item in items {
-                                match item.as_str().map(unwrap_interpolation) {
-                                    Some("all") => {
-                                        with.push_str(
-                                            "\n        .policy(::adastra::Pattern::root(), ::adastra::ChangePolicy::Inert)",
-                                        )
-                                    },
-                                    Some(a) if traversal(a).is_some_and(|t| t.len() == 1) => {
-                                        let _ =
-                                            write!(with, "\n        .policy({a:?}, ::adastra::ChangePolicy::Inert)");
-                                    },
-                                    _ => self.notes.push(format!("{what}: ignore_changes {item} is not translated")),
-                                }
-                            }
-                        },
-                        ("prevent_destroy", Value::Bool(true)) => {
-                            self.notes.push(format!("{what}: prevent_destroy; pass the node to Options::protect"))
-                        },
-                        _ => self.notes.push(format!("{what}: lifecycle {k} is not translated")),
-                    }
-                }
-            }
-        }
-        s.push_str(&with);
-        s.push_str("\n        .add(&mut graph);");
-        self.bodies[i] = s;
-        self.progress[i] = 2;
-        self.order.push(i);
-        return Ok(());
-    }
-
-    fn env(&mut self, m: &Maskoid, var: &str, hint: &str, scope: &str, what: &str) -> (String, Kind) {
-        let note = format!("{what}: read from ${var}");
-        if !self.notes.contains(&note) {
-            self.notes.push(note);
-        }
-        let read = format!("::std::env::var({var:?}).expect({:?})", format!("set {var} to the value of {what}"));
-        if matches!(unwrap_option(m), Maskoid::String(_) | Maskoid::ConstString(_)) {
-            return (read, Kind::Literal);
-        }
-        let t = self.rust_type(m, hint, scope);
-        return (
-            format!(
-                "::adastra::Field::<{t}>::lit(::serde_json::from_str::<::adastra::Json>(&{read}).expect({:?}))",
-                format!("{var} is not JSON")
-            ),
-            Kind::Exact(t),
-        );
-    }
-
-    fn fresh(&mut self, base: &str) -> String {
-        let mut base = ident(base, &[]);
-        while base.contains("__") {
-            base = base.replace("__", "_");
-        }
-        let base = ident(base.trim_matches('_'), &["graph"]);
-        let mut name = base.clone();
-        let mut n = 2;
-        while !self.names.insert(name.clone()) {
-            name = format!("{base}_{n}");
-            n += 1;
-        }
-        return name;
-    }
-
-    fn record(
-        &mut self,
-        m: &Maskoid,
-        o: &Map<String, Value>,
-        name: &str,
-        scope: &str,
-        what: &str,
-    ) -> Result<String, SchemaError> {
-        self.use_(scope, &format!("Build{name}"));
-        let mut required = Vec::new();
-        let mut optional = String::new();
-        let fs = fields(m, what)?;
-        for f in &fs {
-            let field_what = format!("{what}.{}", f.name);
-            let hint = format!("{name}{}", camel(f.name));
-            let t = self.rust_type(f.maskoid, &hint, scope);
-            let v = o.get(f.name).unwrap_or(&Value::Null);
-            let skip = v.is_null() || (self.from_state && f.optional && (empty(v)));
-            let (code, kind) = if skip {
-                if f.optional {
-                    continue;
-                }
-                todo(&format!("{field_what} is required"))
-            } else if self.from_state && (f.sensitive || f.write_only) {
-                self.env(f.maskoid, &env_name(&field_what), &hint, scope, &field_what)
-            } else {
-                self.render(f.maskoid, v, &hint, scope, &field_what)?
-            };
-            if f.optional {
-                let _ = write!(optional, ".{}({code})", ident(&format!("set_{}", f.name), &[]));
-            } else {
-                required.push(format!("{}: {}", ident(f.name, &[]), as_field(code, &kind, &t)));
-            }
-        }
-        for k in o.keys() {
-            if !k.starts_with("//") && !fs.iter().any(|f| f.name == k) {
-                self.notes.push(format!("{what}.{k}: not in the schema; left out"));
-            }
-        }
-        let fields = if required.is_empty() {
-            String::new()
-        } else {
-            format!(" {} ", required.join(", "))
-        };
-        return Ok(format!("Build{name} {{{fields}}}.build(){optional}"));
-    }
-
-    fn render(
-        &mut self,
-        m: &Maskoid,
-        v: &Value,
-        hint: &str,
-        scope: &str,
-        what: &str,
-    ) -> Result<(String, Kind), SchemaError> {
-        if !self.from_state && let Value::String(s) = v {
-            if s.contains("${") || s.contains("%{") {
-                let s = s.replace("$${", "\u{0}").replace("%%{", "\u{1}");
-                if s.contains("${") || s.contains("%{") {
-                    let s = s.as_str();
-                    let original = s.replace('\u{0}', "$${").replace('\u{1}', "%%{");
-                    let unsupported = |why: &str| todo(&format!("{what}: {why}: {original}"));
-                    let Some(inner) = s.strip_prefix("${").and_then(|r| r.strip_suffix('}')) else {
-                        return Ok(unsupported("string templates are not translated"));
-                    };
-                    let Some(steps) = traversal(inner) else {
-                        return Ok(unsupported("only references are translated"));
-                    };
-                    let name_at = |i: usize| match steps.get(i) {
-                        Some(Step::Name(n)) => Some(n.as_str()),
-                        _ => None,
-                    };
-                    let root = name_at(0).unwrap_or_default();
-                    if root == "var" || root == "local" {
-                        let Some(name) = name_at(1) else {
-                            return Ok(unsupported("unrecognized reference"));
-                        };
-                        let found = match root {
-                            "var" => self.config.and_then(|c| c.pointer(&format!("/variable/{name}/default"))),
-                            _ => self
-                                .config
-                                .and_then(|c| objects(c.get("locals")).into_iter().find_map(|l| l.get(name))),
-                        };
-                        if steps.len() != 2 || self.depth >= 16 {
-                            return Ok(unsupported("only whole variables and locals are translated"));
-                        }
-                        let Some(found) = found else {
-                            if root == "var" {
-                                return Ok(self.env(m, &format!("TF_VAR_{name}"), hint, scope, what));
-                            }
-                            return Ok(unsupported("an undefined local"));
-                        };
-                        self.notes.push(format!("{what}: {root}.{name} inlined"));
-                        self.depth += 1;
-                        let out = self.render(m, found, hint, scope, what);
-                        self.depth -= 1;
-                        return out;
-                    }
-                    let (address, rest) = match root {
-                        "data" => (name_at(1).zip(name_at(2)).map(|(t, n)| format!("data.{t}.{n}")), 3),
-                        "count" | "each" | "path" | "terraform" | "self" | "module" => (None, 0),
-                        _ => (name_at(1).map(|n| format!("{root}.{n}")), 2),
-                    };
-                    let Some(&dep) = address.as_ref().and_then(|a| self.by_address.get(a)) else {
-                        return Ok(unsupported("not a reference to a translated resource"));
-                    };
-                    if steps.len() <= rest {
-                        return Ok(unsupported("references to a whole resource are not translated"));
-                    }
-                    self.emit(dep)?;
-                    self.used[dep] = true;
-                    let ty = &self.types[&self.res[dep].address.type_key()];
-                    let desc = ty.desc;
-                    let mut chain = self.res[dep].var.clone();
-                    let mut cur: &Maskoid = &desc.state;
-                    for step in &steps[rest..] {
-                        cur = match (unwrap_option(cur), step) {
-                            (Maskoid::Record(r), Step::Name(k)) |
-                            (Maskoid::Record(r), Step::Index(Value::String(k))) => {
-                                let Some(f) = r.fields.get(k) else {
-                                    return Ok(unsupported(&format!("{k} is not an attribute")));
-                                };
-                                let _ = write!(chain, ".{}()", ident(k, &[]));
-                                &f.maskoid
-                            },
-                            (Maskoid::List(e) | Maskoid::Set(e), Step::Index(Value::Number(n))) => {
-                                let _ = write!(chain, ".get({n})");
-                                &e.element
-                            },
-                            (Maskoid::StringMap(e), Step::Name(k)) |
-                            (Maskoid::StringMap(e), Step::Index(Value::String(k))) => {
-                                let _ = write!(chain, ".get({k:?})");
-                                &e.element
-                            },
-                            _ => return Ok(unsupported("the path does not match the schema")),
-                        };
-                    }
-                    let t = self.rust_type(m, hint, scope);
-                    let leaf = unwrap_option(cur);
-                    if matches!(leaf, Maskoid::Record(_) | Maskoid::List(_) | Maskoid::Set(_) | Maskoid::StringMap(_)) {
-                        return Ok(
-                            (format!("::adastra::Refs::base(&{chain}).clone().to_field::<{t}>()"), Kind::Exact(t)),
-                        );
-                    }
-                    let x = self.rust_type(leaf, "", scope);
-                    let optional = matches!(cur, Maskoid::Option(_));
-                    return Ok(if t == x && optional {
-                        (format!("{chain}.required()"), Kind::Exact(x))
-                    } else if t == x || t == format!("Option<{x}>") {
-                        let r = if optional {
-                            format!("Option<{x}>")
-                        } else {
-                            x
-                        };
-                        (chain, Kind::Exact(r))
-                    } else {
-                        self.notes.push(format!("{what}: {original} has type {x}, the attribute {t}; retyped"));
-                        (format!("::adastra::Field::<{t}>::expr({chain}.expr)"), Kind::Exact(t))
-                    });
-                }
-            }
-            if s.contains("$${") || s.contains("%%{") {
-                let s = Value::String(s.replace("$${", "${").replace("%%{", "%{"));
-                self.from_state = true;
-                let out = self.render(m, &s, hint, scope, what);
-                self.from_state = false;
-                return out;
-            }
-        }
-        let mismatch = |want: &str| todo(&format!("{what}: expected {want}, Terraform has {v}"));
-        return Ok(match m {
-            Maskoid::Option(e) => {
-                if v.is_null() {
-                    let t = self.rust_type(m, hint, scope);
-                    return Ok((format!("::adastra::Field::<{t}>::null()"), Kind::Exact(t)));
-                }
-                match self.render(&e.element, v, hint, scope, what)? {
-                    (code, Kind::Companion(name)) => {
-                        (format!("::adastra::Field::<{name}>::from({code})"), Kind::Exact(name))
-                    },
-                    other => other,
-                }
-            },
-            Maskoid::String(_) | Maskoid::ConstString(_) => match v {
-                Value::String(s) => (format!("{s:?}"), Kind::Literal),
-                Value::Number(_) | Value::Bool(_) => (format!("{:?}", v.to_string()), Kind::Literal),
-                _ => mismatch("a string"),
-            },
-            Maskoid::Int(_) => match v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
-                Some(n) => (format!("{n}i64"), Kind::Literal),
-                None => mismatch("an integer"),
-            },
-            Maskoid::Float(_) => match v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
-                Some(n) => (format!("{n:?}f64"), Kind::Literal),
-                None => mismatch("a number"),
-            },
-            Maskoid::Bool(_) => match v.as_bool().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
-                Some(b) => (b.to_string(), Kind::Literal),
-                None => mismatch("a bool"),
-            },
-            Maskoid::Any(_) | Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => {
-                (format!("::serde_json::json!({v})"), Kind::Literal)
-            },
-            Maskoid::Null(_) => ("::adastra::Field::<()>::null()".to_string(), Kind::Exact("()".to_string())),
-            Maskoid::Tuple(_) => {
-                let t = self.rust_type(m, hint, scope);
-                (format!("::adastra::Field::<{t}>::lit(::serde_json::json!({v}))"), Kind::Exact(t))
-            },
-            Maskoid::List(e) | Maskoid::Set(e) => {
-                let items = match v {
-                    Value::Array(a) => a.iter().collect::<Vec<_>>(),
-                    Value::Object(_) => vec![v],
-                    _ => return Ok(mismatch("a list")),
-                };
-                let el = self.rust_type(&e.element, hint, scope);
-                let t = format!("Vec<{el}>");
-                if items.is_empty() {
-                    return Ok((format!("::adastra::Field::<{t}>::lit(::serde_json::json!([]))"), Kind::Exact(t)));
-                }
-                let mut rendered = Vec::new();
-                for (i, item) in items.into_iter().enumerate() {
-                    rendered.push(self.render(&e.element, item, hint, scope, &format!("{what}[{i}]"))?);
-                }
-                let codes = self.uniform(rendered, &el);
-                (format!("::adastra::Field::<{el}>::list([{}])", codes.join(", ")), Kind::Exact(t))
-            },
-            Maskoid::StringMap(e) => {
-                let Value::Object(o) = v else {
-                    return Ok(mismatch("a map"));
-                };
-                let el = self.rust_type(&e.element, hint, scope);
-                let t = format!("::std::collections::BTreeMap<String, {el}>");
-                if o.is_empty() {
-                    return Ok(
-                        (format!("::adastra::Field::<{t}>::lit(::serde_json::json!({{}}))"), Kind::Exact(t)),
-                    );
-                }
-                let mut rendered = Vec::new();
-                for (k, item) in o {
-                    rendered.push(self.render(&e.element, item, hint, scope, &format!("{what}.{k}"))?);
-                }
-                let codes = self.uniform(rendered, &el);
-                let entries: Vec<String> = o.keys().zip(codes).map(|(k, c)| format!("({k:?}, {c})")).collect();
-                (format!("::adastra::Field::<{el}>::map([{}])", entries.join(", ")), Kind::Exact(t))
-            },
-            Maskoid::Record(_) => {
-                let v = match v {
-                    Value::Array(a) if a.len() == 1 => &a[0],
-                    other => other,
-                };
-                let Value::Object(o) = v else {
-                    return Ok(mismatch("an object"));
-                };
-                let name = hint.to_string();
-                self.use_(scope, &name);
-                (self.record(m, o, &name, scope, what)?, Kind::Companion(name))
-            },
-        });
-    }
-
-    fn rust_type(&mut self, m: &Maskoid, hint: &str, scope: &str) -> String {
-        return match m {
-            Maskoid::Any(_) => "::adastra::Json".to_string(),
-            Maskoid::Null(_) => "()".to_string(),
-            Maskoid::String(_) | Maskoid::ConstString(_) => "String".to_string(),
-            Maskoid::Int(_) => "i64".to_string(),
-            Maskoid::Float(_) => "f64".to_string(),
-            Maskoid::Bool(_) => "bool".to_string(),
-            Maskoid::Option(e) => format!("Option<{}>", self.rust_type(&e.element, hint, scope)),
-            Maskoid::List(e) | Maskoid::Set(e) => format!("Vec<{}>", self.rust_type(&e.element, hint, scope)),
-            Maskoid::StringMap(e) => {
-                format!("::std::collections::BTreeMap<String, {}>", self.rust_type(&e.element, hint, scope))
-            },
-            Maskoid::Tuple(t) => {
-                let mut out = String::from("(");
-                for (i, el) in t.elements.iter().enumerate() {
-                    out.push_str(&self.rust_type(&el.maskoid, &format!("{hint}{i}"), scope));
-                    out.push_str(", ");
-                }
-                out.push(')');
-                out
-            },
-            Maskoid::Record(_) => {
-                let name = hint.to_string();
-                self.use_(scope, &name);
-                name
-            },
-            Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => "::adastra::Json".to_string(),
-        };
-    }
-
-    fn uniform(&mut self, rendered: Vec<(String, Kind)>, el: &str) -> Vec<String> {
-        let kinds: Vec<&Kind> = rendered.iter().map(|(_, k)| k).filter(|k| **k != Kind::Diverge).collect();
-        if kinds.windows(2).all(|w| w[0] == w[1]) {
-            return rendered.into_iter().map(|(c, _)| c).collect();
-        }
-        return rendered.into_iter().map(|(c, k)| as_field(c, &k, el)).collect();
-    }
-
-    fn use_(&mut self, path: &str, name: &str) {
-        self.uses.entry(path.to_string()).or_default().insert(name.to_string());
-    }
-}
-
 pub fn generate(
     schemas: &[Schemas],
     config: Option<&Value>,
     state: Option<&[TfInstance]>,
 ) -> Result<Generated, SchemaError> {
+    #[derive(Clone, Debug, PartialEq)]
+    enum Kind {
+        Companion(String),
+        Diverge,
+        Exact(String),
+        Literal,
+    }
+
+    fn as_field(code: TokenStream, kind: &Kind, target: &TokenStream) -> TokenStream {
+        return match kind {
+            Kind::Exact(x) if *x == target.to_string() => code,
+            Kind::Diverge => code,
+            _ => quote!(#code.into()),
+        };
+    }
+
+    fn empty(v: &Value) -> bool {
+        return match v {
+            Value::Null => true,
+            Value::String(s) => s.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+            _ => false,
+        };
+    }
+
+    fn env_name(what: &str) -> String {
+        let mut out = String::new();
+        for c in what.chars() {
+            if c.is_ascii_alphanumeric() {
+                out.push(c.to_ascii_uppercase());
+            } else if !out.ends_with('_') {
+                out.push('_');
+            }
+        }
+        return out.trim_matches('_').to_string();
+    }
+
+    struct Res<'a> {
+        address: Address,
+        body: &'a Map<String, Value>,
+        id: String,
+        provider: (String, Option<String>),
+        var: String,
+    }
+
+    fn todo(msg: &str) -> (TokenStream, Kind) {
+        return (quote!(todo!(#msg)), Kind::Diverge);
+    }
+
+    struct Type<'a> {
+        desc: &'a ResourceDescription,
+        module: String,
+        shared: Option<String>,
+    }
+
+    struct Gen<'a> {
+        bodies: Vec<TokenStream>,
+        by_address: BTreeMap<String, usize>,
+        config: Option<&'a Value>,
+        decls: Vec<TokenStream>,
+        depth: usize,
+        from_state: bool,
+        names: BTreeSet<String>,
+        notes: Vec<String>,
+        order: Vec<usize>,
+        progress: Vec<u8>,
+        providers: BTreeMap<(String, Option<String>, String), String>,
+        res: Vec<Res<'a>>,
+        types: BTreeMap<String, Type<'a>>,
+        used: Vec<bool>,
+        uses: BTreeMap<String, BTreeSet<String>>,
+    }
+
+    impl<'a> Gen<'a> {
+        fn emit(&mut self, i: usize) -> Result<(), SchemaError> {
+            match self.progress[i] {
+                2 => return Ok(()),
+                1 => return Err(SchemaError(format!("{} is part of a reference cycle", self.res[i].address))),
+                _ => { },
+            }
+            self.progress[i] = 1;
+            let address = self.res[i].address.clone();
+            let body = self.res[i].body;
+            let what = address.to_string();
+            let ty = &self.types[&address.type_key()];
+            let desc = ty.desc;
+            let name = camel(&desc.resource_type);
+            let scope = ty.module.clone();
+            self.use_(&scope, &format!("Build{name}"));
+            let provider: TokenStream = 'provider: {
+                let (local, alias) = self.res[i].provider.clone();
+                let ty = &self.types[&self.res[i].address.type_key()];
+                let desc = ty.desc;
+                let module = ty.module.clone();
+                let shared = ty.shared.clone();
+                let config = self.config.and_then(|c| {
+                    return objects(c.pointer(&format!("/provider/{local}")))
+                        .into_iter()
+                        .find(|p| p.get("alias").and_then(Value::as_str) == alias.as_deref());
+                });
+                let mut body = config.cloned().unwrap_or_default();
+                body.remove("alias");
+                body.remove("version");
+                let label = format!("provider {local}{}", alias.as_ref().map(|a| format!(".{a}")).unwrap_or_default());
+                if config.is_none() && fields(&desc.provider, &label).is_ok_and(|f| !f.is_empty()) {
+                    let note = format!("{label}: no configuration in the Terraform input; fill in its fields");
+                    if !self.notes.contains(&note) {
+                        self.notes.push(note);
+                    }
+                }
+                let Some(shared) = shared else {
+                    let name = format!("{}Provider", camel(&desc.resource_type));
+                    let was = std::mem::replace(&mut self.from_state, false);
+                    let out = self.record(&desc.provider, &body, &name, &module, &label);
+                    self.from_state = was;
+                    let out = out?;
+                    break 'provider quote!(#out.into());
+                };
+                let key = (local.clone(), alias.clone(), module.clone());
+                if let Some(var) = self.providers.get(&key) {
+                    let var = format_ident!("{var}");
+                    break 'provider quote!(#var.clone());
+                }
+                let var = self.fresh(&match &alias {
+                    Some(a) => format!("{local}_{a}"),
+                    None => local.clone(),
+                });
+                let was = std::mem::replace(&mut self.from_state, false);
+                let code = self.record(&desc.provider, &body, &shared, &module, &label);
+                self.from_state = was;
+                let code = code?;
+                let var_ident = format_ident!("{var}");
+                let shared = format_ident!("{shared}");
+                self.decls.push(quote!(let #var_ident: :: adastra:: Field <#shared > = #code.into();));
+                self.providers.insert(key, var);
+                break 'provider quote!(#var_ident.clone());
+            };
+            let self_id = self.res[i].id.clone();
+            let mut required = TokenStream::new();
+            let mut optional = TokenStream::new();
+            let inputs = format!("{name}Inputs");
+            let params = fields(&desc.params, &what)?;
+            for f in &params {
+                let field_what = format!("{what}.{}", f.name);
+                let hint = format!("{inputs}{}", camel(f.name));
+                let v = body.get(f.name).unwrap_or(&Value::Null);
+                let state_skip = self.from_state && (f.name == "id" || (f.optional && (empty(v))));
+                let (code, kind) = if v.is_null() || state_skip {
+                    if f.optional {
+                        continue;
+                    }
+                    todo(&format!("{field_what} is required"))
+                } else if self.from_state && (f.sensitive || f.write_only) {
+                    self.env(f.maskoid, &env_name(&field_what), &hint, &scope, &field_what)
+                } else {
+                    self.render(f.maskoid, v, &hint, &scope, &field_what)?
+                };
+                if f.optional {
+                    let setter = format_ident!("{}", ident(&format!("set_{}", f.name), &[]));
+                    optional.extend(quote!(.#setter(#code)));
+                } else {
+                    let t = self.rust_type(f.maskoid, &hint, &scope);
+                    let field = format_ident!("{}", ident(f.name, &["id", "descriptor", "provider"]));
+                    let value = as_field(code, &kind, &t);
+                    required.extend(quote!(#field: #value,));
+                }
+            }
+            let build_name = format_ident!("Build{name}");
+            let mut s = quote!{
+                #build_name {
+                    id: :: adastra:: NodeId:: new(#self_id),
+                    descriptor: #what.into(),
+                    provider: #provider,
+                    #required
+                }
+                .build() #optional
+            };
+            let mut with = TokenStream::new();
+            if !self.from_state {
+                for k in body.keys() {
+                    if !k.starts_with("//") &&
+                        !&[
+                            "count",
+                            "for_each",
+                            "provider",
+                            "depends_on",
+                            "lifecycle",
+                            "provisioner",
+                            "connection",
+                        ].contains(&k.as_str()) &&
+                        !params.iter().any(|f| f.name == k) {
+                        self.notes.push(format!("{what}.{k}: not in the schema; left out"));
+                    }
+                }
+                for k in ["provisioner", "connection"] {
+                    if body.contains_key(k) {
+                        self.notes.push(format!("{what}: {k} blocks are not translated"));
+                    }
+                }
+                for d in body.get("depends_on").and_then(Value::as_array).into_iter().flatten() {
+                    let text = d.as_str().map(unwrap_interpolation).unwrap_or_default();
+                    match Address::parse(text).ok().and_then(|a| self.by_address.get(&a.to_string()).copied()) {
+                        Some(dep) => {
+                            self.emit(dep)?;
+                            let dep_id = &self.res[dep].id;
+                            with.extend(
+                                quote!(.after(:: adastra:: EventRef:: Node(:: adastra:: NodeId:: new(#dep_id)))),
+                            );
+                        },
+                        None => self.notes.push(format!("{what}: depends_on {d} is not a translated resource")),
+                    }
+                }
+                for l in objects(body.get("lifecycle")) {
+                    for (k, v) in l {
+                        match (k.as_str(), v) {
+                            ("create_before_destroy", Value::Bool(true)) => {
+                                with.extend(
+                                    quote!(
+                                        .previous_delete_after(
+                                            :: adastra:: EventRef:: Node(:: adastra:: NodeId:: new(#self_id))
+                                        )
+                                    ),
+                                );
+                            },
+                            ("create_before_destroy", Value::Bool(false)) => { },
+                            ("ignore_changes", _) => {
+                                let items = match v {
+                                    Value::Array(a) => a.iter().collect(),
+                                    other => vec![other],
+                                };
+                                for item in items {
+                                    match item.as_str().map(unwrap_interpolation) {
+                                        Some("all") => {
+                                            with.extend(
+                                                quote!(
+                                                    .policy(::adastra::Pattern::root(), ::adastra::ChangePolicy::Inert)
+                                                ),
+                                            )
+                                        },
+                                        Some(a) if traversal(a).is_some_and(|t| t.len() == 1) => {
+                                            with.extend(quote!(.policy(#a, ::adastra::ChangePolicy::Inert)));
+                                        },
+                                        _ => self
+                                            .notes
+                                            .push(format!("{what}: ignore_changes {item} is not translated")),
+                                    }
+                                }
+                            },
+                            ("prevent_destroy", Value::Bool(true)) => {
+                                self
+                                    .notes
+                                    .push(format!("{what}: prevent_destroy; pass the node to Options::protect"))
+                            },
+                            _ => self.notes.push(format!("{what}: lifecycle {k} is not translated")),
+                        }
+                    }
+                }
+            }
+            s.extend(with);
+            s.extend(quote!(.add(&mut graph)));
+            self.bodies[i] = s;
+            self.progress[i] = 2;
+            self.order.push(i);
+            return Ok(());
+        }
+
+        fn env(&mut self, m: &Maskoid, var: &str, hint: &str, scope: &str, what: &str) -> (TokenStream, Kind) {
+            let note = format!("{what}: read from ${var}");
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
+            let t = self.rust_type(m, hint, scope);
+            return (quote!(:: adastra:: Field::<#t >:: env(&mut graph, #var)), Kind::Exact(t.to_string()));
+        }
+
+        fn fresh(&mut self, base: &str) -> String {
+            let mut base = ident(base, &[]);
+            while base.contains("__") {
+                base = base.replace("__", "_");
+            }
+            let base = ident(base.trim_matches('_'), &["graph"]);
+            let mut name = base.clone();
+            let mut n = 2;
+            while !self.names.insert(name.clone()) {
+                name = format!("{base}_{n}");
+                n += 1;
+            }
+            return name;
+        }
+
+        fn record(
+            &mut self,
+            m: &Maskoid,
+            o: &Map<String, Value>,
+            name: &str,
+            scope: &str,
+            what: &str,
+        ) -> Result<TokenStream, SchemaError> {
+            self.use_(scope, &format!("Build{name}"));
+            let mut required = TokenStream::new();
+            let mut optional = TokenStream::new();
+            let fs = fields(m, what)?;
+            for f in &fs {
+                let field_what = format!("{what}.{}", f.name);
+                let hint = format!("{name}{}", camel(f.name));
+                let t = self.rust_type(f.maskoid, &hint, scope);
+                let v = o.get(f.name).unwrap_or(&Value::Null);
+                let skip = v.is_null() || (self.from_state && f.optional && (empty(v)));
+                let (code, kind) = if skip {
+                    if f.optional {
+                        continue;
+                    }
+                    todo(&format!("{field_what} is required"))
+                } else if self.from_state && (f.sensitive || f.write_only) {
+                    self.env(f.maskoid, &env_name(&field_what), &hint, scope, &field_what)
+                } else {
+                    self.render(f.maskoid, v, &hint, scope, &field_what)?
+                };
+                if f.optional {
+                    let setter = format_ident!("{}", ident(&format!("set_{}", f.name), &[]));
+                    optional.extend(quote!(.#setter(#code)));
+                } else {
+                    let field = format_ident!("{}", ident(f.name, &[]));
+                    let value = as_field(code, &kind, &t);
+                    required.extend(quote!(#field: #value,));
+                }
+            }
+            for k in o.keys() {
+                if !k.starts_with("//") && !fs.iter().any(|f| f.name == k) {
+                    self.notes.push(format!("{what}.{k}: not in the schema; left out"));
+                }
+            }
+            let build_name = format_ident!("Build{name}");
+            return Ok(quote!(#build_name {
+                #required
+            } .build() #optional));
+        }
+
+        fn render(
+            &mut self,
+            m: &Maskoid,
+            v: &Value,
+            hint: &str,
+            scope: &str,
+            what: &str,
+        ) -> Result<(TokenStream, Kind), SchemaError> {
+            if !self.from_state && let Value::String(s) = v {
+                if s.contains("${") || s.contains("%{") {
+                    let s = s.replace("$${", "\u{0}").replace("%%{", "\u{1}");
+                    if s.contains("${") || s.contains("%{") {
+                        let s = s.as_str();
+                        let original = s.replace('\u{0}', "$${").replace('\u{1}', "%%{");
+                        let unsupported = |why: &str| todo(&format!("{what}: {why}: {original}"));
+                        let Some(inner) = s.strip_prefix("${").and_then(|r| r.strip_suffix('}')) else {
+                            return Ok(unsupported("string templates are not translated"));
+                        };
+                        let Some(steps) = traversal(inner) else {
+                            return Ok(unsupported("only references are translated"));
+                        };
+                        let name_at = |i: usize| match steps.get(i) {
+                            Some(Step::Name(n)) => Some(n.as_str()),
+                            _ => None,
+                        };
+                        let root = name_at(0).unwrap_or_default();
+                        if root == "var" || root == "local" {
+                            let Some(name) = name_at(1) else {
+                                return Ok(unsupported("unrecognized reference"));
+                            };
+                            let found = match root {
+                                "var" => self.config.and_then(|c| c.pointer(&format!("/variable/{name}/default"))),
+                                _ => self
+                                    .config
+                                    .and_then(
+                                        |c| objects(c.get("locals")).into_iter().find_map(|l| l.get(name)),
+                                    ),
+                            };
+                            if steps.len() != 2 || self.depth >= 16 {
+                                return Ok(unsupported("only whole variables and locals are translated"));
+                            }
+                            let Some(found) = found else {
+                                if root == "var" {
+                                    return Ok(self.env(m, &format!("TF_VAR_{name}"), hint, scope, what));
+                                }
+                                return Ok(unsupported("an undefined local"));
+                            };
+                            self.notes.push(format!("{what}: {root}.{name} inlined"));
+                            self.depth += 1;
+                            let out = self.render(m, found, hint, scope, what);
+                            self.depth -= 1;
+                            return out;
+                        }
+                        let (address, rest) = match root {
+                            "data" => (name_at(1).zip(name_at(2)).map(|(t, n)| format!("data.{t}.{n}")), 3),
+                            "count" | "each" | "path" | "terraform" | "self" | "module" => (None, 0),
+                            _ => (name_at(1).map(|n| format!("{root}.{n}")), 2),
+                        };
+                        let Some(&dep) = address.as_ref().and_then(|a| self.by_address.get(a)) else {
+                            return Ok(unsupported("not a reference to a translated resource"));
+                        };
+                        if steps.len() <= rest {
+                            return Ok(unsupported("references to a whole resource are not translated"));
+                        }
+                        self.emit(dep)?;
+                        self.used[dep] = true;
+                        let ty = &self.types[&self.res[dep].address.type_key()];
+                        let desc = ty.desc;
+                        let var = format_ident!("{}", self.res[dep].var);
+                        let mut chain = quote!(#var);
+                        let mut cur: &Maskoid = &desc.state;
+                        for step in &steps[rest..] {
+                            cur = match (unwrap_option(cur), step) {
+                                (Maskoid::Record(r), Step::Name(k)) |
+                                (Maskoid::Record(r), Step::Index(Value::String(k))) => {
+                                    let Some(f) = r.fields.get(k) else {
+                                        return Ok(unsupported(&format!("{k} is not an attribute")));
+                                    };
+                                    let accessor = format_ident!("{}", ident(k, &[]));
+                                    chain.extend(quote!(.#accessor()));
+                                    &f.maskoid
+                                },
+                                (Maskoid::List(e) | Maskoid::Set(e), Step::Index(Value::Number(n))) => {
+                                    let n = Literal::u64_unsuffixed(n.as_u64().unwrap_or_default());
+                                    chain.extend(quote!(.get(#n)));
+                                    &e.element
+                                },
+                                (Maskoid::StringMap(e), Step::Name(k)) |
+                                (Maskoid::StringMap(e), Step::Index(Value::String(k))) => {
+                                    chain.extend(quote!(.get(#k)));
+                                    &e.element
+                                },
+                                _ => return Ok(unsupported("the path does not match the schema")),
+                            };
+                        }
+                        let t = self.rust_type(m, hint, scope);
+                        let leaf = unwrap_option(cur);
+                        if matches!(
+                            leaf,
+                            Maskoid::Record(_) | Maskoid::List(_) | Maskoid::Set(_) | Maskoid::StringMap(_)
+                        ) {
+                            return Ok(
+                                (
+                                    quote!(:: adastra:: Refs:: base(&#chain).clone().to_field::<#t >()),
+                                    Kind::Exact(t.to_string()),
+                                ),
+                            );
+                        }
+                        let x = self.rust_type(leaf, "", scope);
+                        let optional = matches!(cur, Maskoid::Option(_));
+                        let option_x = quote!(Option <#x >);
+                        return Ok(if t.to_string() == x.to_string() && optional {
+                            (quote!(#chain.required()), Kind::Exact(x.to_string()))
+                        } else if t.to_string() == x.to_string() || t.to_string() == option_x.to_string() {
+                            let r = if optional {
+                                option_x
+                            } else {
+                                x
+                            };
+                            (chain, Kind::Exact(r.to_string()))
+                        } else {
+                            self.notes.push(format!("{what}: {original} has type {x}, the attribute {t}; retyped"));
+                            (quote!(:: adastra:: Field::<#t >:: expr(#chain.expr)), Kind::Exact(t.to_string()))
+                        });
+                    }
+                }
+                if s.contains("$${") || s.contains("%%{") {
+                    let s = Value::String(s.replace("$${", "${").replace("%%{", "%{"));
+                    self.from_state = true;
+                    let out = self.render(m, &s, hint, scope, what);
+                    self.from_state = false;
+                    return out;
+                }
+            }
+
+            fn json(v: &Value) -> TokenStream {
+                return match v {
+                    Value::Null => quote!(null),
+                    Value::Bool(b) => quote!(#b),
+                    Value::Number(n) => {
+                        let lit = if let Some(i) = n.as_i64() {
+                            Literal::i64_unsuffixed(i)
+                        } else if let Some(u) = n.as_u64() {
+                            Literal::u64_unsuffixed(u)
+                        } else {
+                            Literal::f64_unsuffixed(n.as_f64().unwrap_or_default())
+                        };
+                        quote!(#lit)
+                    },
+                    Value::String(s) => quote!(#s),
+                    Value::Array(a) => {
+                        let items = a.iter().map(json);
+                        quote!([#(#items), *])
+                    },
+                    Value::Object(o) => {
+                        let keys = o.keys();
+                        let values = o.values().map(json);
+                        quote!({
+                            #(#keys: #values),
+                            *
+                        })
+                    },
+                };
+            }
+
+            let mismatch = |want: &str| todo(&format!("{what}: expected {want}, Terraform has {v}"));
+            return Ok(match m {
+                Maskoid::Option(e) => {
+                    if v.is_null() {
+                        let t = self.rust_type(m, hint, scope);
+                        return Ok((quote!(:: adastra:: Field::<#t >:: null()), Kind::Exact(t.to_string())));
+                    }
+                    match self.render(&e.element, v, hint, scope, what)? {
+                        (code, Kind::Companion(name)) => {
+                            let name_ident = format_ident!("{name}");
+                            (quote!(:: adastra:: Field::<#name_ident >:: from(#code)), Kind::Exact(name))
+                        },
+                        other => other,
+                    }
+                },
+                Maskoid::String(_) | Maskoid::ConstString(_) => match v {
+                    Value::String(s) => (quote!(#s), Kind::Literal),
+                    Value::Number(_) | Value::Bool(_) => {
+                        let s = v.to_string();
+                        (quote!(#s), Kind::Literal)
+                    },
+                    _ => mismatch("a string"),
+                },
+                Maskoid::Int(_) => match v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
+                    Some(n) => {
+                        let n = Literal::i64_suffixed(n);
+                        (quote!(#n), Kind::Literal)
+                    },
+                    None => mismatch("an integer"),
+                },
+                Maskoid::Float(_) => match v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
+                    Some(n) => {
+                        let n = Literal::f64_suffixed(n);
+                        (quote!(#n), Kind::Literal)
+                    },
+                    None => mismatch("a number"),
+                },
+                Maskoid::Bool(_) => match v.as_bool().or_else(|| v.as_str().and_then(|s| s.parse().ok())) {
+                    Some(b) => (quote!(#b), Kind::Literal),
+                    None => mismatch("a bool"),
+                },
+                Maskoid::Any(_) | Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => {
+                    let j = json(v);
+                    (quote!(::serde_json::json!(#j)), Kind::Literal)
+                },
+                Maskoid::Null(_) => (quote!(::adastra::Field::<()>::null()), Kind::Exact(quote!(()).to_string())),
+                Maskoid::Tuple(_) => {
+                    let t = self.rust_type(m, hint, scope);
+                    let j = json(v);
+                    (quote!(:: adastra:: Field::<#t >:: lit(::serde_json::json!(#j))), Kind::Exact(t.to_string()))
+                },
+                Maskoid::List(e) | Maskoid::Set(e) => {
+                    let items = match v {
+                        Value::Array(a) => a.iter().collect::<Vec<_>>(),
+                        Value::Object(_) => vec![v],
+                        _ => return Ok(mismatch("a list")),
+                    };
+                    let el = self.rust_type(&e.element, hint, scope);
+                    let t = quote!(Vec <#el >);
+                    if items.is_empty() {
+                        return Ok(
+                            (
+                                quote!(:: adastra:: Field::<#t >:: lit(::serde_json::json!([]))),
+                                Kind::Exact(t.to_string()),
+                            ),
+                        );
+                    }
+                    let mut rendered = Vec::new();
+                    for (i, item) in items.into_iter().enumerate() {
+                        rendered.push(self.render(&e.element, item, hint, scope, &format!("{what}[{i}]"))?);
+                    }
+                    let codes = self.uniform(rendered, &el);
+                    (quote!(:: adastra:: Field::<#el >:: list([#(#codes), *])), Kind::Exact(t.to_string()))
+                },
+                Maskoid::StringMap(e) => {
+                    let Value::Object(o) = v else {
+                        return Ok(mismatch("a map"));
+                    };
+                    let el = self.rust_type(&e.element, hint, scope);
+                    let t = quote!(::std::collections::BTreeMap < String, #el >);
+                    if o.is_empty() {
+                        return Ok(
+                            (
+                                quote!(:: adastra:: Field::<#t >:: lit(::serde_json::json!({ }))),
+                                Kind::Exact(t.to_string()),
+                            ),
+                        );
+                    }
+                    let mut rendered = Vec::new();
+                    for (k, item) in o {
+                        rendered.push(self.render(&e.element, item, hint, scope, &format!("{what}.{k}"))?);
+                    }
+                    let codes = self.uniform(rendered, &el);
+                    let keys = o.keys();
+                    (quote!(:: adastra:: Field::<#el >:: map([#((#keys, #codes)), *])), Kind::Exact(t.to_string()))
+                },
+                Maskoid::Record(_) => {
+                    let v = match v {
+                        Value::Array(a) if a.len() == 1 => &a[0],
+                        other => other,
+                    };
+                    let Value::Object(o) = v else {
+                        return Ok(mismatch("an object"));
+                    };
+                    let name = hint.to_string();
+                    self.use_(scope, &name);
+                    (self.record(m, o, &name, scope, what)?, Kind::Companion(name))
+                },
+            });
+        }
+
+        fn rust_type(&mut self, m: &Maskoid, hint: &str, scope: &str) -> TokenStream {
+            return match m {
+                Maskoid::Any(_) => quote!(::adastra::Json),
+                Maskoid::Null(_) => quote!(()),
+                Maskoid::String(_) | Maskoid::ConstString(_) => quote!(String),
+                Maskoid::Int(_) => quote!(i64),
+                Maskoid::Float(_) => quote!(f64),
+                Maskoid::Bool(_) => quote!(bool),
+                Maskoid::Option(e) => {
+                    let inner = self.rust_type(&e.element, hint, scope);
+                    quote!(Option <#inner >)
+                },
+                Maskoid::List(e) | Maskoid::Set(e) => {
+                    let inner = self.rust_type(&e.element, hint, scope);
+                    quote!(Vec <#inner >)
+                },
+                Maskoid::StringMap(e) => {
+                    let inner = self.rust_type(&e.element, hint, scope);
+                    quote!(::std::collections::BTreeMap < String, #inner >)
+                },
+                Maskoid::Tuple(t) => {
+                    let elements: Vec<TokenStream> =
+                        t
+                            .elements
+                            .iter()
+                            .enumerate()
+                            .map(|(i, el)| self.rust_type(&el.maskoid, &format!("{hint}{i}"), scope))
+                            .collect();
+                    quote!((#(#elements,) *))
+                },
+                Maskoid::Record(_) => {
+                    self.use_(scope, hint);
+                    let name = format_ident!("{hint}");
+                    quote!(#name)
+                },
+                Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => quote!(::adastra::Json),
+            };
+        }
+
+        fn uniform(&mut self, rendered: Vec<(TokenStream, Kind)>, el: &TokenStream) -> Vec<TokenStream> {
+            let kinds: Vec<&Kind> = rendered.iter().map(|(_, k)| k).filter(|k| **k != Kind::Diverge).collect();
+            if kinds.windows(2).all(|w| w[0] == w[1]) {
+                return rendered.into_iter().map(|(c, _)| c).collect();
+            }
+            return rendered.into_iter().map(|(c, k)| as_field(c, &k, el)).collect();
+        }
+
+        fn use_(&mut self, path: &str, name: &str) {
+            self.uses.entry(path.to_string()).or_default().insert(name.to_string());
+        }
+    }
+
     let mut types = BTreeMap::new();
     for s in schemas {
         let provider_json =
@@ -990,7 +1106,7 @@ pub fn generate(
         for d in &s.descs {
             types.insert(d.resource_type.clone(), Type {
                 desc: d,
-                module: format!("self::{}", s.module),
+                module: ident(&s.module, &[]),
                 shared: shared.map(|f| format!("{}Provider", camel(&f.provider_name))),
             });
         }
@@ -1005,8 +1121,11 @@ pub fn generate(
         );
     }
     let mut short_count: BTreeMap<(Vec<(String, Option<String>)>, String), BTreeSet<String>> = BTreeMap::new();
-    for Found { address: a, .. } in &found {
-        short_count.entry((a.module.clone(), a.name.clone())).or_default().insert(a.type_key());
+    for f in &found {
+        short_count
+            .entry((f.address.module.clone(), f.address.name.clone()))
+            .or_default()
+            .insert(f.address.type_key());
     }
     let mut g = Gen {
         types: types,
@@ -1025,28 +1144,28 @@ pub fn generate(
         decls: Vec::new(),
         depth: 0,
     };
-    for Found { address, body, provider, .. } in found {
+    for f in found {
         let segment = |name: &str, index: &Option<String>| -> String {
             let index = index.as_ref().map(|i| format!("[{}]", i.trim_matches('"'))).unwrap_or_default();
             return format!("{name}{index}").replace('/', "_");
         };
-        let mut segs: Vec<String> = address.module.iter().map(|(m, i)| segment(m, i)).collect();
-        let leaf = if short_count[&(address.module.clone(), address.name.clone())].len() == 1 {
-            address.name.clone()
-        } else if address.data {
-            format!("data.{}.{}", address.resource_type, address.name)
+        let mut segs: Vec<String> = f.address.module.iter().map(|(m, i)| segment(m, i)).collect();
+        let leaf = if short_count[&(f.address.module.clone(), f.address.name.clone())].len() == 1 {
+            f.address.name.clone()
+        } else if f.address.data {
+            format!("data.{}.{}", f.address.resource_type, f.address.name)
         } else {
-            format!("{}.{}", address.resource_type, address.name)
+            format!("{}.{}", f.address.resource_type, f.address.name)
         };
-        segs.push(segment(&leaf, &address.index));
-        let h = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(address.to_string()));
+        segs.push(segment(&leaf, &f.address.index));
+        let h = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(f.address.to_string()));
         let id = format!("{}-{}-{}-{}-{}", &h[0 .. 8], &h[8 .. 12], &h[12 .. 16], &h[16 .. 20], &h[20 .. 32]);
         let var = g.fresh(&segs.join("_"));
-        g.by_address.insert(address.to_string(), g.res.len());
+        g.by_address.insert(f.address.to_string(), g.res.len());
         g.res.push(Res {
-            address: address,
-            body: body,
-            provider: provider,
+            address: f.address,
+            body: f.body,
+            provider: f.provider,
             id: id,
             var: var,
         });
@@ -1054,7 +1173,7 @@ pub fn generate(
         g.used.push(false);
     }
     g.bodies = vec![
-        String::new();
+        TokenStream::new();
         g.res.len()
     ];
     for i in 0 .. g.res.len() {
@@ -1067,89 +1186,80 @@ pub fn generate(
                 "the state holds values, not references: replace literals that name other resources with their refs".to_string(),
             );
     }
-    let mut o = String::new();
-    let _ = writeln!(o, "// Generated by exterra-adastra-migrate from Terraform {}.", if config.is_some() {
-        "configuration"
-    } else {
-        "state"
-    });
-    let _ =
-        writeln!(
-            o,
-            "// Resolve every todo!() and review the result; this file is a starting point, not a build output."
-        );
-    let _ = writeln!(o);
-    for sc in schemas {
-        let _ = writeln!(o, "::exterra_adastra::import!(pub {});", sc.module);
-    }
-    if !schemas.is_empty() {
-        let _ = writeln!(o);
-    }
-    let mut body = String::new();
-    for p in &g.decls {
-        let _ = writeln!(body, "    {p}");
-    }
-    let _ = writeln!(body, "    let mut graph = ::adastra::Graph::new();");
+    let mut body = TokenStream::new();
+    body.extend(g.decls.iter().cloned());
+    body.extend(quote!(
+        let mut graph = ::adastra::Graph::new();
+    ));
     for &i in &g.order {
+        let b = &g.bodies[i];
         if g.used[i] {
-            let _ = writeln!(body, "    let {} = {}", g.res[i].var, g.bodies[i]);
+            let var = format_ident!("{}", g.res[i].var);
+            body.extend(quote!(let #var = #b;));
         } else {
-            let _ = writeln!(body, "    {}", g.bodies[i]);
+            body.extend(quote!(#b;));
         }
     }
-    let _ = writeln!(body, "    return graph;");
-    let mut tree = UseTree::default();
-    for (path, names) in &g.uses {
+    body.extend(quote!(
+        return graph;
+    ));
+    let text = body.to_string();
+    let mut uses = TokenStream::new();
+    for (module, names) in &g.uses {
         for n in names {
-            let used = body.match_indices(n.as_str()).any(|(at, _)| {
-                let before = body[..at].chars().next_back();
-                let after = body[at + n.len()..].chars().next();
+            let used = text.match_indices(n.as_str()).any(|(at, _)| {
+                let before = text[..at].chars().next_back();
+                let after = text[at + n.len()..].chars().next();
                 return [before, after].iter().all(|c| c.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_'));
             });
             if used {
-                let mut segs: Vec<&str> = path.split("::").collect();
-                segs.push(n);
-                tree.insert(&segs);
+                let module = format_ident!("{module}");
+                let n = format_ident!("{n}");
+                uses.extend(quote!(use self::#module::#n;));
             }
         }
     }
-    if !tree.0.is_empty() {
-        let _ = writeln!(o, "use {};", tree.group(0));
-    }
-    let _ = writeln!(o);
-    let _ =
-        writeln!(
-            o,
-            "/// Node ids and the Terraform addresses they were migrated from, for `exterra_adastra::adopt`."
-        );
-    let _ = writeln!(o, "pub fn terraform_addresses() -> Vec<(::adastra::NodeId, &'static str)> {{");
-    let _ = writeln!(o, "    return vec![");
-    for r in &g.res {
-        let _ = writeln!(o, "        (::adastra::NodeId::new({:?}), {:?}),", r.id, r.address.to_string());
-    }
-    let _ = writeln!(o, "    ];");
-    let _ = writeln!(o, "}}");
-    let _ = writeln!(o);
-    let _ = writeln!(o, "pub fn graph() -> ::adastra::Graph {{");
-    o.push_str(&body);
-    let _ = writeln!(o, "}}");
-    let mut build = String::new();
-    let _ = writeln!(build, "// Generated by exterra-adastra-migrate.");
-    let _ = writeln!(build, "fn main() {{");
-    for sc in schemas {
-        let names: Vec<String> = sc.descs.iter().map(|d| format!("{:?}", d.resource_type)).collect();
-        let _ =
-            writeln!(
-                build,
-                "    ::exterra_adastra::generate(::std::path::Path::new(\"{PROVIDERS_DIR}/{0}\"), {0:?}, &[{1}]).unwrap();",
-                sc.module,
-                names.join(", ")
-            );
-    }
-    let _ = writeln!(build, "}}");
+    let modules: Vec<_> = schemas.iter().map(|s| format_ident!("{}", ident(&s.module, &[]))).collect();
+    let ids: Vec<&str> = g.res.iter().map(|r| r.id.as_str()).collect();
+    let addresses: Vec<String> = g.res.iter().map(|r| r.address.to_string()).collect();
+    let code = quote!{
+        #(
+            ::exterra_adastra::import!(pub #modules);
+        ) * #uses #[
+            doc = " Node ids and the Terraform addresses they were migrated from, for `exterra_adastra::adopt`."
+        ] pub fn terraform_addresses() -> Vec <(::adastra::NodeId, &'static str) > {
+            return vec![#((:: adastra:: NodeId:: new(#ids), #addresses),) *];
+        }
+        pub fn graph() -> :: adastra:: Graph {
+            #body
+        }
+    };
+    let paths: Vec<String> = schemas.iter().map(|s| format!("{PROVIDERS_DIR}/{}", s.module)).collect();
+    let module_names: Vec<&str> = schemas.iter().map(|s| s.module.as_str()).collect();
+    let type_names: Vec<Vec<&str>> =
+        schemas.iter().map(|s| s.descs.iter().map(|d| d.resource_type.as_str()).collect()).collect();
+    let build = quote!{
+        fn main() {
+            #(
+                :: exterra_adastra:: generate(
+                    :: std:: path:: Path:: new(#paths),
+                    #module_names,
+                    &[#(#type_names), *],
+                ).unwrap();
+            ) *
+        }
+    };
     return Ok(Generated {
-        code: o,
-        build: build,
+        code: format!(
+            "// Generated by exterra-adastra-migrate from Terraform {}.\n// Resolve every todo!() and review the result; this file is a starting point, not a build output.\n\n{}",
+            if config.is_some() {
+                "configuration"
+            } else {
+                "state"
+            },
+            render(code)?
+        ),
+        build: format!("// Generated by exterra-adastra-migrate.\n{}", render(build)?),
         notes: g.notes,
     });
 }
@@ -1166,14 +1276,6 @@ fn index_text(v: &Value) -> Option<String> {
         Value::Number(_) | Value::String(_) => Some(v.to_string()),
         _ => None,
     };
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Kind {
-    Companion(String),
-    Diverge,
-    Exact(String),
-    Literal,
 }
 
 fn objects(v: Option<&Value>) -> Vec<&Map<String, Value>> {
@@ -1301,26 +1403,9 @@ pub fn read_state(v: &Value) -> Result<Vec<TfInstance>, SchemaError> {
     return Ok(out);
 }
 
-struct Res<'a> {
-    address: Address,
-    body: &'a Map<String, Value>,
-    id: String,
-    provider: (String, Option<String>),
-    var: String,
-}
-
 pub struct Schemas {
     pub descs: Vec<ResourceDescription>,
     pub module: String,
-}
-
-fn shape(e: &Expr) -> Value {
-    return match e {
-        Expr::Lit(v) => v.to_json().unwrap_or(Value::Null),
-        Expr::Ref(_) => Value::Null,
-        Expr::List(items) => Value::Array(items.iter().map(shape).collect()),
-        Expr::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), shape(v))).collect()),
-    };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1337,10 +1422,6 @@ pub struct TfInstance {
     pub private: String,
     pub provider: String,
     pub schema_version: i64,
-}
-
-fn todo(msg: &str) -> (String, Kind) {
-    return (format!("todo!({msg:?})"), Kind::Diverge);
 }
 
 pub fn traversal(s: &str) -> Option<Vec<Step>> {
@@ -1383,37 +1464,6 @@ pub fn traversal(s: &str) -> Option<Vec<Step>> {
     return Some(out);
 }
 
-struct Type<'a> {
-    desc: &'a ResourceDescription,
-    module: String,
-    shared: Option<String>,
-}
-
 fn unwrap_interpolation(s: &str) -> &str {
     return s.strip_prefix("${").and_then(|r| r.strip_suffix('}')).unwrap_or(s);
-}
-
-#[derive(Default)]
-struct UseTree(BTreeMap<String, UseTree>);
-
-impl UseTree {
-    fn group(&self, depth: usize) -> String {
-        let pad = "    ".repeat(depth + 1);
-        let items: Vec<String> = self.0.iter().map(|(seg, child)| child.item(seg, depth + 1)).collect();
-        return format!("{{\n{pad}{},\n{}}}", items.join(&format!(",\n{pad}")), "    ".repeat(depth));
-    }
-
-    fn insert(&mut self, segs: &[&str]) {
-        if let Some((first, rest)) = segs.split_first() {
-            self.0.entry(first.to_string()).or_default().insert(rest);
-        }
-    }
-
-    fn item(&self, seg: &str, depth: usize) -> String {
-        return match self.0.iter().collect::<Vec<_>>().as_slice() {
-            [] => seg.to_string(),
-            [(next, child)] => format!("{seg}::{}", child.item(next, depth)),
-            _ => format!("{seg}::{}", self.group(depth)),
-        };
-    }
 }

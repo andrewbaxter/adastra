@@ -6,7 +6,11 @@ use {
             EventRef,
             NodeId,
         },
-        observe::Event,
+        observe::{
+            DemandedEvent,
+            DeposedEvent,
+            Event,
+        },
         state::InstanceId,
     },
     std::{
@@ -22,6 +26,12 @@ use {
     },
 };
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeleteItem {
+    pub instance: InstanceId,
+    pub node: NodeId,
+}
+
 #[derive(Default)]
 struct Deps {
     chains: Vec<NodeId>,
@@ -32,9 +42,9 @@ struct Deps {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
     Act(NodeId),
-    Delete(NodeId, InstanceId),
+    Delete(DeleteItem),
     Plan(NodeId),
-    Refresh(NodeId, InstanceId),
+    Refresh(RefreshItem),
 }
 
 impl Item {
@@ -42,8 +52,16 @@ impl Item {
         return match self {
             Item::Plan(n) => (n.clone(), 0, 0),
             Item::Act(n) => (n.clone(), 1, 0),
-            Item::Delete(n, i) => (n.clone(), 2, i.0),
-            Item::Refresh(n, i) => (n.clone(), 3, i.0),
+            Item::Delete(del) => (del.node.clone(), 2, del.instance.0),
+            Item::Refresh(refresh) => (refresh.node.clone(), 3, refresh.instance.0),
+        };
+    }
+
+    pub(super) fn node(&self) -> &NodeId {
+        return match self {
+            Item::Plan(n) | Item::Act(n) => n,
+            Item::Delete(del) => &del.node,
+            Item::Refresh(refresh) => &refresh.node,
         };
     }
 }
@@ -53,13 +71,20 @@ impl fmt::Display for Item {
         return match self {
             Item::Plan(n) => write!(f, "plan {n}"),
             Item::Act(n) => write!(f, "{n}"),
-            Item::Delete(n, i) => write!(f, "{n}.delete{i}"),
-            Item::Refresh(n, i) => write!(f, "refresh {n}{i}"),
+            Item::Delete(del) => write!(f, "{}.delete{}", del.node, del.instance),
+            Item::Refresh(refresh) => write!(f, "refresh {}{}", refresh.node, refresh.instance),
         };
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RefreshItem {
+    pub instance: InstanceId,
+    pub node: NodeId,
+}
+
 pub(super) enum Stall {
+    Blocked(Vec<NodeId>),
     Error(ApplyError),
     Unfuse(NodeId),
 }
@@ -94,24 +119,30 @@ impl Engine<'_> {
                     if let Some(sc) = w.start_current {
                         let live = self.state.nodes.get(&m).is_some_and(|ns| ns.instance(sc).is_some());
                         if live && (w.deposed_now == Some(sc) || !w.wanted) {
-                            out.push(Item::Delete(m, sc));
+                            out.push(Item::Delete(DeleteItem {
+                                node: m,
+                                instance: sc,
+                            }));
                         }
                     }
                 },
                 EventRef::PreviousDelete(_) => {
                     if let Some(ns) = self.state.nodes.get(&m) {
                         for p in &ns.previous {
-                            out.push(Item::Delete(m.clone(), p.id));
+                            out.push(Item::Delete(DeleteItem {
+                                node: m.clone(),
+                                instance: p.id,
+                            }));
                         }
                     }
                 },
             }
         }
-        if deposed_block && let Item::Delete(n, i) = item {
-            let w = &self.work[n];
-            if w.deposed_now == Some(*i) && !w.acted {
+        if deposed_block && let Item::Delete(del) = item {
+            let w = &self.work[&del.node];
+            if w.deposed_now == Some(del.instance) && !w.acted {
                 let mut seen = BTreeSet::new();
-                let mut stack = vec![Item::Act(n.clone())];
+                let mut stack = vec![Item::Act(del.node.clone())];
                 let mut waits = false;
                 while let Some(x) = stack.pop() {
                     if x == *item {
@@ -124,7 +155,7 @@ impl Engine<'_> {
                     stack.extend(self.blockers_with(&x, false));
                 }
                 if !waits {
-                    out.push(Item::Act(n.clone()));
+                    out.push(Item::Act(del.node.clone()));
                 }
             }
         }
@@ -135,6 +166,10 @@ impl Engine<'_> {
 
     fn chain_items(&self, t: &NodeId, out: &mut Vec<Item>) {
         let w = &self.work[t];
+        if self.failed.contains_key(t) {
+            out.push(Item::Act(t.clone()));
+            return;
+        }
         if !w.active() {
             out.push(Item::Plan(t.clone()));
             return;
@@ -183,10 +218,10 @@ impl Engine<'_> {
             }
             self.demands += 1;
             let d = w.def.descriptor.clone();
-            self.log(Event::Demanded {
+            self.log(Event::Demanded(DemandedEvent {
                 node: t.clone(),
                 descriptor: d,
-            });
+            }));
             self.ensure_deposed(t);
             self.touch(t);
         }
@@ -260,8 +295,8 @@ impl Engine<'_> {
                     }
                 }
             },
-            Item::Delete(n, i) => {
-                if let Some(dependents) = self.strong_dependents.get(&(n.clone(), *i)) {
+            Item::Delete(del) => {
+                if let Some(dependents) = self.strong_dependents.get(&(del.node.clone(), del.instance)) {
                     for (dn, di) in dependents {
                         let dw = &self.work[dn];
                         match dw.plan {
@@ -269,7 +304,10 @@ impl Engine<'_> {
                             Some(plan) => {
                                 let is_current = self.state.current(dn).is_some_and(|c| c.id == *di);
                                 if !is_current || !dw.wanted {
-                                    d.items.push(Item::Delete(dn.clone(), *di));
+                                    d.items.push(Item::Delete(DeleteItem {
+                                        node: dn.clone(),
+                                        instance: *di,
+                                    }));
                                 } else if matches!(plan, Plan::Update | Plan::Expand) && !dw.acted {
                                     d.items.push(Item::Act(dn.clone()));
                                 }
@@ -277,10 +315,10 @@ impl Engine<'_> {
                         }
                     }
                 }
-                let w = &self.work[n];
-                let is_start = w.start_current == Some(*i);
-                let ns = &self.state.nodes[n];
-                let is_prev = ns.previous.iter().any(|p| p.id == *i);
+                let w = &self.work[&del.node];
+                let is_start = w.start_current == Some(del.instance);
+                let ns = &self.state.nodes[&del.node];
+                let is_prev = ns.previous.iter().any(|p| p.id == del.instance);
                 for e in &w.def.edges {
                     let matches = match &e.after {
                         EventRef::Delete(_) => is_start,
@@ -291,7 +329,7 @@ impl Engine<'_> {
                         d.events.push(e.before.clone());
                     }
                 }
-                if let Some(inst) = ns.instance(*i) {
+                if let Some(inst) = ns.instance(del.instance) {
                     for (_, r) in inst.def.delete_params.refs() {
                         d.chains.push(r.node.clone());
                     }
@@ -303,8 +341,8 @@ impl Engine<'_> {
                     }
                 }
             },
-            Item::Refresh(n, i) => {
-                if let Some(inst) = self.state.nodes[n].instance(*i) {
+            Item::Refresh(refresh) => {
+                if let Some(inst) = self.state.nodes[&refresh.node].instance(refresh.instance) {
                     for (_, r) in self.expiring_refs(&inst.def) {
                         d.chains.push(r.node);
                     }
@@ -328,11 +366,11 @@ impl Engine<'_> {
         if let Some(id) = ns.depose() {
             let d = w.def.descriptor.clone();
             self.work.get_mut(n).unwrap().deposed_now = Some(id);
-            self.log(Event::Deposed {
+            self.log(Event::Deposed(DeposedEvent {
                 node: n.clone(),
                 descriptor: d,
                 instance: id,
-            });
+            }));
             self.touch(n);
         }
     }
@@ -352,35 +390,43 @@ impl Engine<'_> {
                 continue;
             }
             if let Some(c) = self.state.current(n) {
-                out.push(Item::Delete(n.clone(), c.id));
+                out.push(Item::Delete(DeleteItem {
+                    node: n.clone(),
+                    instance: c.id,
+                }));
             }
         }
         return out;
     }
 
     pub(super) fn is_pending(&self, item: &Item) -> bool {
+        if self.failed.contains_key(item.node()) {
+            return false;
+        }
         return match item {
             Item::Plan(n) => self.work[n].plan.is_none(),
             Item::Act(n) => {
                 let w = &self.work[n];
                 return matches!(w.plan, Some(p) if p != Plan:: Clean) && w.active() && !w.acted;
             },
-            Item::Delete(n, i) => {
+            Item::Delete(del) => {
                 if !self.mode.deletes() {
                     return false;
                 }
-                let Some(ns) = self.state.nodes.get(n) else {
+                let Some(ns) = self.state.nodes.get(&del.node) else {
                     return false;
                 };
-                if ns.instance(*i).is_none() {
+                if ns.instance(del.instance).is_none() {
                     return false;
                 }
-                let is_current = ns.current.as_ref().is_some_and(|c| c.id == *i);
-                return !is_current || !self.work[n].active();
+                let is_current = ns.current.as_ref().is_some_and(|c| c.id == del.instance);
+                return !is_current || !self.work[&del.node].active();
             },
-            Item::Refresh(n, i) => {
-                let exists = self.state.nodes.get(n).is_some_and(|ns| ns.instance(*i).is_some());
-                return exists && !self.refreshed.contains(i) && !self.live.contains_key(i);
+            Item::Refresh(refresh) => {
+                let exists =
+                    self.state.nodes.get(&refresh.node).is_some_and(|ns| ns.instance(refresh.instance).is_some());
+                return exists && !self.refreshed.contains(&refresh.instance) &&
+                    !self.live.contains_key(&refresh.instance);
             },
         };
     }
@@ -404,6 +450,9 @@ impl Engine<'_> {
     pub(super) fn stall_error(&self) -> Option<Stall> {
         let mut all = Vec::new();
         for (n, w) in &self.work {
+            if self.failed.contains_key(n) {
+                continue;
+            }
             match w.plan {
                 None => all.push(Item::Plan(n.clone())),
                 Some(Plan::Clean) => { },
@@ -424,24 +473,44 @@ impl Engine<'_> {
         if all.is_empty() {
             return None;
         }
-        let index: HashMap<Item, usize> = all.iter().cloned().enumerate().map(|(i, it)| (it, i)).collect();
-        let mut adj: Vec<Vec<usize>> = vec![
-            Vec::new();
-            all.len()
-        ];
-        let mut waits: Vec<Vec<Item>> = vec![
-            Vec::new();
-            all.len()
-        ];
-        for (i, item) in all.iter().enumerate() {
-            let b = self.blockers(item);
-            for other in &b {
-                if let Some(&j) = index.get(other) {
-                    adj[i].push(j);
+        let mut waits: Vec<Vec<Item>> = all.iter().map(|item| self.blockers(item)).collect();
+        if !self.failed.is_empty() {
+            let index: HashMap<&Item, usize> = all.iter().enumerate().map(|(i, it)| (it, i)).collect();
+            let mut blocked = vec![
+                false;
+                all.len()
+            ];
+            loop {
+                let mut changed = false;
+                for i in 0 .. all.len() {
+                    if blocked[i] {
+                        continue;
+                    }
+                    if waits[i].iter().any(|b| {
+                        return self.failed.contains_key(b.node()) || index.get(b).is_some_and(|&j| blocked[j]);
+                    }) {
+                        blocked[i] = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
                 }
             }
-            waits[i] = b;
+            let mut nodes: Vec<NodeId> =
+                all.iter().zip(&blocked).filter(|(_, b)| **b).map(|(it, _)| it.node().clone()).collect();
+            nodes.sort();
+            nodes.dedup();
+            let keep: Vec<usize> = (0 .. all.len()).filter(|&i| !blocked[i]).collect();
+            all = keep.iter().map(|&i| all[i].clone()).collect();
+            waits = keep.iter().map(|&i| std::mem::take(&mut waits[i])).collect();
+            if all.is_empty() {
+                return Some(Stall::Blocked(nodes));
+            }
         }
+        let index: HashMap<Item, usize> = all.iter().cloned().enumerate().map(|(i, it)| (it, i)).collect();
+        let adj: Vec<Vec<usize>> =
+            waits.iter().map(|b| b.iter().filter_map(|other| index.get(other).copied()).collect()).collect();
         let cycles: Vec<Vec<usize>> = {
             struct T<'a> {
                 adj: &'a [Vec<usize>],
@@ -451,36 +520,6 @@ impl Engine<'_> {
                 on_stack: Vec<bool>,
                 out: Vec<Vec<usize>>,
                 stack: Vec<usize>,
-            }
-
-            fn strong(t: &mut T, v: usize) {
-                t.index[v] = Some(t.next);
-                t.low[v] = t.next;
-                t.next += 1;
-                t.stack.push(v);
-                t.on_stack[v] = true;
-                for &w in t.adj[v].iter() {
-                    match t.index[w] {
-                        None => {
-                            strong(t, w);
-                            t.low[v] = t.low[v].min(t.low[w]);
-                        },
-                        Some(iw) if t.on_stack[w] => t.low[v] = t.low[v].min(iw),
-                        _ => { },
-                    }
-                }
-                if Some(t.low[v]) == t.index[v] {
-                    let mut comp = Vec::new();
-                    loop {
-                        let w = t.stack.pop().unwrap();
-                        t.on_stack[w] = false;
-                        comp.push(w);
-                        if w == v {
-                            break;
-                        }
-                    }
-                    t.out.push(comp);
-                }
             }
 
             let n = adj.len();
@@ -504,6 +543,36 @@ impl Engine<'_> {
             };
             for v in 0 .. n {
                 if t.index[v].is_none() {
+                    fn strong(t: &mut T, v: usize) {
+                        t.index[v] = Some(t.next);
+                        t.low[v] = t.next;
+                        t.next += 1;
+                        t.stack.push(v);
+                        t.on_stack[v] = true;
+                        for &w in t.adj[v].iter() {
+                            match t.index[w] {
+                                None => {
+                                    strong(t, w);
+                                    t.low[v] = t.low[v].min(t.low[w]);
+                                },
+                                Some(iw) if t.on_stack[w] => t.low[v] = t.low[v].min(iw),
+                                _ => { },
+                            }
+                        }
+                        if Some(t.low[v]) == t.index[v] {
+                            let mut comp = Vec::new();
+                            loop {
+                                let w = t.stack.pop().unwrap();
+                                t.on_stack[w] = false;
+                                comp.push(w);
+                                if w == v {
+                                    break;
+                                }
+                            }
+                            t.out.push(comp);
+                        }
+                    }
+
                     strong(&mut t, v);
                 }
             }

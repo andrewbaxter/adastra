@@ -56,7 +56,16 @@ mod value_tests {
                             "c".to_string(),
                             Value::Object(BTreeMap::from([("$unknown".to_string(), Value::Bool(true))])),
                         ),
-                        ("d".to_string(), Value::Array(vec![Value::Redacted(Hash("r".into())), Value::from(1)])),
+                        (
+                            "d".to_string(),
+                            Value::Array(
+                                vec![
+                                    Value::Redacted(Some(Hash("r".into()))),
+                                    Value::Redacted(None),
+                                    Value::from(1),
+                                ],
+                            ),
+                        ),
                     ],
                 ),
             );
@@ -75,6 +84,8 @@ mod value_tests {
             },
             "d":[{
                 "$redacted": "r"
+            }, {
+                "$redacted": true
             }, 1],
         }));
         assert_eq!(serde_json::from_value::<Value>(json.clone()).unwrap(), v);
@@ -84,7 +95,7 @@ mod value_tests {
             "$unknown": true
         })));
         assert_eq!(v.marker_on_path(&Path::from("a").key("deep")), Some(&Value::Unknown));
-        assert_eq!(v.leaves().len(), 5);
+        assert_eq!(v.leaves().len(), 6);
         assert_eq!(Value::from(serde_json::json!({
             "$unknown": true
         })), v["c"]);
@@ -92,16 +103,33 @@ mod value_tests {
 }
 
 use {
-    crate::node::{
-        ChangePolicy,
-        FieldOverride,
-        NodeId,
+    crate::{
+        error::OpError,
+        graph::Graph,
+        node::{
+            ChangePolicy,
+            FieldOverride,
+            Inline,
+            NodeDef,
+            NodeId,
+            TypeId,
+        },
+        resource::{
+            Created,
+            InstanceView,
+            OpContext,
+            OutputAttrs,
+            Prior,
+            ResourceType,
+            Schema,
+        },
     },
     serde::{
         Deserialize,
         Deserializer,
         Serialize,
         Serializer,
+        de::DeserializeOwned,
     },
     std::{
         collections::{
@@ -110,6 +138,7 @@ use {
         },
         fmt,
         marker::PhantomData,
+        sync::Arc,
     },
 };
 
@@ -186,6 +215,10 @@ impl Expr {
 
     pub fn map<const N: usize>(entries: [(&str, Expr); N]) -> Expr {
         return Expr::Map(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    }
+
+    pub fn redacted() -> Expr {
+        return Expr::Lit(Value::Redacted(None));
     }
 
     pub fn ref_nodes(&self) -> BTreeSet<NodeId> {
@@ -280,6 +313,130 @@ pub struct Field<T> {
 }
 
 impl<T> Field<T> {
+    pub fn env(graph: &mut Graph, name: &str) -> Field<T>
+    where
+        T: DeserializeOwned + Serialize + Send + Sync + 'static {
+        struct EnvType {
+            parse: fn(&str, &str) -> Result<Json, OpError>,
+        }
+
+        impl EnvType {
+            fn read(&self, inputs: &Json) -> Result<Created, OpError> {
+                let name =
+                    inputs
+                        .get("name")
+                        .and_then(Json::as_str)
+                        .ok_or_else(|| OpError::Failed("the inputs hold no variable name".into()))?;
+                if cfg!(feature = "redact-env") {
+                    return Err(
+                        OpError::Failed(format!("{name} cannot be read; built with the redact-env feature")),
+                    );
+                }
+                let raw = std::env::var(name).map_err(|_| OpError::Failed(format!("{name} is not set")))?;
+                let value = (self.parse)(name, &raw)?;
+                return Ok(Created {
+                    outputs: Value::from(serde_json::json!({
+                        "value": value
+                    })),
+                    provider_state: Value::Null,
+                });
+            }
+        }
+
+        impl ResourceType for EnvType {
+            async fn create(&self, _ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+                return self.read(inputs);
+            }
+
+            async fn delete(
+                &self,
+                _ctx: &OpContext,
+                _instance: &InstanceView,
+                _params: &Json,
+            ) -> Result<(), OpError> {
+                return Ok(());
+            }
+
+            async fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+                if cfg!(feature = "redact-env") {
+                    return Ok(serde_json::json!({
+                        "value": {
+                            "$redacted": true
+                        }
+                    }));
+                }
+                return Ok(self.read(&instance.inputs)?.outputs.to_json().expect("serialized outputs are concrete"));
+            }
+
+            async fn plan(
+                &self,
+                _ctx: &OpContext,
+                _prior: Option<&Prior>,
+                inputs: &Value,
+            ) -> Result<Created, OpError> {
+                if cfg!(feature = "redact-env") {
+                    return Ok(Created {
+                        outputs: Value::Object(BTreeMap::from([("value".to_string(), Value::Redacted(None))])),
+                        provider_state: Value::Null,
+                    });
+                }
+                return self.read(
+                    &inputs.to_json().ok_or_else(|| OpError::Failed("inputs hold unresolved values".into()))?,
+                );
+            }
+
+            fn schema(&self) -> Schema {
+                let mut schema = Schema::new().input("name", ChangePolicy::Update);
+                schema.outputs.push((Pattern::from("value"), OutputAttrs {
+                    expiring: true,
+                    sensitive: true,
+                }));
+                return schema;
+            }
+
+            async fn update(
+                &self,
+                _ctx: &OpContext,
+                _instance: &InstanceView,
+                inputs: &Json,
+            ) -> Result<Created, OpError> {
+                return self.read(inputs);
+            }
+        }
+
+        let id = NodeId::new("env").child(name);
+        let ty = EnvType { parse: |name: &str, raw: &str| -> Result<Json, OpError> {
+            let value = match T::deserialize(Json::String(raw.to_string())) {
+                Ok(v) => v,
+                Err(_) => {
+                    let json: Json =
+                        serde_json::from_str(
+                            raw,
+                        ).map_err(|e| OpError::Failed(format!("{name} is not JSON: {e}")))?;
+                    T::deserialize(json).map_err(|e| {
+                        return OpError::Failed(format!("{name} is not the expected type: {e}"));
+                    })?
+                },
+            };
+            return serde_json::to_value(
+                value,
+            ).map_err(|e| OpError::Failed(format!("{name} cannot be serialized: {e}")));
+        } };
+        let mut def =
+            NodeDef::new::<Json>(
+                id.clone(),
+                format!("environment variable {name}"),
+                TypeId::new("adastra:env"),
+                Expr::default(),
+            ).input::<String>("name", Field::lit(name));
+        def.inline = Some(Inline {
+            schema: ty.schema(),
+            implementation: Some(Arc::new(ty)),
+        });
+        graph.add(def);
+        return Field::strong(id, "value");
+    }
+
     pub fn expr(e: Expr) -> Field<T> {
         return Field {
             expr: e,
@@ -365,6 +522,10 @@ impl<T> Field<T> {
             map: BTreeMap::new(),
             out: Field::expr(Expr::default()),
         };
+    }
+
+    pub fn redacted() -> Field<T> {
+        return Field::expr(Expr::redacted());
     }
 
     pub fn reference(r: Reference) -> Field<T> {
@@ -695,14 +856,6 @@ impl<const N: usize> From<[&str; N]> for Pattern {
     }
 }
 
-struct Plain<'a>(&'a BTreeMap<String, Value>);
-
-impl Serialize for Plain<'_> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        return self.0.serialize(s);
-    }
-}
-
 pub fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     return Option::<T>::deserialize(d);
 }
@@ -808,7 +961,7 @@ pub enum Value {
     Null,
     Number(serde_json::Number),
     Object(BTreeMap<String, Value>),
-    Redacted(Hash),
+    Redacted(Option<Hash>),
     String(String),
     Unknown,
 }
@@ -926,9 +1079,9 @@ impl Value {
         return Value::Object(BTreeMap::new());
     }
 
-    pub fn redacted(&self) -> Option<&Hash> {
+    pub fn redacted(&self) -> Option<Option<&Hash>> {
         return match self {
-            Value::Redacted(h) => Some(h),
+            Value::Redacted(h) => Some(h.as_ref()),
             _ => None,
         };
     }
@@ -1086,12 +1239,21 @@ impl Serialize for Value {
             Value::Array(a) => a.serialize(s),
             Value::Object(m) => {
                 if m.len() == 1 && m.keys().all(|k| is_escaped_key(k)) {
+                    struct Plain<'a>(&'a BTreeMap<String, Value>);
+
+                    impl Serialize for Plain<'_> {
+                        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                            return self.0.serialize(s);
+                        }
+                    }
+
                     return marker(s, OBJECT_KEY, Plain(m));
                 }
                 return m.serialize(s);
             },
             Value::Unknown => marker(s, UNKNOWN_KEY, true),
-            Value::Redacted(h) => marker(s, REDACTED_KEY, h),
+            Value::Redacted(Some(h)) => marker(s, REDACTED_KEY, h),
+            Value::Redacted(None) => marker(s, REDACTED_KEY, true),
             Value::Expired(h) => marker(s, EXPIRED_KEY, h),
         };
     }
@@ -1138,7 +1300,8 @@ impl<'de> Deserialize<'de> for Value {
                 let (k, inner) = m.iter().next().unwrap();
                 match (k.as_str(), inner) {
                     (UNKNOWN_KEY, Json::Bool(true)) => return Ok(Value::Unknown),
-                    (REDACTED_KEY, Json::String(h)) => return Ok(Value::Redacted(Hash(h.clone()))),
+                    (REDACTED_KEY, Json::String(h)) => return Ok(Value::Redacted(Some(Hash(h.clone())))),
+                    (REDACTED_KEY, Json::Bool(true)) => return Ok(Value::Redacted(None)),
                     (EXPIRED_KEY, Json::String(h)) => return Ok(Value::Expired(Hash(h.clone()))),
                     (OBJECT_KEY, Json::Object(inner)) => {
                         return Ok(

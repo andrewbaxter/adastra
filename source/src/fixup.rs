@@ -6,10 +6,16 @@ use crate::{
     error::{
         ApplyError,
         Op,
+        OpFailure,
     },
     graph::Graph,
     node::NodeId,
-    observe::Event,
+    observe::{
+        Event,
+        FailedEvent,
+        ImportedEvent,
+        StartedEvent,
+    },
     resource::{
         OpContext,
         Registry,
@@ -113,28 +119,28 @@ pub async fn import_with(
             dry: false,
             provider_config: provider_config,
         };
-        options.log.event(&Event::Started {
+        options.log.event(&Event::Started(StartedEvent {
             node: node.clone(),
             descriptor: def.descriptor.clone(),
             action: Op::Import,
             instance: None,
-        }, 1);
+        }), 1);
         let observed = match ty.import(&ctx, id).await {
             Ok(o) => o,
             Err(e) => {
-                options.log.event(&Event::Failed {
+                options.log.event(&Event::Failed(FailedEvent {
                     node: node.clone(),
                     descriptor: def.descriptor.clone(),
                     action: Op::Import,
                     instance: None,
                     error: e.to_string(),
-                }, 0);
-                break 'run Err(ApplyError::Op {
+                }), 0);
+                break 'run Err(ApplyError::Op(OpFailure {
                     node: node.clone(),
                     descriptor: def.descriptor.clone(),
                     action: Op::Import,
                     source: e,
-                });
+                }));
             },
         };
         let schema = ty.schema();
@@ -204,11 +210,11 @@ pub async fn import_with(
         ns.def = def.clone();
         ns.last_inputs = Some(inputs);
         ns.current = Some(inst);
-        options.log.event(&Event::Imported {
+        options.log.event(&Event::Imported(ImportedEvent {
             node: node.clone(),
             descriptor: def.descriptor.clone(),
             instance: iid,
-        }, 0);
+        }), 0);
         Ok(iid)
     };
     let (report, error) = match outcome {

@@ -6,6 +6,7 @@ use {
         Observed,
         OpContext,
         OpError,
+        Prior,
         Registry,
         ResourceType,
         Schema,
@@ -96,6 +97,66 @@ impl ExterraType {
                     None => s.get(name).is_some_and(|v| !v.is_null()),
                 };
                 if wanted && let Some(v) = s.get(name) {
+                    fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
+                        return match (unwrap_option(maskoid), observed) {
+                            (Maskoid::Set(_), Value::Array(seen)) => {
+                                let Some(Value::Array(before)) = prior else {
+                                    return observed.clone();
+                                };
+                                let mut a: Vec<String> = seen.iter().map(Value::to_string).collect();
+                                let mut b: Vec<String> = before.iter().map(Value::to_string).collect();
+                                a.sort();
+                                b.sort();
+                                if a == b {
+                                    Value::Array(before.clone())
+                                } else {
+                                    observed.clone()
+                                }
+                            },
+                            (Maskoid::List(e), Value::Array(seen)) => {
+                                let before = prior.and_then(Value::as_array).filter(|b| b.len() == seen.len());
+                                Value::Array(
+                                    seen
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, v)| fold(&e.element, v, before.and_then(|b| b.get(i))))
+                                        .collect(),
+                                )
+                            },
+                            (Maskoid::StringMap(e), Value::Object(seen)) => {
+                                let before = prior.and_then(Value::as_object);
+                                Value::Object(
+                                    seen
+                                        .iter()
+                                        .map(
+                                            |(k, v)| (
+                                                k.clone(),
+                                                fold(&e.element, v, before.and_then(|b| b.get(k))),
+                                            ),
+                                        )
+                                        .collect(),
+                                )
+                            },
+                            (Maskoid::Record(r), Value::Object(seen)) => {
+                                let before = prior.and_then(Value::as_object);
+                                Value::Object(
+                                    seen
+                                        .iter()
+                                        .filter(|(k, _)| before.is_none_or(|b| b.contains_key(*k)))
+                                        .map(|(k, v)| {
+                                            let folded = match r.fields.get(k) {
+                                                Some(f) => fold(&f.maskoid, v, before.and_then(|b| b.get(k))),
+                                                None => v.clone(),
+                                            };
+                                            return (k.clone(), folded);
+                                        })
+                                        .collect(),
+                                )
+                            },
+                            _ => observed.clone(),
+                        };
+                    }
+
                     let prior = keep.and_then(|k| k.get(name));
                     let folded = match params.iter().find(|f| f.name == name) {
                         Some(f) => fold(f.maskoid, v, prior),
@@ -137,7 +198,10 @@ impl ExterraType {
         let shown = format!("\n{engine} logged:{}", shown.concat());
         return result.map_err(|e| match e {
             OpError::Failed(m) => OpError::Failed(m + &shown),
-            OpError::Partial(created, m) => OpError::Partial(created, m + &shown),
+            OpError::Partial(mut partial) => {
+                partial.error += &shown;
+                OpError::Partial(partial)
+            },
             other => other,
         });
     }
@@ -178,20 +242,28 @@ impl ExterraType {
         return Ok(params);
     }
 
-    fn predict(&self, prior: Option<&Json>, params: &Map<String, Value>) -> AValue {
-        let mut out = std::collections::BTreeMap::new();
-        for name in &self.outputs {
-            let v = match params.get(name) {
-                Some(v) => AValue::from(v.clone()),
-                None => match (prior.and_then(|p| p.get(name)), self.computed.contains(name)) {
-                    (Some(p), true) => AValue::from(p.clone()),
-                    (_, true) => AValue::Unknown,
-                    _ => AValue::Null,
-                },
-            };
-            out.insert(name.clone(), v);
+    fn planned(plan: exterra::Plan) -> AValue {
+        let mut out = AValue::from(plan.state);
+        for path in &plan.unknown {
+            fn set(v: &mut AValue, path: &[String]) {
+                let Some((step, rest)) = path.split_first() else {
+                    *v = AValue::Unknown;
+                    return;
+                };
+                match v {
+                    AValue::Object(m) => set(m.entry(step.clone()).or_insert(AValue::Null), rest),
+                    AValue::Array(items) => {
+                        if let Some(item) = step.parse::<usize>().ok().and_then(|i| items.get_mut(i)) {
+                            set(item, rest);
+                        }
+                    },
+                    _ => { },
+                }
+            }
+
+            set(&mut out, path);
         }
-        return AValue::Object(out);
+        return out;
     }
 
     async fn provider(&self, config: &Value) -> Result<Arc<Provider>, OpError> {
@@ -247,25 +319,12 @@ impl ResourceType for ExterraType {
     async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
         return self.logged(async {
             let params = Self::params(inputs)?;
-            let provider = Self::provider_config(ctx)?;
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Err(OpError::Failed("the provider configuration is not resolved".into()));
+            };
             if self.is_data_source() {
-                let Some(provider) = provider else {
-                    return Ok(Created {
-                        outputs: AValue::Unknown,
-                        provider_state: AValue::Unknown,
-                    });
-                };
                 return Ok(Self::created(self.read_data(&provider, params).await?));
             }
-            if ctx.dry {
-                return Ok(Created {
-                    outputs: self.predict(None, &params),
-                    provider_state: AValue::Null,
-                });
-            }
-            let Some(provider) = provider else {
-                unreachable!("the provider configuration is always resolved outside a dry run");
-            };
             let p = self.provider(&provider).await?;
             return applied(p.create(&self.desc.resource_type, Params(params)).await);
         }).await;
@@ -347,6 +406,106 @@ impl ResourceType for ExterraType {
         }).await;
     }
 
+    async fn plan(&self, ctx: &OpContext, prior: Option<&Prior>, inputs: &AValue) -> Result<Created, OpError> {
+        return self.logged(async {
+            fn walk(v: &AValue, path: &mut Vec<String>, markers: &mut Vec<(Vec<String>, AValue)>) -> Value {
+                return match v {
+                    AValue::Unknown | AValue::Redacted(_) | AValue::Expired(_) => {
+                        markers.push((path.clone(), v.clone()));
+                        Value::Null
+                    },
+                    AValue::Array(items) => Value::Array(items.iter().enumerate().map(|(i, item)| {
+                        path.push(i.to_string());
+                        let out = walk(item, path, markers);
+                        path.pop();
+                        return out;
+                    }).collect()),
+                    AValue::Object(m) => Value::Object(m.iter().map(|(k, item)| {
+                        path.push(k.clone());
+                        let out = walk(item, path, markers);
+                        path.pop();
+                        return (k.clone(), out);
+                    }).collect()),
+                    known => known.to_json().unwrap_or(Value::Null),
+                };
+            }
+
+            let mut markers = Vec::new();
+            let json = walk(inputs, &mut Vec::new(), &mut markers);
+            let Value::Object(mut params) = json else {
+                return Err(OpError::Failed(format!("inputs must be an object, got {json}")));
+            };
+            let unknown: Vec<Vec<String>> = markers.iter().map(|(path, _)| path.clone()).collect();
+            params.retain(|k, v| !v.is_null() || unknown.iter().any(|u| u.first() == Some(k)));
+            let prior_state = prior.map(|p| p.provider_state.clone()).unwrap_or(AValue::Null);
+            let redacted =
+                markers.iter().any(|(_, m)| m.redacted().is_some()) ||
+                    ctx.provider_config.leaves().iter().any(|(_, v)| v.redacted().is_some()) ||
+                    prior.is_some_and(|p| {
+                        return [&p.inputs, &p.outputs, &p.provider_state]
+                            .into_iter()
+                            .any(
+                                |v| v.redacted().is_some() ||
+                                    v.leaves().iter().any(|(_, l)| l.redacted().is_some()),
+                            );
+                    });
+            let provider = if redacted {
+                None
+            } else {
+                Self::provider_config(ctx)?
+            };
+            let Some(provider) = provider else {
+                let prior_outputs = prior.and_then(|p| p.outputs.as_object());
+                let mut out = std::collections::BTreeMap::new();
+                for name in &self.outputs {
+                    let v = match inputs.as_object().and_then(|m| m.get(name)) {
+                        Some(v) if !v.is_null() => v.clone(),
+                        _ => match (prior_outputs.and_then(|p| p.get(name)), self.computed.contains(name)) {
+                            (Some(p), true) => p.clone(),
+                            (_, true) => AValue::Unknown,
+                            _ => AValue::Null,
+                        },
+                    };
+                    out.insert(name.clone(), v);
+                }
+                return Ok(Created {
+                    outputs: AValue::Object(out),
+                    provider_state: prior_state,
+                });
+            };
+            let p = self.provider(&provider).await?;
+            let Some(prior) = prior.filter(|_| !self.is_data_source()) else {
+                let plan = p.plan_create(&self.desc.resource_type, Params(params), &unknown).await.map_err(fail)?;
+                return Ok(Created {
+                    outputs: Self::planned(plan),
+                    provider_state: prior_state,
+                });
+            };
+            if unknown.is_empty() &&
+                prior.inputs.to_json().is_some_and(|i| Self::params(&i).ok() == Some(params.clone())) {
+                return Ok(Created {
+                    outputs: prior.outputs.clone(),
+                    provider_state: prior_state,
+                });
+            }
+            let Some(view) = prior.view() else {
+                return Err(OpError::Failed("the prior instance holds unknown values".into()));
+            };
+            let rs = Self::resource_state(&view)?;
+            let plan = p.plan_modify(&self.desc.resource_type, rs, Params(params), &unknown).await.map_err(fail)?;
+            if !plan.requires_replace.is_empty() {
+                let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
+                return Err(
+                    OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
+                );
+            }
+            return Ok(Created {
+                outputs: Self::planned(plan),
+                provider_state: prior_state,
+            });
+        }).await;
+    }
+
     async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
         return self.logged(async {
             let params = Self::params(&instance.inputs)?;
@@ -370,7 +529,7 @@ impl ResourceType for ExterraType {
             let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
             if inputs != instance.inputs {
                 let plan =
-                    p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params)).await.map_err(fail)?;
+                    p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params), &[]).await.map_err(fail)?;
                 if !plan.changed && plan.requires_replace.is_empty() {
                     inputs = instance.inputs.clone();
                 }
@@ -390,14 +549,10 @@ impl ResourceType for ExterraType {
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         return self.logged(async {
             let params = Self::params(inputs)?;
-            let provider = Self::provider_config(ctx)?;
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Err(OpError::Failed("the provider configuration is not resolved".into()));
+            };
             if self.is_data_source() {
-                let Some(provider) = provider else {
-                    return Ok(Created {
-                        outputs: AValue::Unknown,
-                        provider_state: AValue::Unknown,
-                    });
-                };
                 return Ok(Self::created(self.read_data(&provider, params).await?));
             }
             if params == Self::params(&instance.inputs)? {
@@ -406,28 +561,8 @@ impl ResourceType for ExterraType {
                     provider_state: AValue::from(instance.provider_state.clone()),
                 });
             }
-            let Some(provider) = provider else {
-                return Ok(Created {
-                    outputs: self.predict(Some(&instance.outputs), &params),
-                    provider_state: AValue::from(instance.provider_state.clone()),
-                });
-            };
             let rs = Self::resource_state(instance)?;
             let p = self.provider(&provider).await?;
-            if ctx.dry {
-                let plan =
-                    p.plan_modify(&self.desc.resource_type, rs, Params(params.clone())).await.map_err(fail)?;
-                if !plan.requires_replace.is_empty() {
-                    let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
-                    return Err(
-                        OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
-                    );
-                }
-                return Ok(Created {
-                    outputs: self.predict(Some(&instance.outputs), &params),
-                    provider_state: AValue::from(instance.provider_state.clone()),
-                });
-            }
             return applied(p.modify(&self.desc.resource_type, rs, Params(params)).await);
         }).await;
     }
@@ -435,55 +570,6 @@ impl ResourceType for ExterraType {
 
 fn fail(e: anyhow::Error) -> OpError {
     return OpError::Failed(format!("{e:#}"));
-}
-
-fn fold(maskoid: &Maskoid, observed: &Value, prior: Option<&Value>) -> Value {
-    return match (unwrap_option(maskoid), observed) {
-        (Maskoid::Set(_), Value::Array(seen)) => {
-            let Some(Value::Array(before)) = prior else {
-                return observed.clone();
-            };
-            let mut a: Vec<String> = seen.iter().map(Value::to_string).collect();
-            let mut b: Vec<String> = before.iter().map(Value::to_string).collect();
-            a.sort();
-            b.sort();
-            if a == b {
-                Value::Array(before.clone())
-            } else {
-                observed.clone()
-            }
-        },
-        (Maskoid::List(e), Value::Array(seen)) => {
-            let before = prior.and_then(Value::as_array).filter(|b| b.len() == seen.len());
-            Value::Array(
-                seen
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| fold(&e.element, v, before.and_then(|b| b.get(i))))
-                    .collect(),
-            )
-        },
-        (Maskoid::StringMap(e), Value::Object(seen)) => {
-            let before = prior.and_then(Value::as_object);
-            Value::Object(
-                seen
-                    .iter()
-                    .map(|(k, v)| (k.clone(), fold(&e.element, v, before.and_then(|b| b.get(k)))))
-                    .collect(),
-            )
-        },
-        (Maskoid::Record(r), Value::Object(seen)) => {
-            let before = prior.and_then(Value::as_object);
-            Value::Object(seen.iter().filter(|(k, _)| before.is_none_or(|b| b.contains_key(*k))).map(|(k, v)| {
-                let folded = match r.fields.get(k) {
-                    Some(f) => fold(&f.maskoid, v, before.and_then(|b| b.get(k))),
-                    None => v.clone(),
-                };
-                return (k.clone(), folded);
-            }).collect())
-        },
-        _ => observed.clone(),
-    };
 }
 
 pub struct Host {

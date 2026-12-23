@@ -2,11 +2,13 @@ use {
     crate::{
         error::{
             ApplyError,
+            Failures,
+            LoopingError,
             Op,
             OpError,
+            OpFailure,
         },
         graph::ValidGraph,
-        inline::Remnant,
         node::{
             ChangePolicy,
             Edge,
@@ -16,9 +18,20 @@ use {
             TypeId,
         },
         observe::{
+            CreatedEvent,
+            DeletedEvent,
             Event,
+            FailedEvent,
+            ForgotEvent,
             Intent,
             Log,
+            PlannedEvent,
+            RefreshedEvent,
+            ReplaceIntent,
+            RestoredEvent,
+            StartedEvent,
+            UpdatedEvent,
+            VanishedEvent,
         },
         resource::{
             Created,
@@ -26,9 +39,12 @@ use {
             Kind,
             Observed,
             OpContext,
+            Prior,
             Registry,
+            ResourceType,
             Schema,
         },
+        sanitize::salted_hash,
         state::{
             Expanded,
             Instance,
@@ -39,9 +55,10 @@ use {
         },
         value::{
             Expr,
-            Hash,
+            Json,
             Path,
             Pattern,
+            Seg,
             Value,
         },
     },
@@ -70,15 +87,15 @@ use {
     super::{
         Action,
         Change,
+        CreateAction,
+        DeleteAction,
+        ForgetAction,
         Mode,
         Options,
         RefreshReport,
         Report,
-        diff::{
-            Salts,
-            diff,
-            partial_value,
-        },
+        UpdateAction,
+        diff::Partial,
         ready::{
             Item,
             Stall,
@@ -86,12 +103,11 @@ use {
     },
 };
 
-const MAX_CREATIONS: u32 = 8;
-
 pub(super) struct Engine<'a> {
     pub actions: Vec<Action>,
     pub demands: u64,
     dirty: BTreeSet<Item>,
+    pub(super) failed: BTreeMap<NodeId, ApplyError>,
     pub graph: &'a ValidGraph,
     in_progress: usize,
     pub live: HashMap<InstanceId, Value>,
@@ -99,7 +115,7 @@ pub(super) struct Engine<'a> {
     pub mode: &'a dyn Mode,
     pub options: &'a Options,
     ready: BTreeMap<(NodeId, u8, u64), Item>,
-    redaction: Option<Redaction>,
+    pub(super) redaction: Option<Redaction>,
     pub refresh_report: RefreshReport,
     pub refreshed: BTreeSet<InstanceId>,
     pub registry: &'a Registry,
@@ -153,20 +169,20 @@ impl<'a> Engine<'a> {
         let forced = w.forced;
         self.report.created += 1;
         let shown = self.redact(def, &inputs);
-        self.actions.push(Action::Create {
+        self.actions.push(Action::Create(CreateAction {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
             inputs: shown.clone(),
             changes: changes,
             replaces: replaces,
             forced: forced,
-        });
-        self.log(Event::Created {
+        }));
+        self.log(Event::Created(CreatedEvent {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
             instance: id,
             inputs: shown,
-        });
+        }));
         self.touch(n);
     }
 
@@ -268,19 +284,19 @@ impl<'a> Engine<'a> {
         let changes = w.changed.clone();
         self.report.updated += 1;
         let shown = self.redact(def, &inputs);
-        self.actions.push(Action::Update {
+        self.actions.push(Action::Update(UpdateAction {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
             instance: cur.id,
             inputs: shown.clone(),
             changes: changes,
-        });
-        self.log(Event::Updated {
+        }));
+        self.log(Event::Updated(UpdatedEvent {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
             instance: cur.id,
             inputs: shown,
-        });
+        }));
         self.touch(n);
     }
 
@@ -308,17 +324,32 @@ impl<'a> Engine<'a> {
         let w = self.work.get_mut(n).unwrap();
         w.plan = Some(Plan::Replace);
         let descriptor = w.def.descriptor.clone();
-        self.log(Event::Planned {
+        self.log(Event::Planned(PlannedEvent {
             node: n.clone(),
             descriptor: descriptor,
-            plan: Intent::Replace {
+            plan: Intent::Replace(ReplaceIntent {
                 forced: false,
                 reason: Some(why.to_string()),
-            },
-        });
+            }),
+        }));
         self.ensure_deposed(n);
         self.touch(n);
         return Ok(());
+    }
+
+    fn failures(&mut self, blocked: Vec<NodeId>, stalled: Option<ApplyError>) -> Result<(), ApplyError> {
+        let mut errors: Vec<ApplyError> = std::mem::take(&mut self.failed).into_values().collect();
+        errors.extend(stalled);
+        if errors.len() == 1 && blocked.is_empty() {
+            return Err(errors.pop().unwrap());
+        }
+        if errors.is_empty() {
+            return Ok(());
+        }
+        return Err(ApplyError::Failures(Failures {
+            errors: errors,
+            blocked: blocked,
+        }));
     }
 
     pub(super) fn finalize(&mut self) -> Result<(), ApplyError> {
@@ -367,14 +398,14 @@ impl<'a> Engine<'a> {
                 continue;
             }
             self.report.forgotten += 1;
-            self.actions.push(Action::Forget {
+            self.actions.push(Action::Forget(ForgetAction {
                 node: id.clone(),
                 descriptor: ns.def.descriptor.clone(),
-            });
-            self.log(Event::Forgot {
+            }));
+            self.log(Event::Forgot(ForgotEvent {
                 node: id,
                 descriptor: ns.def.descriptor,
-            });
+            }));
         }
         return Ok(());
     }
@@ -400,6 +431,36 @@ impl<'a> Engine<'a> {
     }
 
     async fn launch(&mut self, item: &Item, running: &mut Running, seq: u64) -> Result<bool, ApplyError> {
+        struct Remnant;
+
+        impl ResourceType for Remnant {
+            async fn create(&self, ctx: &OpContext, _inputs: &Json) -> Result<Created, OpError> {
+                return Err(OpError::Failed(format!("{}: the inline node is no longer in the graph", ctx.node)));
+            }
+
+            async fn delete(
+                &self,
+                _ctx: &OpContext,
+                _instance: &InstanceView,
+                _params: &Json,
+            ) -> Result<(), OpError> {
+                return Ok(());
+            }
+
+            fn schema(&self) -> Schema {
+                return Schema::default();
+            }
+
+            async fn update(
+                &self,
+                ctx: &OpContext,
+                _instance: &InstanceView,
+                _inputs: &Json,
+            ) -> Result<Created, OpError> {
+                return Err(OpError::Failed(format!("{}: the inline node is no longer in the graph", ctx.node)));
+            }
+        }
+
         let p = match item {
             Item::Plan(n) => return Err(ApplyError::Corrupt(format!("plan {n} is not an operation"))),
             Item::Act(n) => match self.work[n].plan {
@@ -418,85 +479,97 @@ impl<'a> Engine<'a> {
                             inputs.set(&p, v.clone());
                         }
                     }
-                    let view = self.instance_view(&cur).await?;
-                    Prepared::Update {
+                    let prior = self.prior(&cur, Some(&inputs)).await?;
+                    Prepared::Update(PreparedUpdate {
                         n: n.clone(),
                         def: def,
                         cur: cur,
                         inputs: inputs,
-                        view: view,
-                    }
+                        prior: prior,
+                    })
                 },
-                Some(Plan::Fresh { .. }) | Some(Plan::Replace) => {
+                Some(Plan::Fresh(_)) | Some(Plan::Replace) => {
+                    const MAX_CREATIONS: u32 = 8;
                     let def = self.work[n].def.clone();
                     if self.work[n].creations >= MAX_CREATIONS {
-                        return Err(ApplyError::Looping(n.clone(), MAX_CREATIONS));
+                        return Err(ApplyError::Looping(LoopingError {
+                            node: n.clone(),
+                            count: MAX_CREATIONS,
+                        }));
                     }
                     let inputs = self.resolve_live(&def.inputs).await?;
-                    Prepared::Create {
+                    Prepared::Create(PreparedCreate {
                         n: n.clone(),
                         def: def,
                         inputs: inputs,
-                    }
+                    })
                 },
                 other => return Err(ApplyError::Corrupt(format!("act on {n} with plan {other:?}"))),
             },
-            Item::Delete(n, i) => {
-                let i = *i;
-                if self.options.protect.contains(n) {
-                    return Err(ApplyError::Protected(n.clone()));
+            Item::Delete(del) => {
+                if self.options.protect.contains(&del.node) {
+                    return Err(ApplyError::Protected(del.node.clone()));
                 }
                 let inst =
                     self
                         .state
                         .nodes
-                        .get(n)
-                        .and_then(|ns| ns.instance(i))
+                        .get(&del.node)
+                        .and_then(|ns| ns.instance(del.instance))
                         .cloned()
-                        .ok_or_else(|| ApplyError::Corrupt(format!("delete of unknown instance {n}{i}")))?;
+                        .ok_or_else(
+                            || ApplyError::Corrupt(format!("delete of unknown instance {}{}", del.node, del.instance)),
+                        )?;
                 let params = self.resolve_live(&inst.def.delete_params).await?;
                 let view = if self.dry() || inst.expansion.is_some() {
                     None
                 } else {
                     self.instance_view(&inst).await?
                 };
-                Prepared::Delete {
-                    n: n.clone(),
-                    i: i,
+                Prepared::Delete(PreparedDelete {
+                    n: del.node.clone(),
+                    i: del.instance,
                     inst: inst,
                     params: params,
                     view: view,
-                }
+                })
             },
-            Item::Refresh(n, i) => {
-                let i = *i;
+            Item::Refresh(refresh) => {
                 let inst =
                     self
                         .state
                         .nodes
-                        .get(n)
-                        .and_then(|ns| ns.instance(i))
+                        .get(&refresh.node)
+                        .and_then(|ns| ns.instance(refresh.instance))
                         .cloned()
-                        .ok_or_else(|| ApplyError::Corrupt(format!("refresh of unknown instance {n}{i}")))?;
+                        .ok_or_else(
+                            || ApplyError::Corrupt(
+                                format!("refresh of unknown instance {}{}", refresh.node, refresh.instance),
+                            ),
+                        )?;
                 if inst.expansion.is_some() {
-                    self.refreshed.insert(i);
-                    self.touch(n);
+                    self.refreshed.insert(refresh.instance);
+                    self.touch(&refresh.node);
                     return Ok(false);
                 }
                 let Some(view) = self.instance_view(&inst).await? else {
-                    return Err(ApplyError::Corrupt(format!("{n}{i} holds unresolved values")));
+                    return Err(
+                        ApplyError::Corrupt(format!("{}{} holds unresolved values", refresh.node, refresh.instance)),
+                    );
                 };
-                Prepared::Refresh {
-                    n: n.clone(),
-                    i: i,
+                Prepared::Refresh(PreparedRefresh {
+                    n: refresh.node.clone(),
+                    i: refresh.instance,
                     inst: inst,
                     view: view,
-                }
+                })
             },
         };
         let def: &NodeDef = match &p {
-            Prepared::Create { def, .. } | Prepared::Update { def, .. } => def,
-            Prepared::Delete { inst, .. } | Prepared::Refresh { inst, .. } => &inst.def,
+            Prepared::Create(create) => &create.def,
+            Prepared::Update(update) => &update.def,
+            Prepared::Delete(del) => &del.inst.def,
+            Prepared::Refresh(refresh) => &refresh.inst.def,
         };
         let ty = match &def.inline {
             Some(inline) => Some(inline.implementation.clone().unwrap_or_else(|| Arc::new(Remnant))),
@@ -511,59 +584,53 @@ impl<'a> Engine<'a> {
         let (action, instance) = p.action();
         let n = p.node().clone();
         let d = self.descriptor(&n);
-        self.log(Event::Started {
+        self.log(Event::Started(StartedEvent {
             node: n,
             descriptor: d,
             action: action,
             instance: instance,
-        });
+        }));
         let item = item.clone();
         let job: Job = Box::pin(async move {
             let dry = ctx.dry;
             let op = async {
+                fn unresolved() -> OpError {
+                    return OpError::Failed("inputs hold unresolved values".into());
+                }
+
                 return match (&p, ty) {
-                    (Prepared::Create { inputs, .. }, Some(ty)) => {
-                        let Some(json) = inputs.to_json() else {
-                            if dry {
-                                return Ok(Outcome::Created(Created {
-                                    outputs: Value::Unknown,
-                                    provider_state: Value::Null,
-                                }));
-                            }
+                    (Prepared::Create(create), Some(ty)) => {
+                        if dry {
+                            return ty.plan(&ctx, None, &create.inputs).await.map(Outcome::Created);
+                        }
+                        let Some(json) = create.inputs.to_json() else {
                             return Err(unresolved());
                         };
                         ty.create(&ctx, &json).await.map(Outcome::Created)
                     },
-                    (Prepared::Update { cur, inputs, view, .. }, Some(ty)) => {
-                        let (Some(json), Some(view)) = (inputs.to_json(), view) else {
-                            if dry {
-                                let mut outputs = cur.outputs.clone();
-                                for (p, v) in inputs.leaves() {
-                                    if cur.outputs.at(&p).is_some() {
-                                        outputs.set(&p, v);
-                                    }
-                                }
-                                return Ok(Outcome::Updated(Created {
-                                    outputs: outputs,
-                                    provider_state: cur.provider_state.clone(),
-                                }));
-                            }
-                            return Err(unresolved());
+                    (Prepared::Update(update), Some(ty)) => {
+                        let planned = if dry {
+                            ty.plan(&ctx, Some(&update.prior), &update.inputs).await
+                        } else {
+                            let (Some(json), Some(view)) = (update.inputs.to_json(), update.prior.view()) else {
+                                return Err(unresolved());
+                            };
+                            ty.update(&ctx, &view, &json).await
                         };
-                        match ty.update(&ctx, view, &json).await {
+                        match planned {
                             Ok(c) => Ok(Outcome::Updated(c)),
                             Err(OpError::RequiresReplace(why)) => Ok(Outcome::Escalate(why)),
                             Err(e) => Err(e),
                         }
                     },
-                    (Prepared::Delete { params, view, .. }, ty) => {
-                        if let (Some(view), Some(ty)) = (view, ty) {
-                            ty.delete(&ctx, view, &params.to_json().ok_or_else(unresolved)?).await?;
+                    (Prepared::Delete(del), ty) => {
+                        if let (Some(view), Some(ty)) = (&del.view, ty) {
+                            ty.delete(&ctx, view, &del.params.to_json().ok_or_else(unresolved)?).await?;
                         }
                         Ok(Outcome::Deleted)
                     },
-                    (Prepared::Refresh { view, .. }, Some(ty)) => ty
-                        .refresh(&ctx, view)
+                    (Prepared::Refresh(refresh), Some(ty)) => ty
+                        .refresh(&ctx, &refresh.view)
                         .await
                         .map(Outcome::Refreshed),
                     (_, None) => Err(OpError::Failed("an expander has no resource operations".into())),
@@ -669,26 +736,24 @@ impl<'a> Engine<'a> {
             ready: BTreeMap::new(),
             waiters: HashMap::new(),
             dirty: BTreeSet::new(),
+            failed: BTreeMap::new(),
         };
         engine.recompute_wanted();
         return Ok(engine);
     }
 
     pub(super) fn op_err(&self, n: &NodeId, action: Op, source: OpError) -> ApplyError {
-        return ApplyError::Op {
+        return ApplyError::Op(OpFailure {
             node: n.clone(),
             descriptor: self.descriptor(n),
             action: action,
             source: source,
-        };
+        });
     }
 
     fn park(&mut self, item: Item, blockers: Vec<Item>) {
         for x in blockers {
-            let n = match &x {
-                Item::Plan(n) | Item::Act(n) | Item::Delete(n, _) | Item::Refresh(n, _) => n.clone(),
-            };
-            self.waiters.entry(n).or_default().insert(item.clone());
+            self.waiters.entry(x.node().clone()).or_default().insert(item.clone());
         }
     }
 
@@ -743,6 +808,18 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn record(&mut self, n: &NodeId, e: ApplyError) -> Option<ApplyError> {
+        if !self.dry() {
+            return Some(e);
+        }
+        let n = match &e {
+            ApplyError::Op(f) => f.node.clone(),
+            _ => n.clone(),
+        };
+        self.failed.entry(n).or_insert(e);
+        return None;
+    }
+
     pub(super) fn rollback_deposed(&mut self) {
         let candidates: Vec<(NodeId, InstanceId)> =
             self
@@ -762,11 +839,11 @@ impl<'a> Engine<'a> {
                 ns.current = Some(inst);
                 self.work.get_mut(&n).unwrap().deposed_now = None;
                 let d = self.descriptor(&n);
-                self.log(Event::Restored {
+                self.log(Event::Restored(RestoredEvent {
                     node: n,
                     descriptor: d,
                     instance: i,
-                });
+                }));
             }
         }
     }
@@ -827,6 +904,298 @@ impl<'a> Engine<'a> {
                 }
                 if let Item::Plan(n) = &item {
                     let planned: Result<(), ApplyError> = async {
+                        fn partial_value(p: &Partial) -> Value {
+                            return match p {
+                                Partial::Known(v) => v.clone(),
+                                Partial::Unknown | Partial::Skip => Value::Unknown,
+                                Partial::List(items) => Value::Array(items.iter().map(partial_value).collect()),
+                                Partial::Map(m) => Value::Object(
+                                    m.iter().map(|(k, v)| (k.clone(), partial_value(v))).collect(),
+                                ),
+                            };
+                        }
+
+                        struct Salts<'a> {
+                            red: Option<&'a Redaction>,
+                            salt: &'a str,
+                        }
+
+                        impl Salts<'_> {
+                            fn same_expired(&self, marker: &Value, v: &Value) -> bool {
+                                let Some(h) = marker.expired() else {
+                                    return false;
+                                };
+                                return v.expired() == Some(h) || salted_hash(self.salt, v) == *h;
+                            }
+
+                            fn same_redacted(&self, marker: &Value, v: &Value) -> bool {
+                                if let Some(h) = v.redacted() {
+                                    return h.is_none() || marker.redacted() == Some(h);
+                                }
+                                return self.red.is_some_and(|r| marker.redacted() == Some(Some(&r.hash(v))));
+                            }
+                        }
+
+                        fn diff(
+                            salts: &Salts,
+                            stored: Option<&Value>,
+                            new: &Partial,
+                            path: &mut Path,
+                            out: &mut Vec<Change>,
+                        ) {
+                            struct Align(Option<usize>, Option<usize>);
+
+                            fn align(n: usize, m: usize, eq: impl Fn(usize, usize) -> bool) -> Vec<Align> {
+                                let mut lcs = vec![
+                                    vec![
+                                        0usize;
+                                        m + 1
+                                    ];
+                                    n + 1
+                                ];
+                                for i in (0 .. n).rev() {
+                                    for j in (0 .. m).rev() {
+                                        lcs[i][j] = if eq(i, j) {
+                                            lcs[i + 1][j + 1] + 1
+                                        } else {
+                                            lcs[i + 1][j].max(lcs[i][j + 1])
+                                        };
+                                    }
+                                }
+                                let mut out = Vec::new();
+                                let mut removed: Vec<usize> = Vec::new();
+                                let mut inserted: Vec<usize> = Vec::new();
+                                let flush =
+                                    |removed: &mut Vec<usize>, inserted: &mut Vec<usize>, out: &mut Vec<Align>| {
+                                        let pairs = removed.len().min(inserted.len());
+                                        for k in 0 .. pairs {
+                                            out.push(Align(Some(removed[k]), Some(inserted[k])));
+                                        }
+                                        for &i in &removed[pairs..] {
+                                            out.push(Align(Some(i), None));
+                                        }
+                                        for &j in &inserted[pairs..] {
+                                            out.push(Align(None, Some(j)));
+                                        }
+                                        removed.clear();
+                                        inserted.clear();
+                                    };
+                                let (mut i, mut j) = (0, 0);
+                                while i < n && j < m {
+                                    if eq(i, j) {
+                                        flush(&mut removed, &mut inserted, &mut out);
+                                        out.push(Align(Some(i), Some(j)));
+                                        i += 1;
+                                        j += 1;
+                                    } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+                                        removed.push(i);
+                                        i += 1;
+                                    } else {
+                                        inserted.push(j);
+                                        j += 1;
+                                    }
+                                }
+                                removed.extend(i .. n);
+                                inserted.extend(j .. m);
+                                flush(&mut removed, &mut inserted, &mut out);
+                                return out;
+                            }
+
+                            fn change(path: &Path, before: Option<&Value>, after: Option<Value>) -> Change {
+                                return Change {
+                                    path: path.clone(),
+                                    before: before.cloned(),
+                                    after: after,
+                                    sensitive: false,
+                                };
+                            }
+
+                            fn diff_json(
+                                salts: &Salts,
+                                a: &Value,
+                                b: &Value,
+                                path: &mut Path,
+                                out: &mut Vec<Change>,
+                            ) {
+                                if b.redacted() == Some(None) {
+                                    return;
+                                }
+                                if a.redacted().is_some() {
+                                    if !salts.same_redacted(a, b) {
+                                        out.push(change(path, Some(a), Some(b.clone())));
+                                    }
+                                    return;
+                                }
+                                if a.expired().is_some() {
+                                    if !salts.same_expired(a, b) {
+                                        out.push(change(path, Some(a), Some(b.clone())));
+                                    }
+                                    return;
+                                }
+                                if b.is_unknown() {
+                                    out.push(change(path, Some(a), Some(b.clone())));
+                                    return;
+                                }
+                                match (a, b) {
+                                    (Value::Object(x), Value::Object(y)) => {
+                                        for (k, vb) in y {
+                                            path.0.push(Seg::Key(k.clone()));
+                                            match x.get(k) {
+                                                Some(va) => diff_json(salts, va, vb, path, out),
+                                                None => out.push(change(path, None, Some(vb.clone()))),
+                                            }
+                                            path.0.pop();
+                                        }
+                                        for (k, va) in x.iter().filter(|(k, _)| !y.contains_key(*k)) {
+                                            path.0.push(Seg::Key(k.clone()));
+                                            out.push(change(path, Some(va), None));
+                                            path.0.pop();
+                                        }
+                                    },
+                                    (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                                        for (i, (va, vb)) in x.iter().zip(y).enumerate() {
+                                            path.0.push(Seg::Index(i));
+                                            diff_json(salts, va, vb, path, out);
+                                            path.0.pop();
+                                        }
+                                    },
+                                    (Value::Array(x), Value::Array(y)) => {
+                                        for al in align(x.len(), y.len(), |i, j| x[i] == y[j]) {
+                                            match al {
+                                                Align(Some(i), Some(j)) => {
+                                                    path.0.push(Seg::Index(j));
+                                                    diff_json(salts, &x[i], &y[j], path, out);
+                                                    path.0.pop();
+                                                },
+                                                Align(Some(i), None) => {
+                                                    path.0.push(Seg::Index(i));
+                                                    out.push(change(path, Some(&x[i]), None));
+                                                    path.0.pop();
+                                                },
+                                                Align(None, Some(j)) => {
+                                                    path.0.push(Seg::Index(j));
+                                                    out.push(change(path, None, Some(y[j].clone())));
+                                                    path.0.pop();
+                                                },
+                                                Align(None, None) => { },
+                                            }
+                                        }
+                                    },
+                                    _ => {
+                                        if a != b {
+                                            out.push(change(path, Some(a), Some(b.clone())));
+                                        }
+                                    },
+                                }
+                            }
+
+                            fn fully_known(p: &Partial) -> Option<Value> {
+                                return match p {
+                                    Partial::Known(v) => Some(v.clone()),
+                                    Partial::Unknown | Partial::Skip => None,
+                                    Partial::List(items) => items
+                                        .iter()
+                                        .map(fully_known)
+                                        .collect::<Option<Vec<_>>>()
+                                        .map(Value::Array),
+                                    Partial::Map(m) => {
+                                        let mut out = BTreeMap::new();
+                                        for (k, v) in m {
+                                            out.insert(k.clone(), fully_known(v)?);
+                                        }
+                                        Some(Value::Object(out))
+                                    },
+                                };
+                            }
+
+                            if stored.is_some() && matches!(new, Partial:: Known(v) if v.redacted() == Some(None)) {
+                                return;
+                            }
+                            if let Some(s) = stored && s.redacted().is_some() {
+                                let same = match fully_known(new) {
+                                    Some(v) => salts.same_redacted(s, &v),
+                                    None => false,
+                                };
+                                if !same {
+                                    out.push(change(path, stored, Some(partial_value(new))));
+                                }
+                                return;
+                            }
+                            if let Some(s) = stored && s.expired().is_some() {
+                                if matches!(new, Partial::Skip) {
+                                    return;
+                                }
+                                let same = match fully_known(new) {
+                                    Some(v) => salts.same_expired(s, &v),
+                                    None => false,
+                                };
+                                if !same {
+                                    out.push(change(path, stored, Some(partial_value(new))));
+                                }
+                                return;
+                            }
+                            match new {
+                                Partial::Skip => { },
+                                Partial::Unknown => out.push(change(path, stored, Some(Value::Unknown))),
+                                Partial::Known(v) => match stored {
+                                    Some(s) => diff_json(salts, s, v, path, out),
+                                    None => out.push(change(path, None, Some(v.clone()))),
+                                },
+                                Partial::List(items) => match stored {
+                                    Some(Value::Array(a)) if a.len() == items.len() => {
+                                        for (i, item) in items.iter().enumerate() {
+                                            path.0.push(Seg::Index(i));
+                                            diff(salts, a.get(i), item, path, out);
+                                            path.0.pop();
+                                        }
+                                    },
+                                    Some(Value::Array(a)) => {
+                                        let known: Vec<Option<Value>> = items.iter().map(fully_known).collect();
+                                        for al in align(
+                                            a.len(),
+                                            items.len(),
+                                            |i, j| known[j].as_ref() == Some(&a[i]),
+                                        ) {
+                                            match al {
+                                                Align(Some(i), Some(j)) => {
+                                                    path.0.push(Seg::Index(j));
+                                                    diff(salts, Some(&a[i]), &items[j], path, out);
+                                                    path.0.pop();
+                                                },
+                                                Align(Some(i), None) => {
+                                                    path.0.push(Seg::Index(i));
+                                                    out.push(change(path, Some(&a[i]), None));
+                                                    path.0.pop();
+                                                },
+                                                Align(None, Some(j)) => {
+                                                    path.0.push(Seg::Index(j));
+                                                    out.push(change(path, None, Some(partial_value(&items[j]))));
+                                                    path.0.pop();
+                                                },
+                                                Align(None, None) => { },
+                                            }
+                                        }
+                                    },
+                                    _ => out.push(change(path, stored, Some(partial_value(new)))),
+                                },
+                                Partial::Map(m) => match stored {
+                                    Some(Value::Object(o)) => {
+                                        for (k, item) in m {
+                                            path.0.push(Seg::Key(k.clone()));
+                                            diff(salts, o.get(k), item, path, out);
+                                            path.0.pop();
+                                        }
+                                        for (k, v) in o.iter().filter(|(k, _)| !m.contains_key(*k)) {
+                                            path.0.push(Seg::Key(k.clone()));
+                                            out.push(change(path, Some(v), None));
+                                            path.0.pop();
+                                        }
+                                    },
+                                    _ => out.push(change(path, stored, Some(partial_value(new)))),
+                                },
+                            }
+                        }
+
                         let def = self.work[n].def.clone();
                         let schema = self.schema_for(&def.type_id).clone();
                         let active = self.work[n].active();
@@ -838,7 +1207,7 @@ impl<'a> Engine<'a> {
                             } else if current.is_some() {
                                 Plan::Clean
                             } else {
-                                Plan::Fresh { dirty: false }
+                                Plan::Fresh(Fresh { dirty: false })
                             };
                             let doomed = !active && current.is_some();
                             if doomed && self.options.protect.contains(n) {
@@ -849,11 +1218,11 @@ impl<'a> Engine<'a> {
                             w.changed = Vec::new();
                             w.forced = false;
                             if let Some(intent) = plan.intent(false) {
-                                self.log(Event::Planned {
+                                self.log(Event::Planned(PlannedEvent {
                                     node: n.clone(),
                                     descriptor: def.descriptor.clone(),
                                     plan: intent,
-                                });
+                                }));
                             }
                             self.touch(n);
                             return Ok(());
@@ -864,6 +1233,7 @@ impl<'a> Engine<'a> {
                                 pre.insert(p, None);
                             }
                         }
+                        let mut unfetched: Vec<(NodeId, ApplyError)> = Vec::new();
                         for (p, r) in self.expiring_refs(&def) {
                             if !active || pre.contains_key(&p) ||
                                 schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert {
@@ -874,8 +1244,20 @@ impl<'a> Engine<'a> {
                             if mid_change || self.state.current(&r.node).is_none() {
                                 continue;
                             }
-                            let v = self.resolve_live(&Expr::Ref(r.clone())).await?;
-                            pre.insert(p, Some(v));
+                            match self.resolve_live(&Expr::Ref(r.clone())).await {
+                                Ok(v) => {
+                                    pre.insert(p, Some(v));
+                                },
+                                Err(e) if self.dry() => unfetched.push((r.node.clone(), e)),
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        if !unfetched.is_empty() {
+                            let (_, first) = unfetched.remove(0);
+                            for (t, e) in unfetched {
+                                self.failed.entry(t).or_insert(e);
+                            }
+                            return Err(first);
                         }
                         let partial = self.partial(&def.inputs, &mut Path::root(), &pre)?;
                         let ns = self.state.nodes.get(n);
@@ -934,7 +1316,7 @@ impl<'a> Engine<'a> {
                                         if c.sensitive {
                                             for v in [&mut c.before, &mut c.after].into_iter().flatten() {
                                                 if !v.is_unknown() {
-                                                    *v = Value::Redacted(Hash(String::new()));
+                                                    *v = Value::Redacted(None);
                                                 }
                                             }
                                         }
@@ -966,7 +1348,7 @@ impl<'a> Engine<'a> {
                                     },
                                     _ => true,
                                 };
-                                Plan::Fresh { dirty: dirty }
+                                Plan::Fresh(Fresh { dirty: dirty })
                             },
                         };
                         let doomed = plan == Plan::Replace || (!active && ns.is_some_and(|s| s.current.is_some()));
@@ -978,17 +1360,17 @@ impl<'a> Engine<'a> {
                         w.changed = effective;
                         w.forced = forced && plan == Plan::Replace;
                         if let Some(intent) = plan.intent(forced) {
-                            self.log(Event::Planned {
+                            self.log(Event::Planned(PlannedEvent {
                                 node: n.clone(),
                                 descriptor: def.descriptor.clone(),
                                 plan: intent,
-                            });
+                            }));
                         }
                         self.ensure_deposed(n);
                         self.touch(n);
                         return Ok(());
                     }.await;
-                    if let Err(e) = planned {
+                    if let Err(e) = planned && let Some(e) = self.record(n, e) {
                         errors.push((launched, e));
                         halted = true;
                     }
@@ -1127,7 +1509,7 @@ impl<'a> Engine<'a> {
                         let outputs = self.resolve_live(&outputs_expr).await?;
                         return self.commit_expander(n, &def, inputs, outputs, expanded);
                     }.await;
-                    if let Err(e) = expanded {
+                    if let Err(e) = expanded && let Some(e) = self.record(n, e) {
                         errors.push((launched, e));
                         halted = true;
                     }
@@ -1142,8 +1524,11 @@ impl<'a> Engine<'a> {
                     },
                     Ok(false) => progress = true,
                     Err(e) => {
-                        errors.push((launched, e));
-                        halted = true;
+                        if let Some(e) = self.record(item.node(), e) {
+                            errors.push((launched, e));
+                            halted = true;
+                        }
+                        progress = true;
                     },
                 }
             }
@@ -1169,9 +1554,12 @@ impl<'a> Engine<'a> {
                         },
                         Ok(false) => progress = true,
                         Err(e) => {
-                            errors.push((launched, e));
-                            halted = true;
-                            break;
+                            if let Some(e) = self.record(item.node(), e) {
+                                errors.push((launched, e));
+                                halted = true;
+                                break;
+                            }
+                            progress = true;
                         },
                     }
                 }
@@ -1184,94 +1572,100 @@ impl<'a> Engine<'a> {
                 in_flight.remove(&item);
                 progress = true;
                 self.in_progress -= 1;
+                let node = p.node().clone();
                 let fail = |engine: &Self, p: &Prepared, e: OpError| -> ApplyError {
                     let (action, instance) = p.action();
                     let n = p.node().clone();
-                    engine.log(Event::Failed {
+                    engine.log(Event::Failed(FailedEvent {
                         node: n.clone(),
                         descriptor: engine.descriptor(&n),
                         action: action,
                         instance: instance,
                         error: e.to_string(),
-                    });
+                    }));
                     return engine.op_err(&n, action, e);
                 };
                 let completed: Result<Option<ApplyError>, ApplyError> = 'complete: {
                     match r {
                         Ok(o) => match (p, o) {
-                            (Prepared::Create { n, def, inputs }, Outcome::Created(created)) => {
-                                self.commit_create(&n, &def, inputs, created, false);
+                            (Prepared::Create(create), Outcome::Created(created)) => {
+                                self.commit_create(&create.n, &create.def, create.inputs, created, false);
                             },
-                            (Prepared::Update { n, def, cur, inputs, .. }, Outcome::Updated(created)) => {
-                                self.commit_update(&n, &def, &cur, inputs, created, false);
+                            (Prepared::Update(update), Outcome::Updated(created)) => {
+                                self.commit_update(
+                                    &update.n,
+                                    &update.def,
+                                    &update.cur,
+                                    update.inputs,
+                                    created,
+                                    false,
+                                );
                             },
-                            (Prepared::Update { n, .. }, Outcome::Escalate(why)) => {
-                                if let Err(e) = self.escalate(&n, &format!("provider: {why}")) {
+                            (Prepared::Update(update), Outcome::Escalate(why)) => {
+                                if let Err(e) = self.escalate(&update.n, &format!("provider: {why}")) {
                                     break 'complete Ok(Some(e));
                                 }
                             },
-                            (Prepared::Delete { n, i, inst, .. }, Outcome::Deleted) => {
-                                let n = &n;
-                                self.index(n, &inst, false);
-                                let ns = self.state.nodes.get_mut(n).unwrap();
-                                let was_current = ns.current.as_ref().is_some_and(|c| c.id == i);
-                                ns.take_instance(i);
-                                self.live.remove(&i);
-                                let w = self.work.get_mut(n).unwrap();
+                            (Prepared::Delete(del), Outcome::Deleted) => {
+                                self.index(&del.n, &del.inst, false);
+                                let ns = self.state.nodes.get_mut(&del.n).unwrap();
+                                let was_current = ns.current.as_ref().is_some_and(|c| c.id == del.i);
+                                ns.take_instance(del.i);
+                                self.live.remove(&del.i);
+                                let w = self.work.get_mut(&del.n).unwrap();
                                 if was_current && w.demanded && !w.wanted {
                                     w.plan = None;
                                     w.acted = false;
                                     w.demanded = false;
                                 }
-                                let d = self.descriptor(n);
-                                if inst.expansion.is_none() {
+                                let d = self.descriptor(&del.n);
+                                if del.inst.expansion.is_none() {
                                     self.report.deleted += 1;
-                                    self.actions.push(Action::Delete {
-                                        node: n.clone(),
+                                    self.actions.push(Action::Delete(DeleteAction {
+                                        node: del.n.clone(),
                                         descriptor: d.clone(),
-                                        instance: i,
-                                    });
+                                        instance: del.i,
+                                    }));
                                 }
-                                self.removed.insert(n.clone());
-                                self.log(Event::Deleted {
-                                    node: n.clone(),
+                                self.removed.insert(del.n.clone());
+                                self.log(Event::Deleted(DeletedEvent {
+                                    node: del.n.clone(),
                                     descriptor: d,
-                                    instance: i,
-                                });
-                                self.touch(n);
+                                    instance: del.i,
+                                }));
+                                self.touch(&del.n);
                             },
-                            (Prepared::Refresh { n, i, inst, .. }, Outcome::Refreshed(observed)) => {
-                                let n = &n;
-                                self.refreshed.insert(i);
-                                let d = self.descriptor(n);
+                            (Prepared::Refresh(refresh), Outcome::Refreshed(observed)) => {
+                                self.refreshed.insert(refresh.i);
+                                let d = self.descriptor(&refresh.n);
                                 let Some(obs) = observed else {
-                                    self.index(n, &inst, false);
-                                    self.state.nodes.get_mut(n).unwrap().take_instance(i);
+                                    self.index(&refresh.n, &refresh.inst, false);
+                                    self.state.nodes.get_mut(&refresh.n).unwrap().take_instance(refresh.i);
                                     self.refresh_report.vanished += 1;
-                                    self.removed.insert(n.clone());
-                                    self.log(Event::Vanished {
-                                        node: n.clone(),
+                                    self.removed.insert(refresh.n.clone());
+                                    self.log(Event::Vanished(VanishedEvent {
+                                        node: refresh.n.clone(),
                                         descriptor: d,
-                                        instance: i,
-                                    });
-                                    self.touch(n);
+                                        instance: refresh.i,
+                                    }));
+                                    self.touch(&refresh.n);
                                     break 'complete Ok(None);
                                 };
-                                let schema = self.schema_for(&inst.def.type_id).clone();
-                                let inputs = self.strip_expiring_inputs(&inst.def, Value::from(obs.inputs));
+                                let schema = self.schema_for(&refresh.inst.def.type_id).clone();
+                                let inputs = self.strip_expiring_inputs(&refresh.inst.def, Value::from(obs.inputs));
                                 let live = Value::from(obs.outputs);
                                 let outputs = schema.strip_expiring(live.clone());
                                 let drifted =
-                                    self.blank_expiring(&inst.def, inputs.clone()) !=
-                                        self.blank_expiring(&inst.def, inst.inputs.clone()) ||
-                                        outputs != inst.outputs;
-                                self.live.insert(i, live);
-                                let ns = self.state.nodes.get_mut(n).unwrap();
-                                let is_current = ns.current.as_ref().is_some_and(|c| c.id == i);
+                                    self.blank_expiring(&refresh.inst.def, inputs.clone()) !=
+                                        self.blank_expiring(&refresh.inst.def, refresh.inst.inputs.clone()) ||
+                                        outputs != refresh.inst.outputs;
+                                self.live.insert(refresh.i, live);
+                                let ns = self.state.nodes.get_mut(&refresh.n).unwrap();
+                                let is_current = ns.current.as_ref().is_some_and(|c| c.id == refresh.i);
                                 if is_current {
                                     ns.last_inputs = Some(inputs.clone());
                                 }
-                                let stored = ns.instance_mut(i).unwrap();
+                                let stored = ns.instance_mut(refresh.i).unwrap();
                                 stored.inputs = inputs;
                                 stored.outputs = outputs;
                                 stored.provider_state = Value::from(obs.provider_state);
@@ -1279,13 +1673,13 @@ impl<'a> Engine<'a> {
                                 if drifted {
                                     self.refresh_report.drifted += 1;
                                 }
-                                self.log(Event::Refreshed {
-                                    node: n.clone(),
+                                self.log(Event::Refreshed(RefreshedEvent {
+                                    node: refresh.n.clone(),
                                     descriptor: d,
-                                    instance: i,
+                                    instance: refresh.i,
                                     drifted: drifted,
-                                });
-                                self.touch(n);
+                                }));
+                                self.touch(&refresh.n);
                             },
                             (p, o) => {
                                 break 'complete Err(
@@ -1295,14 +1689,27 @@ impl<'a> Engine<'a> {
                                 );
                             },
                         },
-                        Err(OpError::Partial(result, error)) if !self.dry() => {
-                            let e = fail(self, &p, OpError::Failed(error));
+                        Err(OpError::Partial(partial)) if !self.dry() => {
+                            let e = fail(self, &p, OpError::Failed(partial.error));
                             match p {
-                                Prepared::Create { n, def, inputs } => {
-                                    self.commit_create(&n, &def, inputs, *result, true);
+                                Prepared::Create(create) => {
+                                    self.commit_create(
+                                        &create.n,
+                                        &create.def,
+                                        create.inputs,
+                                        *partial.created,
+                                        true,
+                                    );
                                 },
-                                Prepared::Update { n, def, cur, inputs, .. } => {
-                                    self.commit_update(&n, &def, &cur, inputs, *result, true);
+                                Prepared::Update(update) => {
+                                    self.commit_update(
+                                        &update.n,
+                                        &update.def,
+                                        &update.cur,
+                                        update.inputs,
+                                        *partial.created,
+                                        true,
+                                    );
                                 },
                                 other => {
                                     break 'complete Err(
@@ -1318,8 +1725,8 @@ impl<'a> Engine<'a> {
                             }
                             break 'complete Ok(Some(e));
                         },
-                        Err(OpError::Partial(_, error)) => {
-                            break 'complete Ok(Some(fail(self, &p, OpError::Failed(error))));
+                        Err(OpError::Partial(partial)) => {
+                            break 'complete Ok(Some(fail(self, &p, OpError::Failed(partial.error))));
                         },
                         Err(e) => {
                             break 'complete Ok(Some(fail(self, &p, e)));
@@ -1327,9 +1734,14 @@ impl<'a> Engine<'a> {
                     }
                     Ok(None)
                 };
-                if let Some(e) = completed? {
-                    errors.push((seq, e));
-                    halted = true;
+                match completed {
+                    Ok(None) => { },
+                    Ok(Some(e)) | Err(e) => {
+                        if let Some(e) = self.record(&node, e) {
+                            errors.push((seq, e));
+                            halted = true;
+                        }
+                    },
                 }
                 if !dry {
                     self.checkpoint();
@@ -1355,8 +1767,9 @@ impl<'a> Engine<'a> {
                     self.escalate(&n, "ordering")?;
                     progress = true;
                 },
-                Some(Stall::Error(e)) => return Err(e),
-                None => return Ok(()),
+                Some(Stall::Blocked(blocked)) => return self.failures(blocked, None),
+                Some(Stall::Error(e)) => return self.failures(Vec::new(), Some(e)),
+                None => return self.failures(Vec::new(), None),
             }
         }
     }
@@ -1380,6 +1793,12 @@ impl<'a> Engine<'a> {
 }
 
 pub(super) type EngineFuture<'s, T> = Pin<Box<dyn Future<Output = Result<T, ApplyError>> + Send + 's>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Fresh {
+    pub dirty: bool,
+}
+
 type Job = Pin<Box<dyn Future<Output = JobOutput> + Send>>;
 type JobOutput = (u64, Item, Prepared, Result<Outcome, OpError>);
 
@@ -1396,28 +1815,26 @@ enum Outcome {
 pub(super) enum Plan {
     Clean,
     Expand,
-    Fresh {
-        dirty: bool,
-    },
+    Fresh(Fresh),
     Replace,
     Update,
 }
 
 impl Plan {
     pub(super) fn acts(&self) -> bool {
-        return !matches!(self, Plan::Clean | Plan::Fresh { dirty: false });
+        return !matches!(self, Plan::Clean | Plan::Fresh(Fresh { dirty: false }));
     }
 
     fn intent(&self, forced: bool) -> Option<Intent> {
         return match self {
-            Plan::Clean | Plan::Fresh { dirty: false } => None,
-            Plan::Fresh { dirty: true } => Some(Intent::Create),
+            Plan::Clean | Plan::Fresh(Fresh { dirty: false }) => None,
+            Plan::Fresh(Fresh { dirty: true }) => Some(Intent::Create),
             Plan::Update => Some(Intent::Update),
             Plan::Expand => Some(Intent::Expand),
-            Plan::Replace => Some(Intent::Replace {
+            Plan::Replace => Some(Intent::Replace(ReplaceIntent {
                 forced: forced,
                 reason: None,
-            }),
+            })),
         };
     }
 }
@@ -1425,8 +1842,8 @@ impl Plan {
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return match self {
-            Plan::Fresh { dirty: true } => f.write_str("fresh"),
-            Plan::Fresh { dirty: false } => f.write_str("fresh, unchanged"),
+            Plan::Fresh(Fresh { dirty: true }) => f.write_str("fresh"),
+            Plan::Fresh(Fresh { dirty: false }) => f.write_str("fresh, unchanged"),
             Plan::Clean => f.write_str("clean"),
             Plan::Update => f.write_str("update"),
             Plan::Replace => f.write_str("replace"),
@@ -1437,51 +1854,59 @@ impl fmt::Display for Plan {
 
 #[allow(clippy::large_enum_variant)]
 enum Prepared {
-    Create {
-        n: NodeId,
-        def: Arc<NodeDef>,
-        inputs: Value,
-    },
-    Delete {
-        n: NodeId,
-        i: InstanceId,
-        inst: Instance,
-        params: Value,
-        view: Option<InstanceView>,
-    },
-    Refresh {
-        n: NodeId,
-        i: InstanceId,
-        inst: Instance,
-        view: InstanceView,
-    },
-    Update {
-        n: NodeId,
-        def: Arc<NodeDef>,
-        cur: Instance,
-        inputs: Value,
-        view: Option<InstanceView>,
-    },
+    Create(PreparedCreate),
+    Delete(PreparedDelete),
+    Refresh(PreparedRefresh),
+    Update(PreparedUpdate),
 }
 
 impl Prepared {
     fn action(&self) -> (Op, Option<InstanceId>) {
         return match self {
-            Prepared::Create { .. } => (Op::Create, None),
-            Prepared::Update { cur, .. } => (Op::Update, Some(cur.id)),
-            Prepared::Delete { i, .. } => (Op::Delete, Some(*i)),
-            Prepared::Refresh { i, .. } => (Op::Refresh, Some(*i)),
+            Prepared::Create(_) => (Op::Create, None),
+            Prepared::Update(update) => (Op::Update, Some(update.cur.id)),
+            Prepared::Delete(del) => (Op::Delete, Some(del.i)),
+            Prepared::Refresh(refresh) => (Op::Refresh, Some(refresh.i)),
         };
     }
 
     fn node(&self) -> &NodeId {
         return match self {
-            Prepared::Create { n, .. } |
-            Prepared::Update { n, .. } |
-            Prepared::Delete { n, .. } |
-            Prepared::Refresh { n, .. } => n,
+            Prepared::Create(create) => &create.n,
+            Prepared::Update(update) => &update.n,
+            Prepared::Delete(del) => &del.n,
+            Prepared::Refresh(refresh) => &refresh.n,
         };
     }
+}
+
+struct PreparedCreate {
+    def: Arc<NodeDef>,
+    inputs: Value,
+    n: NodeId,
+}
+
+struct PreparedDelete {
+    i: InstanceId,
+    inst: Instance,
+    n: NodeId,
+    params: Value,
+    view: Option<InstanceView>,
+}
+
+struct PreparedRefresh {
+    i: InstanceId,
+    inst: Instance,
+    n: NodeId,
+    view: InstanceView,
+}
+
+struct PreparedUpdate {
+    cur: Instance,
+    def: Arc<NodeDef>,
+    inputs: Value,
+    n: NodeId,
+    prior: Prior,
 }
 
 enum Running {
@@ -1500,10 +1925,6 @@ impl Running {
             Running::Unordered(running) => running.len(),
         };
     }
-}
-
-fn unresolved() -> OpError {
-    return OpError::Failed("inputs hold unresolved values".into());
 }
 
 pub(super) struct Work {

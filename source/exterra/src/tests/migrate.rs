@@ -118,55 +118,58 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     let g = generate_migration(&schemas(), Some(&config), None).unwrap();
     let code = &g.code;
     let id = |address: &str| {
-        let line = code.lines().find(|l| l.contains(&format!("\"{address}\")"))).unwrap();
-        return line.split('"').nth(1).unwrap().to_string();
+        let flat: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let end = flat.find(&format!("\"),\"{address}\")")).unwrap();
+        let start = flat[..end].rfind("::new(\"").unwrap() + "::new(\"".len();
+        return flat[start .. end].to_string();
     };
     let db = id("fake_db_instance.db");
     assert_eq!(db.len(), 36, "{code}");
     assert!(
-        code.contains(
+        has(
+            code,
             &format!(
-                "let db = BuildFakeDbInstance {{\n        id: ::adastra::NodeId::new(\"{db}\"),\n        descriptor: \"fake_db_instance.db\".into(),\n        provider: BuildFakeDbInstanceProvider {{ region: \"eu\".into() }}.build().into(),\n        name: \"main\".into(),\n    }}.build()"
+                "let db = BuildFakeDbInstance {{ id: ::adastra::NodeId::new(\"{db}\"), descriptor: \"fake_db_instance.db\".into(), provider: BuildFakeDbInstanceProvider {{ region: \"eu\".into() }}.build().into(), name: \"main\".into() }}.build()"
             )
         ),
         "{code}"
     );
     assert!(code.contains(".set_size_gb(10i64)"), "{code}");
-    assert!(code.contains(".set_type(::std::env::var(\"TF_VAR_token\")"), "{code}");
-    assert!(code.contains("(\"id\", db.id().required())"), "{code}");
+    assert!(has(code, ".set_type(::adastra::Field::<Option<String>>::env(&mut graph, \"TF_VAR_token\"))"), "{code}");
+    assert!(has(code, "(\"id\", db.id().required())"), "{code}");
     assert!(code.contains("::exterra_adastra::import!(pub fake);\n"), "{code}");
     assert!(!g.build.contains("download"), "{}", g.build);
     assert!(
-        g
-            .build
-            .contains(
-                "::exterra_adastra::generate(::std::path::Path::new(\"providers/fake\"), \"fake\", &[\"fake_db_instance\", \"null_resource\"]).unwrap();"
-            ),
+        has(
+            &g.build,
+            "::exterra_adastra::generate(::std::path::Path::new(\"providers/fake\"), \"fake\", &[\"fake_db_instance\", \"null_resource\"]).unwrap();"
+        ),
         "{}",
         g.build
     );
     assert!(
-        code.contains(
+        has(
+            code,
             ".set_users(::adastra::Field::<FakeDbInstanceInputsUsers>::list([BuildFakeDbInstanceInputsUsers { login: \"admin\".into() }.build()]))"
         ),
         "{code}"
     );
-    assert!(code.contains("(\"id\", db.id().required())"), "{code}");
     assert!(
-        code.contains("todo!(\"null_resource.n.triggers.t: only references are translated: ${upper(var.name)}\")"),
+        has(code, "todo!(\"null_resource.n.triggers.t: only references are translated: ${upper(var.name)}\")"),
         "{code}"
     );
-    assert!(code.contains("(\"u\", \"${literal}\".into())"), "{code}");
+    assert!(has(code, "(\"u\", \"${literal}\".into())"), "{code}");
     assert!(
-        code.contains(
+        has(
+            code,
             &format!(
-                "BuildNullResource {{\n        id: ::adastra::NodeId::new(\"{}\"),\n        descriptor: \"null_resource.n\".into(),\n        provider: BuildNullResourceProvider {{}}.build().into(),\n    }}.build()",
+                "BuildNullResource {{ id: ::adastra::NodeId::new(\"{}\"), descriptor: \"null_resource.n\".into(), provider: BuildNullResourceProvider {{}}.build().into() }}.build()",
                 id("null_resource.n")
             )
         ),
         "{code}"
     );
-    assert!(code.contains(&format!("(::adastra::NodeId::new(\"{db}\"), \"fake_db_instance.db\")")), "{code}");
+    assert!(has(code, &format!("(::adastra::NodeId::new(\"{db}\"), \"fake_db_instance.db\")")), "{code}");
     assert!(!code.contains("many"), "{code}");
     for note in [
         "fake_db_instance.db.bogus: not in the schema; left out",
@@ -175,6 +178,15 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     ] {
         assert!(g.notes.iter().any(|n| n == note), "{note} not in {:?}", g.notes);
     }
+}
+
+fn has(code: &str, expected: &str) -> bool {
+    fn flat(s: &str) -> String {
+        let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        return s.replace(",)", ")").replace(",]", "]").replace(",}", "}").replace(",>", ">");
+    }
+
+    return flat(code).contains(&flat(expected));
 }
 
 #[tokio::test]
@@ -293,12 +305,19 @@ fn state_values_become_literals_without_secrets_or_empty_defaults() {
     let code = &g.code;
     assert!(!code.contains("hunter2") && !code.contains("s3cret"), "{code}");
     assert!(
-        code.contains(
-            ".set_password(::std::env::var(\"FAKE_DB_INSTANCE_DB_PASSWORD\").expect(\"set FAKE_DB_INSTANCE_DB_PASSWORD to the value of fake_db_instance.db.password\"))"
+        has(
+            code,
+            ".set_password(::adastra::Field::<Option<String>>::env(&mut graph, \"FAKE_DB_INSTANCE_DB_PASSWORD\"))"
         ),
         "{code}"
     );
-    assert!(code.contains(".set_secret(::std::env::var(\"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\")"), "{code}");
+    assert!(
+        has(
+            code,
+            ".set_secret(::adastra::Field::<Option<String>>::env(&mut graph, \"FAKE_DB_INSTANCE_DB_USERS_0_SECRET\"))"
+        ),
+        "{code}"
+    );
     assert!(
         g.notes.iter().any(|n| n == "fake_db_instance.db.password: read from $FAKE_DB_INSTANCE_DB_PASSWORD"),
         "{:?}",
@@ -306,7 +325,7 @@ fn state_values_become_literals_without_secrets_or_empty_defaults() {
     );
     assert!(code.contains(".set_size_gb(10i64)"), "{code}");
     assert!(
-        code.contains("BuildFakeDbInstanceProvider { region: todo!(\"provider fake.region is required\") }"),
+        has(code, "BuildFakeDbInstanceProvider { region: todo!(\"provider fake.region is required\") }"),
         "{code}"
     );
     assert!(!code.contains(".set_type(") && !code.contains(".set_labels(") && !code.contains("db-1"), "{code}");

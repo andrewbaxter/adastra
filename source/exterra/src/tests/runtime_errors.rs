@@ -72,8 +72,20 @@ async fn local_problems_are_reported_before_any_provider_runs() {
     assert!(unresolved.to_string().contains("provider configuration is not resolved"), "{unresolved}");
     let null_provider = t.create(&ctx(true, Value::Null), &inputs).await.unwrap_err();
     assert!(null_provider.to_string().contains("must be an object"), "{null_provider}");
-    let predicted = t.create(&ctx(true, Value::Unknown), &inputs).await.unwrap();
-    assert_eq!(predicted.provider_state, Value::Null, "a dry create predicts without the provider");
+    let no_plan_provider = t.create(&ctx(true, Value::Unknown), &inputs).await.unwrap_err();
+    assert!(no_plan_provider.to_string().contains("provider configuration is not resolved"), "{no_plan_provider}");
+    let predicted = t.plan(&ctx(true, Value::Unknown), None, &Value::from(inputs.clone())).await.unwrap();
+    assert_eq!(predicted.provider_state, Value::Null, "a plan without a provider configuration predicts");
+    assert_eq!(predicted.outputs["name"], Value::from("x"));
+    assert_eq!(predicted.outputs["id"], Value::Unknown);
+    let hidden = t.plan(&ctx(true, Value::Redacted(None)), None, &Value::from(inputs.clone())).await.unwrap();
+    assert_eq!(hidden.outputs["name"], Value::from("x"), "a redacted provider configuration simulates");
+    let mut secret = Value::from(inputs.clone());
+    secret["name"] = Value::Redacted(None);
+    let hidden = t.plan(&ctx(true, Value::object()), None, &secret).await.unwrap();
+    assert_eq!(hidden.outputs["name"], Value::Redacted(None), "a redacted input simulates");
+    let asked = t.plan(&ctx(true, Value::object()), None, &Value::from(inputs.clone())).await.unwrap_err();
+    assert!(asked.to_string().contains("/nonexistent/provider"), "a plan asks the provider: {asked}");
     let view = InstanceView {
         id: InstanceId(1),
         inputs: inputs.clone(),

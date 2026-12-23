@@ -115,23 +115,35 @@ pub fn compact(a: &Action) -> String {
         }).collect::<Vec<_>>().join(", ");
     };
     return match a {
-        Action::Create { node, descriptor, inputs, changes: cs, replaces: None, forced: false } if cs.is_empty() => {
+        Action::Create(CreateAction { node, descriptor, inputs, changes: cs, replaces: None, forced: false }) if
+            cs.is_empty() => {
             format!("create {} {}", who(node, descriptor), json(inputs))
         },
-        Action::Create { node, descriptor, inputs, changes: cs, replaces, forced } => {
-            let at = replaces.map(|i| i.to_string()).unwrap_or_default();
-            let forced = if *forced {
+        Action::Create(create) => {
+            let at = create.replaces.map(|i| i.to_string()).unwrap_or_default();
+            let forced = if create.forced {
                 " (forced)"
             } else {
                 ""
             };
-            format!("replace {}{at} {}; changed: {}{forced}", who(node, descriptor), json(inputs), changes(cs))
+            format!(
+                "replace {}{at} {}; changed: {}{forced}",
+                who(&create.node, &create.descriptor),
+                json(&create.inputs),
+                changes(&create.changes)
+            )
         },
-        Action::Update { node, descriptor, instance, inputs, changes: cs } => {
-            format!("update {}{instance} {}; changed: {}", who(node, descriptor), json(inputs), changes(cs))
+        Action::Update(update) => {
+            format!(
+                "update {}{} {}; changed: {}",
+                who(&update.node, &update.descriptor),
+                update.instance,
+                json(&update.inputs),
+                changes(&update.changes)
+            )
         },
-        Action::Delete { node, descriptor, instance } => format!("delete {}{instance}", who(node, descriptor)),
-        Action::Forget { node, descriptor } => format!("forget {}", who(node, descriptor)),
+        Action::Delete(del) => format!("delete {}{}", who(&del.node, &del.descriptor), del.instance),
+        Action::Forget(forget) => format!("forget {}", who(&forget.node, &forget.descriptor)),
     };
 }
 

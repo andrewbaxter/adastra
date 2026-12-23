@@ -719,9 +719,9 @@ dependencies = [
 
 [[package]]
 name = "exterra"
-version = "0.1.8"
+version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95f09b23d66674aa4c0ba876962f16ddb8c524e6070a6f64ae1858460c63fe1b"
+checksum = "b613ded970c79cca1ea8ff63439590bc691e628423eaf0167edcf7b84933f55b"
 dependencies = [
  "aargvark",
  "anyhow",
@@ -755,11 +755,15 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "exterra",
+ "prettyplease 0.3.0",
+ "proc-macro2",
+ "quote",
  "reqwest",
  "schemask_core",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "syn 3.0.10",
  "tokio",
  "zip",
 ]

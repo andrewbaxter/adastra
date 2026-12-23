@@ -19,36 +19,6 @@ use {
 pub const DATA_PREFIX: &str = "data.";
 pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
 
-fn canonical(v: &Value, out: &mut String) {
-    match v {
-        Value::Object(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, k) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String((*k).clone()).to_string());
-                out.push(':');
-                canonical(&m[*k], out);
-            }
-            out.push('}');
-        },
-        Value::Array(a) => {
-            out.push('[');
-            for (i, x) in a.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                canonical(x, out);
-            }
-            out.push(']');
-        },
-        other => out.push_str(&other.to_string()),
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Field<'a> {
     pub computed: bool,
@@ -220,6 +190,84 @@ pub struct ResourceDescription {
 
 impl ResourceDescription {
     pub fn hash(&self) -> String {
+        fn skeleton(maskoid: &Maskoid) -> Value {
+            let fl = flags(maskoid).unwrap_or_default();
+            let mut out = serde_json::Map::new();
+            out.insert("kind".to_string(), Value::String(kind(maskoid).to_string()));
+            for (
+                name,
+                on,
+            ) in [("sensitive", fl.sensitive), ("write_only", fl.write_only), ("computed", fl.computed)] {
+                if on {
+                    out.insert(name.to_string(), Value::Bool(true));
+                }
+            }
+            let fields = |fs: &std::collections::BTreeMap<String, schemask_core::v1::MaskoidField>| -> Value {
+                return Value::Object(fs.iter().map(|(k, f)| (k.clone(), skeleton(&f.maskoid))).collect());
+            };
+            match maskoid {
+                Maskoid::Any(_) |
+                Maskoid::Null(_) |
+                Maskoid::Bool(_) |
+                Maskoid::Int(_) |
+                Maskoid::Float(_) |
+                Maskoid::String(_) => {
+                },
+                Maskoid::ConstString(c) => {
+                    out.insert("value".to_string(), Value::String(c.value.clone()));
+                },
+                Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                    out.insert("element".to_string(), skeleton(&e.element));
+                },
+                Maskoid::Record(r) => {
+                    out.insert("fields".to_string(), fields(&r.fields));
+                },
+                Maskoid::TaggedUnion(t) => {
+                    out.insert("variants".to_string(), fields(&t.variants));
+                },
+                Maskoid::Tuple(t) => {
+                    out.insert(
+                        "elements".to_string(),
+                        Value::Array(t.elements.iter().map(|e| skeleton(&e.maskoid)).collect()),
+                    );
+                },
+                Maskoid::Ref(r) => {
+                    out.insert("name".to_string(), Value::String(r.name.clone()));
+                },
+            }
+            return Value::Object(out);
+        }
+
+        fn canonical(v: &Value, out: &mut String) {
+            match v {
+                Value::Object(m) => {
+                    let mut keys: Vec<&String> = m.keys().collect();
+                    keys.sort();
+                    out.push('{');
+                    for (i, k) in keys.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        out.push_str(&Value::String((*k).clone()).to_string());
+                        out.push(':');
+                        canonical(&m[*k], out);
+                    }
+                    out.push('}');
+                },
+                Value::Array(a) => {
+                    out.push('[');
+                    for (i, x) in a.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        canonical(x, out);
+                    }
+                    out.push(']');
+                },
+                other => out.push_str(&other.to_string()),
+            }
+        }
+
         let v = serde_json::json!({
             "resource_type": self.resource_type,
             "provider": skeleton(&self.provider),
@@ -236,6 +284,52 @@ impl ResourceDescription {
     }
 
     pub fn schema(&self) -> Result<Schema, SchemaError> {
+        fn walk_sensitive(
+            maskoid: &Maskoid,
+            prefix: &mut Pattern,
+            out: &mut Vec<Pattern>,
+        ) -> Result<(), SchemaError> {
+            let fl = flags(maskoid).map_err(|e| SchemaError(format!("{prefix}: {e}")))?;
+            if (fl.sensitive || fl.write_only) && prefix.len() > 0 {
+                out.push(prefix.clone());
+                return Ok(());
+            }
+            match maskoid {
+                Maskoid::Any(_) |
+                Maskoid::Null(_) |
+                Maskoid::Bool(_) |
+                Maskoid::Int(_) |
+                Maskoid::Float(_) |
+                Maskoid::String(_) |
+                Maskoid::ConstString(_) => {
+                },
+                Maskoid::Option(e) => walk_sensitive(&e.element, prefix, out)?,
+                Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                    prefix.0.push(PatSeg::Any);
+                    walk_sensitive(&e.element, prefix, out)?;
+                    prefix.0.pop();
+                },
+                Maskoid::Record(r) => {
+                    for (name, f) in &r.fields {
+                        prefix.0.push(PatSeg::Key(name.clone()));
+                        walk_sensitive(&f.maskoid, prefix, out)?;
+                        prefix.0.pop();
+                    }
+                },
+                Maskoid::Tuple(t) => {
+                    for (i, f) in t.elements.iter().enumerate() {
+                        prefix.0.push(PatSeg::Index(i));
+                        walk_sensitive(&f.maskoid, prefix, out)?;
+                        prefix.0.pop();
+                    }
+                },
+                Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => {
+                    return Err(SchemaError(format!("{prefix}: {} shapes are not supported", kind(maskoid))));
+                },
+            }
+            return Ok(());
+        }
+
         let policy = if self.is_data_source() {
             ChangePolicy::Replace
         } else {
@@ -284,122 +378,9 @@ impl fmt::Display for SchemaError {
 
 impl std::error::Error for SchemaError { }
 
-pub fn shape(maskoid: &Maskoid) -> String {
-    return match maskoid {
-        Maskoid::Any(_) => "any JSON".to_string(),
-        Maskoid::Null(_) => "null".to_string(),
-        Maskoid::Bool(_) => "bool".to_string(),
-        Maskoid::Int(_) => "int".to_string(),
-        Maskoid::Float(_) => "float".to_string(),
-        Maskoid::String(_) => "string".to_string(),
-        Maskoid::ConstString(c) => format!("{:?}", c.value),
-        Maskoid::Option(e) => format!("optional {}", shape(&e.element)),
-        Maskoid::List(e) => format!("list of {}", shape(&e.element)),
-        Maskoid::Set(e) => format!("set of {}", shape(&e.element)),
-        Maskoid::StringMap(e) => format!("map of string to {}", shape(&e.element)),
-        Maskoid::Record(r) => {
-            format!("object {{{}}}", r.fields.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
-        },
-        Maskoid::Tuple(t) => {
-            format!("tuple ({})", t.elements.iter().map(|e| shape(&e.maskoid)).collect::<Vec<_>>().join(", "))
-        },
-        Maskoid::Ref(r) => format!("reference to {}", r.name),
-        Maskoid::TaggedUnion(t) => {
-            format!("one of {}", t.variants.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
-        },
-    };
-}
-
-fn skeleton(maskoid: &Maskoid) -> Value {
-    let fl = flags(maskoid).unwrap_or_default();
-    let mut out = serde_json::Map::new();
-    out.insert("kind".to_string(), Value::String(kind(maskoid).to_string()));
-    for (name, on) in [("sensitive", fl.sensitive), ("write_only", fl.write_only), ("computed", fl.computed)] {
-        if on {
-            out.insert(name.to_string(), Value::Bool(true));
-        }
-    }
-    let fields = |fs: &std::collections::BTreeMap<String, schemask_core::v1::MaskoidField>| -> Value {
-        return Value::Object(fs.iter().map(|(k, f)| (k.clone(), skeleton(&f.maskoid))).collect());
-    };
-    match maskoid {
-        Maskoid::Any(_) |
-        Maskoid::Null(_) |
-        Maskoid::Bool(_) |
-        Maskoid::Int(_) |
-        Maskoid::Float(_) |
-        Maskoid::String(_) => {
-        },
-        Maskoid::ConstString(c) => {
-            out.insert("value".to_string(), Value::String(c.value.clone()));
-        },
-        Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
-            out.insert("element".to_string(), skeleton(&e.element));
-        },
-        Maskoid::Record(r) => {
-            out.insert("fields".to_string(), fields(&r.fields));
-        },
-        Maskoid::TaggedUnion(t) => {
-            out.insert("variants".to_string(), fields(&t.variants));
-        },
-        Maskoid::Tuple(t) => {
-            out.insert(
-                "elements".to_string(),
-                Value::Array(t.elements.iter().map(|e| skeleton(&e.maskoid)).collect()),
-            );
-        },
-        Maskoid::Ref(r) => {
-            out.insert("name".to_string(), Value::String(r.name.clone()));
-        },
-    }
-    return Value::Object(out);
-}
-
 pub fn unwrap_option(maskoid: &Maskoid) -> &Maskoid {
     return match maskoid {
         Maskoid::Option(e) => unwrap_option(&e.element),
         other => other,
     };
-}
-
-fn walk_sensitive(maskoid: &Maskoid, prefix: &mut Pattern, out: &mut Vec<Pattern>) -> Result<(), SchemaError> {
-    let fl = flags(maskoid).map_err(|e| SchemaError(format!("{prefix}: {e}")))?;
-    if (fl.sensitive || fl.write_only) && prefix.len() > 0 {
-        out.push(prefix.clone());
-        return Ok(());
-    }
-    match maskoid {
-        Maskoid::Any(_) |
-        Maskoid::Null(_) |
-        Maskoid::Bool(_) |
-        Maskoid::Int(_) |
-        Maskoid::Float(_) |
-        Maskoid::String(_) |
-        Maskoid::ConstString(_) => {
-        },
-        Maskoid::Option(e) => walk_sensitive(&e.element, prefix, out)?,
-        Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
-            prefix.0.push(PatSeg::Any);
-            walk_sensitive(&e.element, prefix, out)?;
-            prefix.0.pop();
-        },
-        Maskoid::Record(r) => {
-            for (name, f) in &r.fields {
-                prefix.0.push(PatSeg::Key(name.clone()));
-                walk_sensitive(&f.maskoid, prefix, out)?;
-                prefix.0.pop();
-            }
-        },
-        Maskoid::Tuple(t) => {
-            for (i, f) in t.elements.iter().enumerate() {
-                prefix.0.push(PatSeg::Index(i));
-                walk_sensitive(&f.maskoid, prefix, out)?;
-                prefix.0.pop();
-            }
-        },
-        Maskoid::Ref(_) | Maskoid::TaggedUnion(_) => {
-            return Err(SchemaError(format!("{prefix}: {} shapes are not supported", kind(maskoid))));
-        },
-    }
-    return Ok(());
 }

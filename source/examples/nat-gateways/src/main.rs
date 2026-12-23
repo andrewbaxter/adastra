@@ -170,26 +170,27 @@ use {
 
 exterra_adastra::import!(google);
 
-const PROJECT: &str = "my-project";
-const REGION: &str = "us-central1";
-const SUBNET: &str = "10.20.0.0/24";
 const ZONES: [&str; 3] = ["us-central1-a", "us-central1-b", "us-central1-c"];
 
-fn boot_disk(image: &str) -> Field<Vec<GoogleComputeInstanceInputsBootDisk>> {
-    return Field::list(
-        [
-            BuildGoogleComputeInstanceInputsBootDisk {}
-                .build()
-                .set_initialize_params(
-                    Field::list(
-                        [BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image)],
-                    ),
-                ),
-        ],
-    );
-}
-
 fn graph(image: &str) -> Graph {
+    const PROJECT: &str = "my-project";
+    const REGION: &str = "us-central1";
+    const SUBNET: &str = "10.20.0.0/24";
+
+    fn boot_disk(image: &str) -> Field<Vec<GoogleComputeInstanceInputsBootDisk>> {
+        return Field::list(
+            [
+                BuildGoogleComputeInstanceInputsBootDisk {}
+                    .build()
+                    .set_initialize_params(
+                        Field::list(
+                            [BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image)],
+                        ),
+                    ),
+            ],
+        );
+    }
+
     let provider: Field<GoogleProvider> =
         BuildGoogleProvider {}.build().set_project(PROJECT).set_region(REGION).into();
     let mut graph = Graph::new();

@@ -8,7 +8,7 @@ use {
 
 #[test]
 fn diffs_render_as_signed_trees() {
-    let report = DiffReport { actions: vec![Action::Create {
+    let report = DiffReport { actions: vec![Action::Create(CreateAction {
         node: NodeId::new("net"),
         descriptor: "vpc network".into(),
         inputs: Value::Object(
@@ -24,7 +24,7 @@ fn diffs_render_as_signed_trees() {
         changes: vec![],
         replaces: None,
         forced: false,
-    }, Action::Update {
+    }), Action::Update(UpdateAction {
         node: NodeId::new("vm"),
         descriptor: "compute instance".into(),
         instance: InstanceId(2),
@@ -46,11 +46,11 @@ fn diffs_render_as_signed_trees() {
             sensitive: false,
         }, Change {
             path: Path::from(["template", "env", "token"]),
-            before: Some(Value::Redacted(Hash(String::new()))),
-            after: Some(Value::Redacted(Hash(String::new()))),
+            before: Some(Value::Redacted(None)),
+            after: Some(Value::Redacted(None)),
             sensitive: true,
         }],
-    }, Action::Create {
+    }), Action::Create(CreateAction {
         node: NodeId::new("w"),
         descriptor: "worker".into(),
         inputs: Value::Null,
@@ -64,14 +64,14 @@ fn diffs_render_as_signed_trees() {
         }],
         replaces: Some(InstanceId(3)),
         forced: true,
-    }, Action::Delete {
+    }), Action::Delete(DeleteAction {
         node: NodeId::new("disk"),
         descriptor: String::new(),
         instance: InstanceId(4),
-    }, Action::Forget {
+    }), Action::Forget(ForgetAction {
         node: NodeId::new("old"),
         descriptor: "old thing".into(),
-    }] };
+    })] };
     let expected = r#"+ vpc network (net): create
 +     cidr: "10.0.0.0/16"
 +     disks:

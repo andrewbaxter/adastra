@@ -286,7 +286,7 @@ async fn delete_before_create_under_create_before_delete_dependent_is_a_cycle() 
     let err = r.unwrap_err();
     assert!(matches!(err, ApplyError::Cycle(_)), "{err}");
     assert!(cloud.take_log().is_empty(), "nothing should have been touched");
-    assert!(events.iter().any(|e| matches!(e, Event::Restored { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Restored(_))));
     assert_eq!(state, before);
 }
 
@@ -305,7 +305,7 @@ async fn descriptor_changes_are_free_and_recorded() {
     }), &mut state, &reg).await;
     assert_eq!(r.unwrap(), Report::default());
     assert_eq!(state.node(&NodeId::new("vm")).unwrap().def.descriptor, "new");
-    assert!(!events.iter().any(|e| matches!(e, Event::Planned { .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, Event::Planned(_))), "{events:?}");
 }
 
 #[tokio::test]
@@ -343,6 +343,70 @@ async fn empty_graph_tears_down_in_reverse_holding_order() {
     });
     assert_eq!(cloud.take_log(), vec!["delete c-3", "delete b-2", "delete a-1"]);
     assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn env_fields_are_expiring_nodes_that_report_missing_variables_together() {
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_STRING", "s3cret-one");
+        std::env::set_var("ADASTRA_TEST_ENV_LIST", "[1, 2]");
+    }
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mk = || {
+        let mut g = Graph::new();
+        let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_STRING");
+        let list = Field::<Vec<i64>>::env(&mut g, "ADASTRA_TEST_ENV_LIST");
+        g.add_root(
+            NodeDef::new(NodeId::new("vm"), "vm", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))]))
+                .input::<String>("text", text)
+                .input::<Vec<i64>>("list", list),
+        );
+        return g;
+    };
+    if cfg!(feature = "redact-env") {
+        let lines: Vec<String> =
+            diff(&mk(), &State::new(), &reg).await.unwrap().actions.iter().map(compact).collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("create vm") && l.contains("\"$redacted\":true") && !l.contains("s3cret")),
+            "{lines:?}"
+        );
+        return;
+    }
+    let mut state = State::new();
+    let report = run(&mk(), &mut state, &reg).await.unwrap();
+    assert_eq!(report.created, 3);
+    assert_eq!(cloud.take_log(), vec![r#"create vm {"list":[1,2],"size":1,"text":"s3cret-one"}"#]);
+    let inputs = serde_json::to_string(&state.current(&NodeId::new("vm")).unwrap().inputs).unwrap();
+    assert!(!inputs.contains("s3cret") && inputs.contains("$expired"), "the value is stored as a hash only: {inputs}");
+    assert_eq!(state.current(&NodeId::new("env").child("ADASTRA_TEST_ENV_STRING")).unwrap().outputs, json!({ }));
+    assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty());
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_STRING", "s3cret-two");
+    }
+    let lines: Vec<String> = diff(&mk(), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(lines.iter().any(|l| l.starts_with("replace vm")), "a rotated variable dirties the reader: {lines:?}");
+    unsafe {
+        std::env::remove_var("ADASTRA_TEST_ENV_STRING");
+        std::env::set_var("ADASTRA_TEST_ENV_LIST", "nonsense");
+    }
+    let err = diff(&mk(), &state, &reg).await.unwrap_err();
+    let ApplyError::Failures(f) = &err else {
+        panic!("{err}");
+    };
+    let text = err.to_string();
+    assert!(text.contains("ADASTRA_TEST_ENV_STRING is not set"), "{text}");
+    assert!(text.contains("ADASTRA_TEST_ENV_LIST is not JSON"), "{text}");
+    assert_eq!(f.errors.len(), 2);
+    assert_eq!(f.blocked, vec![NodeId::new("vm")]);
+    let err = diff(&mk(), &State::new(), &reg).await.unwrap_err();
+    let ApplyError::Failures(f) = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(f.errors.len(), 2, "fresh variables fail to plan on their own: {err}");
+    assert_eq!(f.blocked, vec![NodeId::new("vm")]);
 }
 
 #[tokio::test]
@@ -544,14 +608,14 @@ async fn failed_create_leaves_consistent_state_and_resumes() {
     cloud.fail_once("create vm");
     let (r, events) = run_collect(&mk("b"), &mut state, &reg).await;
     let err = r.unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op(OpFailure { action: Op::Create, .. })), "{err}");
     let net = state.node(&NodeId::new("net")).unwrap();
     assert_eq!(net.current.as_ref().unwrap().outputs["id"], json!("net-3"));
     assert_eq!(net.previous.len(), 1);
     let vm = state.node(&NodeId::new("vm")).unwrap();
     assert_eq!(vm.current.as_ref().unwrap().outputs["id"], json!("vm-2"));
     assert!(vm.previous.is_empty());
-    assert!(events.iter().any(|e| matches!(e, Event::Restored { node, .. } if node.to_string() == "vm")));
+    assert!(events.iter().any(|e| matches!(e, Event:: Restored(restored) if restored.node.to_string() == "vm")));
     cloud.take_log();
     let mut state = reload(&state);
     let report = run(&mk("b"), &mut state, &reg).await.unwrap();
@@ -796,7 +860,7 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
         cloud.take_log(),
         vec![r#"create cred {"scope":"gke"}"#, r#"create vm {"token":"tok-1-0"}"#, "delete cred-1"]
     );
-    assert!(events.iter().any(|e| matches!(e, Event::Demanded { node, .. } if node.to_string() == "cred")));
+    assert!(events.iter().any(|e| matches!(e, Event:: Demanded(demanded) if demanded.node.to_string() == "cred")));
     let cred = state.node(&NodeId::new("cred")).unwrap();
     assert!(cred.current.is_none());
     assert_eq!(cred.last_inputs, Some(json!({
@@ -806,10 +870,10 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
     assert!(!text.contains("tok-"), "{text}");
     assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].expired().is_some());
     let created_vm = events.iter().find_map(|e| match e {
-        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
+        Event::Created(created) if created.node.to_string() == "vm" => Some(created.inputs.clone()),
         _ => None,
     }).unwrap();
-    assert_eq!(created_vm, Value::Object([("token".to_string(), Value::Redacted(Hash(String::new())))].into()));
+    assert_eq!(created_vm, Value::Object([("token".to_string(), Value::Redacted(None))].into()));
     let mut state = reload(&state);
     assert_eq!(run(&graph, &mut state, &reg).await.unwrap(), Report::default());
     assert!(cloud.take_log().is_empty());

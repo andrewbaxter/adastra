@@ -14,7 +14,7 @@ async fn a_failure_in_a_parallel_batch_commits_the_rest_and_reports_the_error() 
     cloud.fail_once("create b");
     let mut state = State::new();
     let err = apply_with(&g, &mut state, &reg, &Options::default().parallelism(3)).await.unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op(OpFailure { action: Op::Create, .. })), "{err}");
     assert!(state.current(&NodeId::new("a")).is_some());
     assert!(state.current(&NodeId::new("b")).is_none());
     assert!(state.current(&NodeId::new("c")).is_some());
@@ -46,10 +46,10 @@ async fn an_input_change_no_policy_covers_is_an_error() {
     let mut state = State::new();
     run(&mk("a"), &mut state, &reg).await.unwrap();
     let err = run(&mk("b"), &mut state, &reg).await.unwrap_err();
-    assert!(matches!(&err, ApplyError::NoPolicy {
-        node,
-        path
-    } if * node == NodeId:: new("b") && * path == Path:: from("name")), "{err}");
+    assert!(
+        matches!(&err, ApplyError:: NoPolicy(e) if e.node == NodeId:: new("b") && e.path == Path:: from("name")),
+        "{err}"
+    );
 }
 
 async fn apply_with(graph: &Graph, state: &mut State, reg: &Registry, opts: &Options) -> Result<Report, ApplyError> {
@@ -190,13 +190,13 @@ async fn diff_changes_carry_typed_nested_paths_with_before_and_after() {
             "new": "z"
         }
     }), "hunter3")), &state, &reg).await.unwrap();
-    let [Action::Update { changes, .. }] = report.actions.as_slice() else {
+    let [Action::Update(update)] = report.actions.as_slice() else {
         panic!("{report:?}");
     };
-    assert_eq!(changes, &vec![Change {
+    assert_eq!(&update.changes, &vec![Change {
         path: Path::from(["auth", "password"]),
-        before: Some(Value::Redacted(Hash(String::new()))),
-        after: Some(Value::Redacted(Hash(String::new()))),
+        before: Some(Value::Redacted(None)),
+        after: Some(Value::Redacted(None)),
         sensitive: true,
     }, Change {
         path: Path::from(["spec", "labels", "new"]),
@@ -234,10 +234,15 @@ async fn diff_fails_on_a_reference_to_an_output_that_does_not_exist() {
                 ),
             );
     let res = diff(&g, &state, &reg).await;
-    assert!(matches!(&res, Err(ApplyError::OutputMissing {
-        node,
-        path
-    }) if * node == NodeId:: new("net") && * path == Path:: from("no_such_output")), "{res:?}");
+    assert!(
+        matches!(
+            &res,
+            Err(
+                ApplyError::OutputMissing(e)
+            ) if e.node == NodeId:: new("net") && e.path == Path:: from("no_such_output")
+        ),
+        "{res:?}"
+    );
 }
 
 async fn diff_lines(graph: &Graph, state: &State, reg: &Registry) -> Vec<String> {
@@ -571,14 +576,21 @@ async fn forced_replace_replaces_an_unchanged_node_and_cascades_by_policy() {
         deleted: 2,
         ..Default::default()
     });
-    assert!(events.iter().any(|e| matches!(e, Event::Planned {
-        node,
-        plan,
-        ..
-    } if node.to_string() == "net" && * plan == Intent:: Replace {
-        forced: true,
-        reason: None
-    })));
+    assert!(
+        events
+            .iter()
+            .any(
+                |e| matches!(
+                    e,
+                    Event:: Planned(
+                        planned
+                    ) if planned.node.to_string() == "net" && planned.plan == Intent:: Replace(ReplaceIntent {
+                        forced: true,
+                        reason: None
+                    })
+                )
+            )
+    );
     assert_eq!(state.current(&NodeId::new("net")).unwrap().outputs["id"], json!("net-3"));
     assert_eq!(state.current(&NodeId::new("vm")).unwrap().inputs["net"], json!("net-3"));
     assert!(
@@ -643,7 +655,9 @@ async fn ids_are_structural_and_states_migrate_from_version_two() {
     run(&Graph::new().root_node(thing("vm", 1)), &mut state, &reg).await.unwrap();
     let mut older = state.to_json();
     older["version"] = json!(STATE_VERSION - 1);
-    assert!(matches!(State::from_json(older), Err(ApplyError::Version(_, STATE_VERSION))));
+    assert!(
+        matches!(State::from_json(older), Err(ApplyError::Version(VersionError { supported: STATE_VERSION, .. })))
+    );
 }
 
 async fn import(
@@ -692,8 +706,8 @@ async fn import_adopts_a_resource_and_apply_reconciles_it() {
     }]);
     let entries = events.entries();
     assert_eq!(entries.len(), 2);
-    assert!(matches!(entries[0], (Event::Started { action: Op::Import, .. }, 1)));
-    assert!(matches!(entries[1], (Event::Imported { .. }, 0)));
+    assert!(matches!(entries[0], (Event::Started(StartedEvent { action: Op::Import, .. }), 1)));
+    assert!(matches!(entries[1], (Event::Imported(_), 0)));
     assert_eq!(
         diff_lines(&g, &state, &reg).await,
         vec![r#"update vm (vm)#2 {"image":"a","net":"net-1","size":1}; changed: size: 3 -> 1"#]
@@ -824,11 +838,11 @@ async fn partial_create_is_recorded_and_replaced_next_time() {
     let g = Graph::new().root_node(thing("vm", 1));
     cloud.fail_once("partial create vm");
     let err = run(&g, &mut state, &reg).await.unwrap_err();
-    assert!(matches!(err, ApplyError::Op {
+    assert!(matches!(err, ApplyError::Op(OpFailure {
         action: Op::Create,
         source: OpError::Failed(_),
         ..
-    }), "{err}");
+    })), "{err}");
     let cur = state.current(&NodeId::new("vm")).unwrap();
     assert!(cur.partial);
     assert_eq!(cur.outputs["id"], json!("vm-1"));
@@ -869,6 +883,49 @@ async fn partial_update_keeps_old_inputs_and_retries() {
     });
     assert_eq!(cloud.take_log(), vec![r#"update vm {"size":2}"#]);
     assert_eq!(state.current(&NodeId::new("vm")).unwrap().inputs["size"], json!(2));
+}
+
+#[tokio::test]
+async fn redacted_inputs_plan_as_unchanged() {
+    let cloud = Cloud::new();
+    let mut reg = Registry::new();
+    reg
+        .register_untyped(
+            TypeId::new("db"),
+            Mock::new(
+                &cloud,
+                Schema::new().input(Pattern::root(), ChangePolicy::Replace).sensitive_input("password"),
+            ),
+        )
+        .unwrap();
+    let db = |name: &str, pw: Expr| {
+        return NodeDef::new(
+            NodeId::new("db"),
+            "db",
+            TypeId::new("db"),
+            Expr::map([("name", Expr::lit(name)), ("password", pw)]),
+        );
+    };
+    let mut state = State::new();
+    run(&Graph::new().root_node(db("main", Expr::lit("hunter2"))), &mut state, &reg).await.unwrap();
+    let hidden = Graph::new().root_node(db("main", Expr::redacted()));
+    assert!(diff(&hidden, &state, &reg).await.unwrap().is_empty());
+    let public = sanitize(&state, &reg).unwrap();
+    assert!(diff(&hidden, &public, &reg).await.unwrap().is_empty());
+    let renamed = Graph::new().root_node(db("other", Expr::redacted()));
+    let lines = diff_lines(&renamed, &public, &reg).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("replace db (db)#1 "), "{}", lines[0]);
+    assert!(lines[0].contains(r#""password":{"$redacted":true}"#), "{}", lines[0]);
+    assert!(lines[0].contains("name: \"main\" -> \"other\"") && !lines[0].contains("password:"), "{}", lines[0]);
+    let fresh = diff(&hidden, &State::new(), &reg).await.unwrap();
+    assert!(
+        matches!(&fresh.actions[0], Action:: Create(create) if create.inputs["password"] == Value:: Redacted(None)),
+        "{fresh:?}"
+    );
+    assert_eq!(run(&hidden, &mut state, &reg).await.unwrap(), Report::default());
+    let err = run(&hidden, &mut State::new(), &reg).await.unwrap_err();
+    assert!(matches!(err, ApplyError::Op(_)), "{err:?}");
 }
 
 async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {
@@ -929,12 +986,12 @@ async fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
         drifted: 1,
         ..Default::default()
     });
-    assert!(events.contains(&Event::Refreshed {
+    assert!(events.contains(&Event::Refreshed(RefreshedEvent {
         node: NodeId::new("vm"),
         descriptor: "vm".into(),
         instance: InstanceId(2),
         drifted: true
-    }));
+    })));
     assert_eq!(state.current(&NodeId::new("vm")).unwrap().inputs["size"], json!(5));
     assert_eq!(state.current(&NodeId::new("vm")).unwrap().outputs["size"], json!(5));
     cloud.take_log();
@@ -1138,7 +1195,7 @@ async fn sanitized_state_hides_secrets_but_still_diffs() {
     assert_eq!(lines.len(), 2);
     assert_eq!(
         lines[0],
-        r#"replace db (db)#1 {"name":"main","password":{"$redacted":""}}; changed: password: {"$redacted":""} -> {"$redacted":""}"#
+        r#"replace db (db)#1 {"name":"main","password":{"$redacted":true}}; changed: password: {"$redacted":true} -> {"$redacted":true}"#
     );
     assert!(cloud.take_log().len() == 1, "only the initial create");
     let again = reload(&public);
@@ -1186,9 +1243,9 @@ async fn the_log_sees_each_completion_as_it_happens_with_in_progress_counts() {
         let seen = seen.clone();
         Log::new(move |e, n| {
             let kind = match e {
-                Event::Started { .. } => "start",
-                Event::Created { .. } => "done",
-                Event::Failed { .. } => "fail",
+                Event::Started(_) => "start",
+                Event::Created(_) => "done",
+                Event::Failed(_) => "fail",
                 _ => return,
             };
             let mut seen = seen.lock().unwrap();
@@ -1201,7 +1258,7 @@ async fn the_log_sees_each_completion_as_it_happens_with_in_progress_counts() {
     };
     let err =
         apply_with(&g, &mut State::new(), &reg, &Options::default().parallelism(3).log(log)).await.unwrap_err();
-    assert!(matches!(err, ApplyError::Op { action: Op::Create, .. }), "{err}");
+    assert!(matches!(err, ApplyError::Op(OpFailure { action: Op::Create, .. })), "{err}");
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[..3], [("start a".to_string(), 1), ("start b".to_string(), 2), ("start c".to_string(), 3)]);
     let mut middle: Vec<&str> = seen[3 .. 5].iter().map(|(s, _)| s.as_str()).collect();
@@ -1242,8 +1299,9 @@ async fn update_refused_by_provider_escalates_to_replacement() {
             .any(
                 |e| matches!(
                     e,
-                    Event::Planned { plan: Intent::Replace { reason: Some(r), .. }, .. }
-                    if r.starts_with("provider")
+                    Event:: Planned(
+                        PlannedEvent { plan: Intent::Replace(ReplaceIntent { reason: Some(r), .. }), .. }
+                    ) if r.starts_with("provider")
                 )
             )
     );

@@ -13,6 +13,7 @@ workspace = true
 app = ["dep:aargvark", "dep:tokio"]
 gcs = ["dep:reqwest", "reqwest/form"]
 s3 = ["dep:hmac", "dep:reqwest"]
+redact-env = []
 
 [dependencies]
 aargvark = { version = "0.13", optional = true }

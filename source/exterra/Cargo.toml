@@ -19,12 +19,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemask_core = "0.2.1"
 sha2 = "0.11"
-exterra = "0.1.8"
+exterra = "0.1.10"
 tokio = { version = "1", features = ["fs", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+proc-macro2 = "1"
+quote = "1"
+prettyplease = "0.3"
+syn = { version = "3", features = ["full"] }
 
 [[bin]]
 name = "exterra-adastra-download"

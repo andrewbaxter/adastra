@@ -69,25 +69,37 @@ pub enum Error {
         #[from]
         ApplyError,
     ),
-    #[error("operations failed: {count}")]
-    Failed {
-        count: usize,
-    },
-    #[error("{source}; the state was written to {} instead", .fallback.display())]
-    Saved {
-        fallback: std::path::PathBuf,
-        source: StoreError,
-    },
+    #[error(transparent)]
+    Failed(Failures),
+    #[error(transparent)]
+    Saved(FallbackSave),
     #[error(transparent)]
     Store(
         #[from]
         StoreError,
     ),
-    #[error("{source}; writing a copy of the state also failed ({attempts}), so this run's state changes are lost")]
-    Unsaved {
-        attempts: String,
-        source: StoreError,
-    },
+    #[error(transparent)]
+    Unsaved(LostState),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("operations failed: {count}")]
+pub struct Failures {
+    pub count: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{source}; the state was written to {} instead", .fallback.display())]
+pub struct FallbackSave {
+    pub fallback: std::path::PathBuf,
+    pub source: StoreError,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{source}; writing a copy of the state also failed ({attempts}), so this run's state changes are lost")]
+pub struct LostState {
+    pub attempts: String,
+    pub source: StoreError,
 }
 
 pub async fn run(
@@ -139,16 +151,17 @@ pub async fn run(
         options.log = Log::new({
             let failures = failures.clone();
             move |event, running| {
-                if let Event::Failed { node, descriptor, action, instance, error } = event {
+                if let Event::Failed(failed) = event {
                     failures
                         .lock()
                         .unwrap()
                         .push(
                             Kind::Failure,
                             format!(
-                                "{}: {action} failed: {}",
-                                who(node, descriptor, *instance),
-                                error.replace('\n', "\n    ")
+                                "{}: {} failed: {}",
+                                who(&failed.node, &failed.descriptor, failed.instance),
+                                failed.action,
+                                failed.error.replace('\n', "\n    ")
                             ),
                         );
                 }
@@ -212,14 +225,14 @@ pub async fn run(
                     }
                 }
                 Err(match fallback {
-                    Some(fallback) => Error::Saved {
+                    Some(fallback) => Error::Saved(FallbackSave {
                         fallback: fallback,
                         source: source,
-                    },
-                    None => Error::Unsaved {
+                    }),
+                    None => Error::Unsaved(LostState {
                         attempts: attempts.join("; "),
                         source: source,
-                    },
+                    }),
                 })
             },
         };
@@ -233,7 +246,7 @@ pub async fn run(
                 println!("{summary}");
                 Ok(())
             },
-            Err(_) if !failures.0.is_empty() => Err(Error::Failed { count: failures.0.len() }),
+            Err(_) if !failures.0.is_empty() => Err(Error::Failed(Failures { count: failures.0.len() })),
             Err(e) => Err(Error::Apply(e)),
         };
         return match (result, saved) {

@@ -60,6 +60,82 @@ async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_ar
 }
 
 #[tokio::test]
+async fn dry_runs_gather_failures_and_report_what_they_blocked() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut g = Graph::new();
+    let a = inline!(&mut g, NodeId::new("a"), "a", (x: i64 = 1) -> {
+        y: i64
+    } {
+        return Err(OpError::Failed(format!("a cannot compute {x}")));
+    });
+    let b = inline!(&mut g, NodeId::new("b"), "b", (x: i64 = 2) -> {
+        y: i64
+    } {
+        return Err(OpError::Failed(format!("b cannot compute {x}")));
+    });
+    g.add_root(
+        NodeDef::new(NodeId::new("reader"), "reader", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))]))
+            .input::<i64>("a", a.y())
+            .input::<i64>("b", b.y()),
+    );
+    g.add_root(
+        NodeDef::new(NodeId::new("alone"), "alone", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))])),
+    );
+    let err = diff(&g, &State::new(), &reg).await.unwrap_err();
+    let ApplyError::Failures(f) = &err else {
+        panic!("{err}");
+    };
+    let text = err.to_string();
+    assert!(text.contains("a cannot compute 1") && text.contains("b cannot compute 2"), "{text}");
+    assert_eq!(f.errors.len(), 2);
+    assert_eq!(f.blocked, vec![NodeId::new("reader")]);
+    let diffs = cloud.take_diffs();
+    assert!(diffs.iter().any(|l| l.starts_with("diff-create alone")), "independent work is still planned: {diffs:?}");
+    assert!(!diffs.iter().any(|l| l.starts_with("diff-create reader")), "{diffs:?}");
+    let mut state = State::new();
+    let err = run(&g, &mut state, &reg).await.unwrap_err();
+    assert!(matches!(err, ApplyError::Op(_)), "applies still halt at the first failure: {err}");
+}
+
+#[tokio::test]
+async fn expiring_inline_outputs_are_recomputed_on_every_run() {
+    static COUNTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mk = || {
+        let mut g = Graph::new();
+        let tick = inline!(&mut g, NodeId::new("tick"), "tick", (base: i64 = 10) -> {
+            #[expiring] now: i64
+        } {
+            return Ok(Outputs { now: base + COUNTER.load(Ordering::SeqCst) });
+        });
+        g.add_root(
+            NodeDef::new(
+                NodeId::new("vm"),
+                "vm",
+                TypeId::new("thing"),
+                Expr::map([("size", Expr::lit(1))]),
+            ).input::<i64>("now", tick.now()),
+        );
+        return g;
+    };
+    let mut state = State::new();
+    run(&mk(), &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"create vm {"now":11,"size":1}"#]);
+    assert!(
+        state.current(&NodeId::new("tick")).unwrap().outputs.get("now").is_none(),
+        "expiring outputs are not stored"
+    );
+    assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty());
+    COUNTER.store(2, Ordering::SeqCst);
+    let lines: Vec<String> = diff(&mk(), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(lines.iter().any(|l| l.starts_with("replace vm")), "{lines:?}");
+    run(&mk(), &mut state, &reg).await.unwrap();
+    assert!(cloud.take_log().iter().any(|l| l == r#"create vm {"now":12,"size":1}"#));
+}
+
+#[tokio::test]
 async fn expiring_values_dirty_readers_by_policy() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
@@ -193,14 +269,10 @@ async fn inline_resources_compute_in_diffs_and_applies() {
         "upper": "ABC"
     }));
     let created_vm = events.iter().find_map(|e| match e {
-        Event::Created { node, inputs, .. } if node.to_string() == "vm" => Some(inputs.clone()),
+        Event::Created(created) if created.node.to_string() == "vm" => Some(created.inputs.clone()),
         _ => None,
     }).unwrap();
-    assert_eq!(
-        created_vm["name"],
-        Value::Redacted(Hash(String::new())),
-        "declared sensitive outputs redact their readers"
-    );
+    assert_eq!(created_vm["name"], Value::Redacted(None), "declared sensitive outputs redact their readers");
     let public = sanitize(&reload(&state), &reg).unwrap();
     assert!(public.current(&NodeId::new("u")).unwrap().outputs["upper"].redacted().is_some());
     assert!(public.current(&NodeId::new("u")).unwrap().inputs["value"].redacted().is_some());
@@ -241,10 +313,10 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
     }, {
         "port": 443
     }]))), &state, &reg).await.unwrap();
-    let [Action::Update { changes, .. }] = report.actions.as_slice() else {
+    let [Action::Update(update)] = report.actions.as_slice() else {
         panic!("{report:?}");
     };
-    assert_eq!(changes, &vec![Change {
+    assert_eq!(update.changes, vec![Change {
         path: Path::from("rules").index(1),
         before: None,
         after: Some(json!({
@@ -255,21 +327,21 @@ async fn list_insertions_report_one_change_at_the_inserted_index() {
     let report = diff(&Graph::new().root_node(mk(json!([{
         "port": 22
     }]))), &state, &reg).await.unwrap();
-    let [Action::Update { changes, .. }] = report.actions.as_slice() else {
+    let [Action::Update(update)] = report.actions.as_slice() else {
         panic!("{report:?}");
     };
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, Path::from("rules").index(1));
-    assert!(changes[0].after.is_none());
+    assert_eq!(update.changes.len(), 1);
+    assert_eq!(update.changes[0].path, Path::from("rules").index(1));
+    assert!(update.changes[0].after.is_none());
     let report = diff(&Graph::new().root_node(mk(json!([{
         "port": 22
     }, {
         "port": 8443
     }]))), &state, &reg).await.unwrap();
-    let Some(Action::Create { changes, .. }) = report.actions.first() else {
+    let Some(Action::Create(create)) = report.actions.first() else {
         panic!("positional edit of a port replaces: {report:?}");
     };
-    assert_eq!(changes[0].path, Path::from("rules").index(1).key("port"));
+    assert_eq!(create.changes[0].path, Path::from("rules").index(1).key("port"));
 }
 
 fn named_registry(cloud: &Arc<Cloud>) -> Registry {
@@ -558,7 +630,7 @@ async fn state_version_and_cancellation() {
     assert_eq!(state.version, STATE_VERSION);
     let mut newer = state.to_json();
     newer["version"] = json!(STATE_VERSION + 1);
-    assert!(matches!(State::from_json(newer), Err(ApplyError::Version(_, _))));
+    assert!(matches!(State::from_json(newer), Err(ApplyError::Version(_))));
     let cloud = Cloud::new();
     let reg = registry(&cloud);
     let flag = Arc::new(AtomicBool::new(true));
@@ -584,8 +656,8 @@ async fn state_version_and_cancellation() {
             NodeDef::new(NodeId::new("a"), "a", TypeId::new("thing"), Expr::map([("size", Expr::lit(2))])),
         );
     let (r, events) = run_collect(&g2, &mut state, &reg).await;
-    assert!(matches!(r, Err(ApplyError::Op { action: Op::Update, .. })));
-    assert!(events.iter().any(|e| matches!(e, Event::Failed { action: Op::Update, .. })));
+    assert!(matches!(r, Err(ApplyError::Op(OpFailure { action: Op::Update, .. }))));
+    assert!(events.iter().any(|e| matches!(e, Event::Failed(FailedEvent { action: Op::Update, .. }))));
 }
 
 #[tokio::test]

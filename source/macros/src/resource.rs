@@ -29,17 +29,6 @@ use {
     },
 };
 
-const METHODS: &[(&str, usize)] =
-    &[
-        ("create", 2),
-        ("delete", 3),
-        ("expand", 2),
-        ("fetch", 2),
-        ("import", 2),
-        ("refresh", 2),
-        ("update", 3),
-    ];
-
 pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
     let name = &input.name;
     let vis = &input.vis;
@@ -414,6 +403,16 @@ impl Parse for Input {
         while !input.is_empty() {
             let attrs = input.call(Attribute::parse_outer)?;
             if input.peek(Token![async]) || input.peek(Token![fn]) {
+                const METHODS: &[(&str, usize)] =
+                    &[
+                        ("create", 2),
+                        ("delete", 3),
+                        ("expand", 2),
+                        ("fetch", 2),
+                        ("import", 2),
+                        ("refresh", 2),
+                        ("update", 3),
+                    ];
                 if !attrs.is_empty() {
                     return Err(syn::Error::new_spanned(&attrs[0], "methods take no attributes"));
                 }

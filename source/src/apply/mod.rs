@@ -3,7 +3,11 @@ mod engine;
 mod ready;
 mod resolve;
 
-pub(crate) use self::ready::Item;
+pub(crate) use self::ready::{
+    DeleteItem,
+    Item,
+    RefreshItem,
+};
 use {
     crate::{
         error::ApplyError,
@@ -46,30 +50,10 @@ pub(crate) trait Mode: Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    Create {
-        node: NodeId,
-        descriptor: String,
-        inputs: Value,
-        changes: Vec<Change>,
-        replaces: Option<InstanceId>,
-        forced: bool,
-    },
-    Delete {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-    },
-    Forget {
-        node: NodeId,
-        descriptor: String,
-    },
-    Update {
-        node: NodeId,
-        descriptor: String,
-        instance: InstanceId,
-        inputs: Value,
-        changes: Vec<Change>,
-    },
+    Create(CreateAction),
+    Delete(DeleteAction),
+    Forget(ForgetAction),
+    Update(UpdateAction),
 }
 
 pub async fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<Report> {
@@ -77,6 +61,29 @@ pub async fn apply(graph: &Graph, state: State, registry: &Registry) -> Outcome<
 }
 
 pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, options: &Options) -> Outcome<Report> {
+    struct ApplyMode;
+
+    impl Mode for ApplyMode {
+        fn deletes(&self) -> bool {
+            return true;
+        }
+
+        fn dry(&self) -> bool {
+            return false;
+        }
+
+        fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+            return Item::Delete(DeleteItem {
+                node: node.clone(),
+                instance: instance,
+            });
+        }
+
+        fn log(&self, options: &Options) -> Log {
+            return options.log.clone();
+        }
+    }
+
     let mut state = state;
     let valid = match graph.validate(registry) {
         Ok(v) => v,
@@ -115,25 +122,6 @@ pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, option
         report: report,
         error: error,
     };
-}
-struct ApplyMode;
-
-impl Mode for ApplyMode {
-    fn deletes(&self) -> bool {
-        return true;
-    }
-
-    fn dry(&self) -> bool {
-        return false;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Delete(node.clone(), instance);
-    }
-
-    fn log(&self, options: &Options) -> Log {
-        return options.log.clone();
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +167,23 @@ fn counts(f: &mut fmt::Formatter<'_>, counts: &[(&str, usize)]) -> fmt::Result {
     return f.write_str(&shown.join(", "));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateAction {
+    pub changes: Vec<Change>,
+    pub descriptor: String,
+    pub forced: bool,
+    pub inputs: Value,
+    pub node: NodeId,
+    pub replaces: Option<InstanceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteAction {
+    pub descriptor: String,
+    pub instance: InstanceId,
+    pub node: NodeId,
+}
+
 pub async fn diff(graph: &Graph, state: &State, registry: &Registry) -> Result<DiffReport, ApplyError> {
     return diff_with(graph, state, registry, &Options::default()).await;
 }
@@ -189,6 +194,29 @@ pub async fn diff_with(
     registry: &Registry,
     options: &Options,
 ) -> Result<DiffReport, ApplyError> {
+    struct DiffMode;
+
+    impl Mode for DiffMode {
+        fn deletes(&self) -> bool {
+            return true;
+        }
+
+        fn dry(&self) -> bool {
+            return true;
+        }
+
+        fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+            return Item::Delete(DeleteItem {
+                node: node.clone(),
+                instance: instance,
+            });
+        }
+
+        fn log(&self, _options: &Options) -> Log {
+            return Log::silent();
+        }
+    }
+
     let graph = &graph.validate(registry)?;
     options.validate(Some(graph), state)?;
     let mut scratch = state.clone();
@@ -196,25 +224,6 @@ pub async fn diff_with(
     engine.run().await?;
     engine.finalize()?;
     return Ok(DiffReport { actions: engine.actions });
-}
-struct DiffMode;
-
-impl Mode for DiffMode {
-    fn deletes(&self) -> bool {
-        return true;
-    }
-
-    fn dry(&self) -> bool {
-        return true;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Delete(node.clone(), instance);
-    }
-
-    fn log(&self, _options: &Options) -> Log {
-        return Log::silent();
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -226,6 +235,12 @@ impl DiffReport {
     pub fn is_empty(&self) -> bool {
         return self.actions.is_empty();
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgetAction {
+    pub descriptor: String,
+    pub node: NodeId,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -318,6 +333,29 @@ pub async fn refresh(state: State, registry: &Registry) -> Outcome<RefreshReport
 
 pub async fn refresh_with(mut state: State, registry: &Registry, options: &Options) -> Outcome<RefreshReport> {
     let outcome: Result<RefreshReport, (RefreshReport, ApplyError)> = 'run: {
+        struct RefreshMode;
+
+        impl Mode for RefreshMode {
+            fn deletes(&self) -> bool {
+                return false;
+            }
+
+            fn dry(&self) -> bool {
+                return false;
+            }
+
+            fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
+                return Item::Refresh(RefreshItem {
+                    node: node.clone(),
+                    instance: instance,
+                });
+            }
+
+            fn log(&self, options: &Options) -> Log {
+                return options.log.clone();
+            }
+        }
+
         let state = &mut state;
         let none = |e: ApplyError| (RefreshReport::default(), e);
         if state.is_sanitized() {
@@ -406,25 +444,6 @@ pub async fn refresh_with(mut state: State, registry: &Registry, options: &Optio
         error: error,
     };
 }
-struct RefreshMode;
-
-impl Mode for RefreshMode {
-    fn deletes(&self) -> bool {
-        return false;
-    }
-
-    fn dry(&self) -> bool {
-        return false;
-    }
-
-    fn instance_item(&self, node: &NodeId, instance: InstanceId) -> Item {
-        return Item::Refresh(node.clone(), instance);
-    }
-
-    fn log(&self, options: &Options) -> Log {
-        return options.log.clone();
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RefreshReport {
@@ -497,4 +516,13 @@ impl Scope {
             closure: Closure::Exact,
         };
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateAction {
+    pub changes: Vec<Change>,
+    pub descriptor: String,
+    pub inputs: Value,
+    pub instance: InstanceId,
+    pub node: NodeId,
 }

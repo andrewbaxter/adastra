@@ -2,7 +2,9 @@ use {
     crate::{
         error::{
             ApplyError,
+            NoPolicyError,
             OpError,
+            PartialResult,
         },
         graph::Graph,
         node::{
@@ -108,6 +110,9 @@ pub(crate) trait DynResourceType: Send + Sync {
     fn delete<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, params: &'a Json) -> OpFuture<'a, ()>;
     fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json>;
     fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed>;
+    fn plan<
+        'a,
+    >(&'a self, ctx: &'a OpContext, prior: Option<&'a Prior>, inputs: &'a Value) -> OpFuture<'a, Created>;
     fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>>;
     fn schema(&self) -> Schema;
     fn update<
@@ -130,6 +135,12 @@ impl<R: ResourceType> DynResourceType for R {
 
     fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed> {
         return Box::pin(ResourceType::import(self, ctx, id));
+    }
+
+    fn plan<
+        'a,
+    >(&'a self, ctx: &'a OpContext, prior: Option<&'a Prior>, inputs: &'a Value) -> OpFuture<'a, Created> {
+        return Box::pin(ResourceType::plan(self, ctx, prior, inputs));
     }
 
     fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>> {
@@ -184,6 +195,38 @@ pub trait ResourceType: Send + Sync + 'static {
     fn import(&self, _ctx: &OpContext, _id: &Json) -> impl Future<Output = Result<Observed, OpError>> + Send {
         return async move {
             return Err(OpError::Unsupported("type does not support import".into()));
+        };
+    }
+
+    fn plan(
+        &self,
+        ctx: &OpContext,
+        prior: Option<&Prior>,
+        inputs: &Value,
+    ) -> impl Future<Output = Result<Created, OpError>> + Send {
+        return async move {
+            return match (prior, inputs.to_json()) {
+                (None, Some(json)) => self.create(ctx, &json).await,
+                (None, None) => Ok(Created {
+                    outputs: Value::Unknown,
+                    provider_state: Value::Null,
+                }),
+                (Some(p), json) => match json.zip(p.view()) {
+                    Some((json, view)) => self.update(ctx, &view, &json).await,
+                    None => {
+                        let mut outputs = p.outputs.clone();
+                        for (path, v) in inputs.leaves() {
+                            if outputs.at(&path).is_some() {
+                                outputs.set(&path, v);
+                            }
+                        }
+                        Ok(Created {
+                            outputs: outputs,
+                            provider_state: p.provider_state.clone(),
+                        })
+                    },
+                },
+            };
         };
     }
 
@@ -244,7 +287,10 @@ pub struct Created {
 
 impl Created {
     pub fn partial(self, error: impl Into<String>) -> OpError {
-        return OpError::Partial(Box::new(self), error.into());
+        return OpError::Partial(PartialResult {
+            created: Box::new(self),
+            error: error.into(),
+        });
     }
 }
 
@@ -313,6 +359,25 @@ pub(crate) type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>
 pub struct OutputAttrs {
     pub expiring: bool,
     pub sensitive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prior {
+    pub id: InstanceId,
+    pub inputs: Value,
+    pub outputs: Value,
+    pub provider_state: Value,
+}
+
+impl Prior {
+    pub fn view(&self) -> Option<InstanceView> {
+        return Some(InstanceView {
+            id: self.id,
+            inputs: self.inputs.to_json()?,
+            outputs: self.outputs.to_json()?,
+            provider_state: self.provider_state.to_json()?,
+        });
+    }
 }
 
 #[derive(Default)]
@@ -423,10 +488,10 @@ impl Schema {
             .filter(|(p, a)| a.policy.is_some() && p.covers(path))
             .max_by_key(|(p, _)| p.len())
             .and_then(|(_, a)| a.policy)
-            .ok_or_else(|| ApplyError::NoPolicy {
+            .ok_or_else(|| ApplyError::NoPolicy(NoPolicyError {
                 node: node.clone(),
                 path: path.clone(),
-            });
+            }));
     }
 
     #[doc(hidden)]

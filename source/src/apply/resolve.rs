@@ -3,6 +3,7 @@ use {
         error::{
             ApplyError,
             Op,
+            OutputMissingError,
         },
         node::{
             ChangePolicy,
@@ -12,6 +13,7 @@ use {
         resource::{
             InstanceView,
             Kind,
+            Prior,
         },
         sanitize::salted_hash,
         state::{
@@ -21,7 +23,6 @@ use {
         },
         value::{
             Expr,
-            Hash,
             Path,
             Reference,
             Seg,
@@ -36,6 +37,7 @@ use {
         engine::{
             Engine,
             EngineFuture,
+            Fresh,
             Plan,
         },
     },
@@ -132,19 +134,8 @@ impl Engine<'_> {
 
     pub(super) fn instance_view<'s>(&'s mut self, inst: &'s Instance) -> EngineFuture<'s, Option<InstanceView>> {
         return Box::pin(async move {
-            let mut inputs = inst.inputs.clone();
-            for (p, r) in self.expiring_refs(&inst.def) {
-                let v = self.resolve_live(&Expr::Ref(r)).await?;
-                inputs.set(&p, v);
-            }
-            let view = inputs.to_json().zip(inst.outputs.to_json()).zip(inst.provider_state.to_json());
-            return match view {
-                Some(((inputs, outputs), provider_state)) => Ok(Some(InstanceView {
-                    id: inst.id,
-                    inputs: inputs,
-                    outputs: outputs,
-                    provider_state: provider_state,
-                })),
+            return match self.prior(inst, None).await?.view() {
+                Some(view) => Ok(Some(view)),
                 None if self.dry() => Ok(None),
                 None => Err(ApplyError::Corrupt(format!("{}{} holds unresolved values", inst.def.id, inst.id))),
             };
@@ -196,7 +187,7 @@ impl Engine<'_> {
                 };
                 if self.target_expiring(&r.node, &r.target) {
                     return Ok(match w.plan {
-                        Some(Plan::Fresh { dirty: false }) if !w.acted => Partial::Skip,
+                        Some(Plan::Fresh(Fresh { dirty: false })) if !w.acted => Partial::Skip,
                         _ => Partial::Unknown,
                     });
                 }
@@ -214,20 +205,20 @@ impl Engine<'_> {
                         Some(_) => Ok(Partial::Unknown),
                         None => match c.outputs.at(path) {
                             Some(v) => Ok(Partial::Known(v.clone())),
-                            None => Err(ApplyError::OutputMissing {
+                            None => Err(ApplyError::OutputMissing(OutputMissingError {
                                 node: r.node.clone(),
                                 path: path.clone(),
-                            }),
+                            })),
                         },
                     };
                 };
                 match w.plan {
                     None => Partial::Unknown,
                     Some(Plan::Clean) => settled()?,
-                    Some(Plan::Fresh { dirty }) => {
+                    Some(Plan::Fresh(fresh)) => {
                         if w.acted {
                             settled()?
-                        } else if dirty {
+                        } else if fresh.dirty {
                             Partial::Unknown
                         } else {
                             Partial::Skip
@@ -245,11 +236,32 @@ impl Engine<'_> {
         });
     }
 
+    pub(super) fn prior<'s>(&'s mut self, inst: &'s Instance, fresh: Option<&'s Value>) -> EngineFuture<'s, Prior> {
+        return Box::pin(async move {
+            let mut inputs = inst.inputs.clone();
+            for (p, r) in self.expiring_refs(&inst.def) {
+                let v = self.resolve_live(&Expr::Ref(r)).await?;
+                inputs.set(&p, v);
+            }
+            let mut outputs = inst.outputs.clone();
+            if let Some(fresh) = fresh {
+                inputs = self.restore(inputs, fresh);
+                outputs = self.restore(outputs, fresh);
+            }
+            return Ok(Prior {
+                id: inst.id,
+                inputs: inputs,
+                outputs: outputs,
+                provider_state: inst.provider_state.clone(),
+            });
+        });
+    }
+
     pub(super) fn redact(&self, def: &NodeDef, inputs: &Value) -> Value {
         let mut out = inputs.clone();
         for (p, v) in inputs.leaves() {
             if self.sensitive_at(def, &p) && !v.is_marker() {
-                out.set(&p, Value::Redacted(Hash(String::new())));
+                out.set(&p, Value::Redacted(None));
             }
         }
         return out;
@@ -299,33 +311,62 @@ impl Engine<'_> {
                                 let Some(view) = self.instance_view(cur).await? else {
                                     break 'live cur.outputs.clone();
                                 };
-                                let ty = self.registry.get(&cur.def.type_id)?;
                                 let provider_config = self.resolve_live(&cur.def.provider_config).await?;
                                 let ctx = self.ctx(t, provider_config);
-                                let fetched =
-                                    ty.fetch(&ctx, &view).await.map_err(|e| self.op_err(t, Op::Fetch, e))?;
-                                Value::from(fetched)
+                                let fetched = match self.work.get(t).and_then(|w| w.def.inline.as_ref()) {
+                                    Some(inline) => {
+                                        let Some(ty) = inline.implementation.clone() else {
+                                            break 'live cur.outputs.clone();
+                                        };
+                                        ty.fetch(&ctx, &view).await
+                                    },
+                                    None => self.registry.get(&cur.def.type_id)?.fetch(&ctx, &view).await,
+                                }.map_err(|e| self.op_err(t, Op::Fetch, e))?;
+                                serde_json::from_value::<Value>(fetched).map_err(|e| {
+                                    return ApplyError::Corrupt(format!("{t}: fetched outputs are malformed: {e}"));
+                                })?
                             };
                             self.live.insert(cur.id, v.clone());
                             v
                         },
                     };
-                    if self.dry() && outs.marker_on_path(path).is_some() {
-                        return Ok(Value::Unknown);
+                    if self.dry() && let Some(marker) = outs.marker_on_path(path) {
+                        return Ok(if marker.redacted() == Some(None) {
+                            Value::Redacted(None)
+                        } else {
+                            Value::Unknown
+                        });
                     }
                     match outs.at(path).cloned() {
                         Some(v) => v,
                         None if self.dry() => Value::Unknown,
                         None => {
-                            return Err(ApplyError::OutputMissing {
+                            return Err(ApplyError::OutputMissing(OutputMissingError {
                                 node: r.node.clone(),
                                 path: path.clone(),
-                            });
+                            }));
                         },
                     }
                 },
             });
         });
+    }
+
+    fn restore(&self, mut stored: Value, fresh: &Value) -> Value {
+        for (p, v) in stored.leaves() {
+            let Some(candidate) = fresh.at(&p).filter(|c| !c.is_marker()) else {
+                continue;
+            };
+            let proven = match (v.redacted(), v.expired()) {
+                (Some(h), _) => self.redaction.as_ref().is_some_and(|r| Some(&r.hash(candidate)) == h),
+                (_, Some(h)) => salted_hash(&self.salt, candidate) == *h,
+                _ => false,
+            };
+            if proven {
+                stored.set(&p, candidate.clone());
+            }
+        }
+        return stored;
     }
 
     pub(super) fn sensitive_at(&self, def: &NodeDef, p: &Path) -> bool {

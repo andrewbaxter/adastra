@@ -21,30 +21,20 @@ pub enum ApplyError {
     Cycle(Vec<String>),
     #[error("resource type {0} is registered twice")]
     DuplicateType(TypeId),
+    #[error(transparent)]
+    Failures(Failures),
     #[error("invalid graph: {0}")]
     Invalid(String),
-    #[error("node {0} was created {1} times in one apply; giving up")]
-    Looping(NodeId, u32),
-    #[error("no change policy covers input {path} of {node}")]
-    NoPolicy {
-        node: NodeId,
-        path: Path,
-    },
+    #[error(transparent)]
+    Looping(LoopingError),
+    #[error(transparent)]
+    NoPolicy(NoPolicyError),
     #[error("{0} is not a resource type; expanders have no instances to operate on")]
     NotAResource(TypeId),
-    #[error("{action} of {node} ({descriptor}) failed: {source}")]
-    Op {
-        node: NodeId,
-        descriptor: String,
-        action: Op,
-        #[source]
-        source: OpError,
-    },
-    #[error("output {path} missing on {node}")]
-    OutputMissing {
-        node: NodeId,
-        path: Path,
-    },
+    #[error(transparent)]
+    Op(OpFailure),
+    #[error(transparent)]
+    OutputMissing(OutputMissingError),
     #[error("{0} is protected; its instance would be deleted")]
     Protected(NodeId),
     #[error("reference cycle: {}", .0.iter().map(ToString::to_string).collect::< Vec < _ >>().join(" -> "))]
@@ -55,8 +45,42 @@ pub enum ApplyError {
     Stalled(Vec<String>),
     #[error("unknown resource type {0}")]
     UnknownType(TypeId),
-    #[error("state version {0} is not supported; this library reads version {1}")]
-    Version(u32, u32),
+    #[error(transparent)]
+    Version(VersionError),
+}
+
+#[derive(Debug, Error)]
+pub struct Failures {
+    pub blocked: Vec<NodeId>,
+    pub errors: Vec<ApplyError>,
+}
+
+impl fmt::Display for Failures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failures", self.errors.len())?;
+        for e in &self.errors {
+            write!(f, "\n  {e}")?;
+        }
+        if !self.blocked.is_empty() {
+            let blocked: Vec<String> = self.blocked.iter().map(ToString::to_string).collect();
+            write!(f, "\nblocked by the failures: {}", blocked.join(", "))?;
+        }
+        return Ok(());
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("node {node} was created {count} times in one apply; giving up")]
+pub struct LoopingError {
+    pub count: u32,
+    pub node: NodeId,
+}
+
+#[derive(Debug, Error)]
+#[error("no change policy covers input {path} of {node}")]
+pub struct NoPolicyError {
+    pub node: NodeId,
+    pub path: Path,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,8 +112,8 @@ impl fmt::Display for Op {
 pub enum OpError {
     #[error("{0}")]
     Failed(String),
-    #[error("{1}; the partial result was recorded")]
-    Partial(Box<Created>, String),
+    #[error(transparent)]
+    Partial(PartialResult),
     #[error("update requires replacement: {0}")]
     RequiresReplace(String),
     #[error("unsupported: {0}")]
@@ -112,4 +136,35 @@ impl From<String> for OpError {
     fn from(s: String) -> Self {
         return OpError::Failed(s);
     }
+}
+
+#[derive(Debug, Error)]
+#[error("{action} of {node} ({descriptor}) failed: {source}")]
+pub struct OpFailure {
+    pub action: Op,
+    pub descriptor: String,
+    pub node: NodeId,
+    #[source]
+    pub source: OpError,
+}
+
+#[derive(Debug, Error)]
+#[error("output {path} missing on {node}")]
+pub struct OutputMissingError {
+    pub node: NodeId,
+    pub path: Path,
+}
+
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+#[error("{error}; the partial result was recorded")]
+pub struct PartialResult {
+    pub created: Box<Created>,
+    pub error: String,
+}
+
+#[derive(Debug, Error)]
+#[error("state version {found} is not supported; this library reads version {supported}")]
+pub struct VersionError {
+    pub found: u32,
+    pub supported: u32,
 }

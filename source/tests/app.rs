@@ -109,11 +109,11 @@ async fn failed_operations_are_summarized_once_the_run_ends() {
     let store = FileStore::new(scratch("failed"));
     let options = Options::default().log(Log::silent());
     let err = run(Command::Apply, &graph, &registry, &store, &options).await.unwrap_err();
-    let Error::Failed { count } = err else {
+    let Error::Failed(failures) = &err else {
         panic!("{err:?}");
     };
-    assert!((1 ..= 2).contains(&count), "{count}");
-    assert_eq!(err.to_string(), format!("operations failed: {count}"));
+    assert!((1 ..= 2).contains(&failures.count), "{}", failures.count);
+    assert_eq!(err.to_string(), format!("operations failed: {}", failures.count));
     store.lock("next").await.unwrap();
 }
 

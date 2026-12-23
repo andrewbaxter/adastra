@@ -20,15 +20,17 @@ use {
 #[test]
 fn codegen_escapes_keywords_and_reserved_names() {
     let d = fixture("fake_db_instance");
-    let code = codegen::emit(&d, None).unwrap();
-    assert!(code.contains("pub struct BuildFakeDbInstance {\n    pub id: ::adastra::NodeId,"));
+    let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
+    assert!(code.contains("pub struct BuildFakeDbInstance {"));
+    assert!(code.contains("    pub id: ::adastra::NodeId,"));
     assert!(code.contains("    pub provider: ::adastra::Field<FakeDbInstanceProvider>,"));
-    assert!(code.contains("    pub name: ::adastra::Field<String>,\n}"), "only required inputs are build fields");
-    assert!(code.contains("            .input::<String>(\"name\", self.name)"));
+    assert!(code.contains("    pub name: ::adastra::Field<String>,\n"), "{code}");
+    assert!(!code.contains("pub labels: ::adastra::Field"), "only required inputs are build fields");
+    assert!(code.contains(".input::<String>(\"name\", self.name)"));
     assert!(code.contains("pub struct FakeDbInstance {"));
     assert!(code.contains("pub const TYPE_ID: &'static str = \"exterra:fake:fake_db_instance\";"));
     assert!(code.contains("pub fn set_type(self, value: impl Into<::adastra::Field<Option<String>>>) -> Self"));
-    assert!(code.contains("/// Flags: optional, sensitive, write-only."));
+    assert!(code.contains("/// Flags: optional, sensitive, write-only."), "{code}");
     assert!(code.contains("pub struct FakeDbInstanceOutputs {"));
     assert!(code.contains("    #[serde(rename = \"type\")]\n    pub type_: Option<String>,"));
     assert!(
@@ -41,15 +43,14 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(code.contains("impl ::adastra::Referable for FakeDbInstanceOutputsUsers {"));
     assert!(code.contains("pub struct BuildFakeDbInstanceInputsUsers {\n    pub login: ::adastra::Field<String>,\n}"));
     assert!(code.contains("pub fn set_secret(self, value: impl Into<::adastra::Field<Option<String>>>) -> Self"));
+    assert!(code.contains("pub fn set_users("), "{code}");
+    assert!(code.contains("value: impl Into<::adastra::Field<Option<Vec<FakeDbInstanceInputsUsers>>>>,"), "{code}");
     assert!(
-        code.contains(
-            "pub fn set_users(self, value: impl Into<::adastra::Field<Option<Vec<FakeDbInstanceInputsUsers>>>>) -> Self"
-        )
-    );
-    assert!(
-        code.contains(
-            "        let path = prefix.clone().key(\"admin_password\");\n        schema.outputs.push((path.clone(), ::adastra::OutputAttrs { expiring: false, sensitive: true }));"
-        )
+        has(
+            &code,
+            "let path = prefix.clone().key(\"admin_password\"); schema.outputs.push((path.clone(), ::adastra::OutputAttrs { expiring: false, sensitive: true }));",
+        ),
+        "{code}"
     );
     assert!(code.contains("pub fn add(self, graph: &mut ::adastra::Graph) -> FakeDbInstanceRef {"));
     assert!(!code.contains("pub fn with("), "no escape hatch");
@@ -63,7 +64,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(!all.contains("pub mod "), "no per-type modules");
     assert!(all.contains("pub const TYPE_ID: &'static str = \"exterra:fake:null_resource\";"));
     assert!(!all.contains("FakeProvider"), "providers differ, so each type keeps its own");
-    assert!(all.contains("pub struct BuildNullResourceProvider {\n}"), "no required fields");
+    assert!(all.contains("pub struct BuildNullResourceProvider {}"), "no required fields: {all}");
     let mut replica = d.clone();
     replica.resource_type = "fake_db_replica".to_string();
     let mut state = serde_json::to_value(&replica.state).unwrap();
@@ -84,8 +85,8 @@ fn codegen_escapes_keywords_and_reserved_names() {
         shared.contains("pub fn generation(&self) -> ::adastra::Field<i64> {"),
         "an attribute named like a trait helper"
     );
-    assert!(shared.contains(&format!("    (\"fake_db_instance\", {:?}),", d.hash())));
-    assert!(shared.contains(&format!("    (\"fake_db_replica\", {:?}),", replica.hash())));
+    assert!(has(&shared, &format!("(\"fake_db_instance\", {:?})", d.hash())), "{shared}");
+    assert!(has(&shared, &format!("(\"fake_db_replica\", {:?})", replica.hash())), "{shared}");
     assert_ne!(d.hash(), replica.hash());
     assert!(shared.contains("    binary: &::std::path::Path,\n"));
     assert!(shared.contains("    host.register_generated(registry, binary, \"fake\", SCHEMAS).await"));
@@ -111,6 +112,15 @@ fn fields_expose_flags_and_descriptions() {
 fn fixture(name: &str) -> ResourceDescription {
     let text = std::fs::read_to_string(format!("{}/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     return serde_json::from_str(&text).unwrap();
+}
+
+fn has(code: &str, expected: &str) -> bool {
+    fn flat(s: &str) -> String {
+        let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        return s.replace(",)", ")").replace(",]", "]").replace(",}", "}").replace(",>", ">");
+    }
+
+    return flat(code).contains(&flat(expected));
 }
 
 #[test]
@@ -254,7 +264,7 @@ fn tuples_become_rust_tuples() {
         }
     });
     let d: ResourceDescription = serde_json::from_value(d).unwrap();
-    let code = codegen::emit(&d, None).unwrap();
-    assert!(code.contains("    pub pair: Option<(String, i64, )>,"), "{code}");
-    assert!(code.contains("pub fn pair(&self) -> ::adastra::Field<Option<(String, i64, )>> {"));
+    let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
+    assert!(code.contains("    pub pair: Option<(String, i64)>,"), "{code}");
+    assert!(code.contains("pub fn pair(&self) -> ::adastra::Field<Option<(String, i64)>> {"), "{code}");
 }

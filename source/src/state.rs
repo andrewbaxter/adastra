@@ -1,6 +1,9 @@
 use {
     crate::{
-        error::ApplyError,
+        error::{
+            ApplyError,
+            VersionError,
+        },
         node::{
             EventRef,
             NodeDef,
@@ -145,35 +148,6 @@ pub struct Redaction {
     pub salt: String,
 }
 
-fn rename_in_def(d: &mut NodeDef, old: &NodeId, new: &NodeId) {
-    rename_in_expr(&mut d.inputs, old, new);
-    rename_in_expr(&mut d.delete_params, old, new);
-    rename_in_expr(&mut d.provider_config, old, new);
-    for e in &mut d.edges {
-        for ev in [&mut e.after, &mut e.before] {
-            let n = match ev {
-                EventRef::Node(n) | EventRef::Delete(n) | EventRef::PreviousDelete(n) => n,
-            };
-            if &*n == old {
-                *n = new.clone();
-            }
-        }
-    }
-}
-
-fn rename_in_expr(e: &mut Expr, old: &NodeId, new: &NodeId) {
-    match e {
-        Expr::Lit(_) => { },
-        Expr::Ref(r) => {
-            if &r.node == old {
-                r.node = new.clone();
-            }
-        },
-        Expr::List(items) => items.iter_mut().for_each(|i| rename_in_expr(i, old, new)),
-        Expr::Map(m) => m.values_mut().for_each(|i| rename_in_expr(i, old, new)),
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub next_instance: u64,
@@ -245,7 +219,10 @@ impl State {
             None => return Err(ApplyError::Corrupt("state has no integer version".into())),
         };
         if version != STATE_VERSION {
-            return Err(ApplyError::Version(version, STATE_VERSION));
+            return Err(ApplyError::Version(VersionError {
+                found: version,
+                supported: STATE_VERSION,
+            }));
         }
         let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
         return Ok(state);
@@ -317,6 +294,35 @@ impl State {
         }
         self.nodes.insert(new.clone(), ns);
         for ns in self.nodes.values_mut() {
+            fn rename_in_expr(e: &mut Expr, old: &NodeId, new: &NodeId) {
+                match e {
+                    Expr::Lit(_) => { },
+                    Expr::Ref(r) => {
+                        if &r.node == old {
+                            r.node = new.clone();
+                        }
+                    },
+                    Expr::List(items) => items.iter_mut().for_each(|i| rename_in_expr(i, old, new)),
+                    Expr::Map(m) => m.values_mut().for_each(|i| rename_in_expr(i, old, new)),
+                }
+            }
+
+            fn rename_in_def(d: &mut NodeDef, old: &NodeId, new: &NodeId) {
+                rename_in_expr(&mut d.inputs, old, new);
+                rename_in_expr(&mut d.delete_params, old, new);
+                rename_in_expr(&mut d.provider_config, old, new);
+                for e in &mut d.edges {
+                    for ev in [&mut e.after, &mut e.before] {
+                        let n = match ev {
+                            EventRef::Node(n) | EventRef::Delete(n) | EventRef::PreviousDelete(n) => n,
+                        };
+                        if &*n == old {
+                            *n = new.clone();
+                        }
+                    }
+                }
+            }
+
             rename_in_def(&mut ns.def, old, new);
             for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
                 rename_in_def(&mut inst.def, old, new);

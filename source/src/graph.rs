@@ -140,43 +140,42 @@ impl Graph {
                 }
             }
         }
-
-        #[derive(Clone, Copy, PartialEq)]
-        enum Mark {
-            Done,
-            Open,
-        }
-
-        fn visit(
-            id: &NodeId,
-            nodes: &BTreeMap<NodeId, NodeDef>,
-            marks: &mut BTreeMap<NodeId, Mark>,
-            stack: &mut Vec<NodeId>,
-        ) -> Result<(), ApplyError> {
-            match marks.get(id) {
-                Some(Mark::Done) => return Ok(()),
-                Some(Mark::Open) => {
-                    let start = stack.iter().position(|x| x == id).unwrap_or(0);
-                    let mut cycle: Vec<NodeId> = stack[start..].to_vec();
-                    cycle.push(id.clone());
-                    return Err(ApplyError::ReferenceCycle(cycle));
-                },
-                None => { },
-            }
-            marks.insert(id.clone(), Mark::Open);
-            stack.push(id.clone());
-            if let Some(def) = nodes.get(id) {
-                for t in def.inputs.ref_nodes().into_iter().chain(def.provider_config.ref_nodes()) {
-                    visit(&t, nodes, marks, stack)?;
-                }
-            }
-            stack.pop();
-            marks.insert(id.clone(), Mark::Done);
-            return Ok(());
-        }
-
         let mut marks = BTreeMap::new();
         for id in nodes.keys() {
+            #[derive(Clone, Copy, PartialEq)]
+            enum Mark {
+                Done,
+                Open,
+            }
+
+            fn visit(
+                id: &NodeId,
+                nodes: &BTreeMap<NodeId, NodeDef>,
+                marks: &mut BTreeMap<NodeId, Mark>,
+                stack: &mut Vec<NodeId>,
+            ) -> Result<(), ApplyError> {
+                match marks.get(id) {
+                    Some(Mark::Done) => return Ok(()),
+                    Some(Mark::Open) => {
+                        let start = stack.iter().position(|x| x == id).unwrap_or(0);
+                        let mut cycle: Vec<NodeId> = stack[start..].to_vec();
+                        cycle.push(id.clone());
+                        return Err(ApplyError::ReferenceCycle(cycle));
+                    },
+                    None => { },
+                }
+                marks.insert(id.clone(), Mark::Open);
+                stack.push(id.clone());
+                if let Some(def) = nodes.get(id) {
+                    for t in def.inputs.ref_nodes().into_iter().chain(def.provider_config.ref_nodes()) {
+                        visit(&t, nodes, marks, stack)?;
+                    }
+                }
+                stack.pop();
+                marks.insert(id.clone(), Mark::Done);
+                return Ok(());
+            }
+
             visit(id, &nodes, &mut marks, &mut Vec::new())?;
         }
         for def in nodes.values() {
