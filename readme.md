@@ -58,7 +58,7 @@ Right now there are two main sources for resources:
 
   Find providers for your use case on https://opentofu.org/registry/ or https://registry.terraform.io/
 
-  Use `exterra-adastra-download` (from crate `exterra-adastra`) to download the providers you want to use given a name and version. You'll need to have these available when compiling (for the type information) or running. In CI you may want to add a download and cache step, same for local git hooks, or commit them to your repository.
+  Use `exterra-adastra-download` (from crate `exterra-adastra`) to download the providers you want to use. You'll need to have these downloaded when compiling (for the type information) or running. It has three modes: 1. Download the providers in the lockfile. 2. (with `--add`) Download and add a provider to the lockfile. 3. (with `--add-signer` too) Also store the signer for the provider in the signers file.
 
   Use `exterra_adastra::generate` in e.g. `build.rs`, which takes a provider binary and produces graph node definitions. You give your generated module a name, like `google`, then you can use `exterra_adastra::import!(pub google)` to create the module to use.
 
