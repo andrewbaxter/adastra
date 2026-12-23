@@ -4,21 +4,27 @@ mod fetch;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures {
     pub use crate::{
-        codegen::generate_all,
+        codegen::{
+            Described,
+            generate_all,
+        },
         migrate::{
             Schemas,
             generate as generate_migration,
         },
-        schema::ResourceDescription,
+        schema::{
+            Fields,
+            ResourceDescription,
+        },
     };
 }
+pub mod generate;
 mod migrate;
 mod runtime;
 mod schema;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
 pub use {
     exterra::{
         LogLevel,
@@ -53,26 +59,56 @@ pub(crate) fn blocking<T: Send>(f: impl Future<Output = Result<T, Error>> + Send
     });
 }
 
-pub fn generate(binary: &Path, name: &str, types: &[&str]) -> Result<(), Error> {
-    if codegen::ident(name, &[]) != name {
-        anyhow::bail!("provider name {name:?} must be a Rust identifier, since it names the generated module");
+pub fn generate(args: generate::Generate) -> Result<(), Error> {
+    if args.binary.as_os_str().is_empty() {
+        anyhow::bail!("no provider binary given to exterra_adastra::generate");
+    }
+    if codegen::ident(args.id, &[]) != args.id {
+        anyhow::bail!("provider id {:?} must be a Rust identifier, since it names the generated module", args.id);
     }
     let Some(out) = std::env::var_os("OUT_DIR") else {
         anyhow::bail!("OUT_DIR is not set: call exterra_adastra::generate from a build script");
     };
-    if !binary.exists() {
+    if !args.binary.exists() {
         anyhow::bail!(
             "{} does not exist: download the provider first, e.g. `exterra-adastra-download --out {} <namespace>/<type>@<version>`",
-            binary.display(),
-            binary.display()
+            args.binary.display(),
+            args.binary.display()
         );
     }
-    println!("cargo::rerun-if-changed={}", binary.display());
-    let dir = Path::new(&out).join("exterra_adastra");
+    println!("cargo::rerun-if-changed={}", args.binary.display());
+    let dir = std::path::Path::new(&out).join("exterra_adastra");
     return blocking(async {
-        let code = codegen::generate_all(&fetch::describe(binary, name, types).await?)?;
+        let descs: Vec<codegen::Described> = if args.resources.is_empty() {
+            fetch::describe(args.binary, args.id, None).await?.into_iter().map(|desc| {
+                return codegen::Described {
+                    desc: desc,
+                    fields: schema::Fields::default(),
+                };
+            }).collect()
+        } else {
+            let ids: Vec<&str> = args.resources.iter().map(|r| r.id).collect();
+            fetch::describe(args.binary, args.id, Some(&ids))
+                .await?
+                .into_iter()
+                .zip(args.resources)
+                .map(|(desc, r)| {
+                    return codegen::Described {
+                        desc: desc,
+                        fields: schema::Fields {
+                            include: r.include,
+                            exclude: r.exclude,
+                        },
+                    };
+                })
+                .collect()
+        };
+        let code = codegen::generate_all(&descs, schema::Fields {
+            include: args.provider.include,
+            exclude: args.provider.exclude,
+        })?;
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(dir.join(format!("{name}.rs")), code).await?;
+        tokio::fs::write(dir.join(format!("{}.rs", args.id)), code).await?;
         return Ok(());
     });
 }

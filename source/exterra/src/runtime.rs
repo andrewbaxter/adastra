@@ -599,6 +599,13 @@ impl Host {
         });
     }
 
+    pub(crate) async fn list(&self, binary: &Path) -> Result<Vec<String>, anyhow::Error> {
+        let p = self.provider(binary, &json!({ })).await?;
+        let mut out = p.list_resource_types();
+        out.extend(p.list_datasource_types().into_iter().map(|t| format!("{}{t}", crate::schema::DATA_PREFIX)));
+        return Ok(out);
+    }
+
     pub fn new(terraform_version: Option<String>) -> Result<Arc<Host>, Error> {
         return Self::new_with_log(terraform_version, |_| { });
     }

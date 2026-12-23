@@ -410,3 +410,20 @@ async fn verified_registration_checks_the_binary_schema() {
     assert!(err.to_string().contains("different shape"), "{err}");
     assert!(!other.contains(&TypeId::new(NULL_TYPE)));
 }
+
+#[tokio::test]
+async fn without_a_type_list_every_resource_and_data_source_is_generated() {
+    let bin = binary().await;
+    let host = Host::new(None).unwrap();
+    assert_eq!(host.list(&bin).await.unwrap(), vec!["null_resource", "data.null_data_source"]);
+    let descs = crate::fetch::describe(&bin, "null", None).await.unwrap();
+    let ids: Vec<&str> = descs.iter().map(|d| d.resource_type.as_str()).collect();
+    assert_eq!(ids, vec!["null_resource", "data.null_data_source"]);
+    let descs: Vec<crate::codegen::Described> = descs.into_iter().map(|d| crate::codegen::Described {
+        desc: d,
+        fields: Default::default(),
+    }).collect();
+    let code = crate::codegen::generate_all(&descs, Default::default()).unwrap();
+    assert!(code.contains("pub struct BuildNullResource {"), "{code}");
+    assert!(code.contains("pub struct BuildDataNullDataSource {"), "{code}");
+}

@@ -50,6 +50,12 @@ pub fn fields<'a>(maskoid: &'a Maskoid, what: &str) -> Result<Vec<Field<'a>>, Sc
     }).collect();
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Fields<'a> {
+    pub exclude: &'a [&'a str],
+    pub include: Option<&'a [&'a str]>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     pub computed: bool,

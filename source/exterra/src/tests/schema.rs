@@ -6,6 +6,8 @@ use {
     crate::{
         codegen,
         fixtures::{
+            Described,
+            Fields,
             ResourceDescription,
             generate_all,
         },
@@ -60,7 +62,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert_eq!(codegen::ident("id", &["id"]), "id_");
     assert_eq!(codegen::ident("9lives", &[]), "_9lives");
     assert_eq!(codegen::camel("data.google_compute_image"), "DataGoogleComputeImage");
-    let all = generate_all(&[fixture("null_resource"), d.clone()]).unwrap();
+    let all = generate_plain(&[fixture("null_resource"), d.clone()]).unwrap();
     assert!(!all.contains("pub mod "), "no per-type modules");
     assert!(all.contains("pub const TYPE_ID: &'static str = \"exterra:fake:null_resource\";"));
     assert!(!all.contains("FakeProvider"), "providers differ, so each type keeps its own");
@@ -75,7 +77,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
         }
     });
     replica.state = serde_json::from_value(state).unwrap();
-    let shared = generate_all(&[d.clone(), replica.clone()]).unwrap();
+    let shared = generate_plain(&[d.clone(), replica.clone()]).unwrap();
     assert!(shared.contains("pub struct FakeProvider {"));
     assert!(shared.contains("pub struct BuildFakeProvider {\n    pub region: ::adastra::Field<String>,\n}"));
     assert!(shared.contains("impl FakeProviderInput {"));
@@ -92,9 +94,53 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(shared.contains("    host.register_generated(registry, binary, \"fake\", SCHEMAS).await"));
     let mut other = replica.clone();
     other.provider_name = "other".to_string();
-    let err = generate_all(&[d.clone(), other]).unwrap_err();
+    let err = generate_plain(&[d.clone(), other]).unwrap_err();
     assert!(err.0.contains("is from provider other"), "{err}");
-    assert!(generate_all(&[]).is_err());
+    assert!(generate_plain(&[]).is_err());
+}
+
+#[test]
+fn excluded_fields_are_left_out_of_generated_code() {
+    let d = fixture("fake_db_instance");
+    let full = generate_plain(&[d.clone()]).unwrap();
+    assert!(full.contains("pub fn set_secret("), "{full}");
+    assert!(full.contains("pub fn set_labels("), "{full}");
+    assert!(full.contains("pub fn set_token("), "{full}");
+    let code = trimmed(&d, Fields {
+        exclude: &["token"],
+        ..Default::default()
+    }, Fields {
+        exclude: &["users.secret", "labels"],
+        ..Default::default()
+    }).unwrap();
+    assert!(!code.contains("pub fn set_secret("), "nested optional input excluded: {code}");
+    assert!(!code.contains("pub secret:"), "nested output excluded too: {code}");
+    assert!(code.contains("pub login: ::adastra::Field<String>"), "required sibling stays: {code}");
+    assert!(!code.contains("pub fn set_labels("), "{code}");
+    assert!(!code.contains("pub fn labels(&self)"), "output reference excluded: {code}");
+    assert!(!code.contains("pub fn set_token("), "provider field excluded: {code}");
+    assert!(code.contains("pub fn set_type("), "other fields stay: {code}");
+    assert!(has(&code, &format!("(\"fake_db_instance\", {:?})", d.hash())), "hash is of the full schema: {code}");
+    let only_output = trimmed(&d, Fields::default(), Fields {
+        exclude: &["endpoint"],
+        ..Default::default()
+    }).unwrap();
+    assert!(!only_output.contains("pub fn endpoint(&self)"), "{only_output}");
+    let err = |provider: &[&str], fields: &[&str]| {
+        return trimmed(&d, Fields {
+            exclude: provider,
+            ..Default::default()
+        }, Fields {
+            exclude: fields,
+            ..Default::default()
+        }).unwrap_err().0;
+    };
+    assert!(err(&[], &["name"]).contains("required input"));
+    assert!(err(&[], &["users.login"]).contains("required input"));
+    assert!(err(&["region"], &[]).contains("required input"));
+    assert!(err(&[], &["nope"]).contains("fake_db_instance.nope does not exist"));
+    assert!(err(&[], &["labels.x"]).contains("does not exist"));
+    assert!(err(&["nope"], &[]).contains("does not exist"));
 }
 
 #[test]
@@ -112,6 +158,14 @@ fn fields_expose_flags_and_descriptions() {
 fn fixture(name: &str) -> ResourceDescription {
     let text = std::fs::read_to_string(format!("{}/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     return serde_json::from_str(&text).unwrap();
+}
+
+fn generate_plain(descs: &[ResourceDescription]) -> Result<String, crate::schema::SchemaError> {
+    let descs: Vec<Described> = descs.iter().map(|d| Described {
+        desc: d.clone(),
+        fields: Fields::default(),
+    }).collect();
+    return generate_all(&descs, Fields::default());
 }
 
 fn has(code: &str, expected: &str) -> bool {
@@ -157,6 +211,41 @@ fn hash_covers_shape_and_flags_but_not_documentation() {
     let retyped: ResourceDescription = serde_json::from_value(retyped).unwrap();
     assert_ne!(retyped.hash(), d.hash());
     assert_eq!(d.type_id(), adastra::TypeId::new("exterra:fake:fake_db_instance"));
+}
+
+#[test]
+fn included_fields_are_the_only_optional_ones_generated() {
+    let d = fixture("fake_db_instance");
+    let code = trimmed(&d, Fields {
+        include: Some(&[]),
+        ..Default::default()
+    }, Fields {
+        include: Some(&["users.secret", "endpoint"]),
+        ..Default::default()
+    }).unwrap();
+    assert!(code.contains("pub region: ::adastra::Field<String>"), "required provider field stays: {code}");
+    assert!(!code.contains("pub fn set_token("), "{code}");
+    assert!(code.contains("pub name: ::adastra::Field<String>"), "required input stays: {code}");
+    assert!(code.contains("pub fn name(&self)"), "required input's output stays: {code}");
+    assert!(code.contains("pub fn set_secret("), "{code}");
+    assert!(code.contains("pub login: ::adastra::Field<String>"), "required field of an included block stays: {code}");
+    assert!(code.contains("pub fn endpoint(&self)"), "{code}");
+    assert!(!code.contains("pub fn set_labels("), "{code}");
+    assert!(!code.contains("pub fn labels(&self)"), "{code}");
+    assert!(!code.contains("pub fn set_type("), "{code}");
+    assert!(!code.contains("pub fn admin_password(&self)"), "output-only fields need including too: {code}");
+    let whole = trimmed(&d, Fields::default(), Fields {
+        include: Some(&["users"]),
+        exclude: &["users.secret"],
+    }).unwrap();
+    assert!(whole.contains("pub fn set_users("), "{whole}");
+    assert!(!whole.contains("pub fn set_secret("), "exclude applies after include: {whole}");
+    assert!(whole.contains("pub fn set_token("), "provider untouched without include: {whole}");
+    let err = trimmed(&d, Fields::default(), Fields {
+        include: Some(&["users.nope"]),
+        ..Default::default()
+    }).unwrap_err().0;
+    assert!(err.contains("included field fake_db_instance.users.nope does not exist"), "{err}");
 }
 
 #[test]
@@ -237,6 +326,13 @@ fn schema_marks_sensitive_and_write_only_paths_including_nested_ones() {
     assert!(s.output_sensitive(&Path::from("users")), "container holding a sensitive leaf");
     assert!(!s.output_sensitive(&Path::from("endpoint")));
     assert!(!s.has_expiring_outputs());
+}
+
+fn trimmed(d: &ResourceDescription, provider: Fields, fields: Fields) -> Result<String, crate::schema::SchemaError> {
+    return generate_all(&[Described {
+        desc: d.clone(),
+        fields: fields,
+    }], provider);
 }
 
 #[test]

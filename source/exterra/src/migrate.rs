@@ -287,7 +287,7 @@ pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Err
             );
         };
         let names: Vec<&str> = types.iter().map(String::as_str).collect();
-        let descs = crate::fetch::describe(binary, &source.name, &names).await?;
+        let descs = crate::fetch::describe(binary, &source.name, Some(&names)).await?;
         if schemas.iter().any(|s| s.module == source.name) {
             anyhow::bail!(
                 "two providers are named {}; rename one in the generated build.rs and graph.rs",
@@ -1240,13 +1240,15 @@ pub fn generate(
         schemas.iter().map(|s| s.descs.iter().map(|d| d.resource_type.as_str()).collect()).collect();
     let build = quote!{
         fn main() {
-            #(
-                :: exterra_adastra:: generate(
-                    :: std:: path:: Path:: new(#paths),
-                    #module_names,
-                    &[#(#type_names), *],
-                ).unwrap();
-            ) *
+            #(:: exterra_adastra:: generate(:: exterra_adastra:: generate:: Generate {
+                binary: :: std:: path:: Path:: new(#paths),
+                id: #module_names,
+                resources: &[#(:: exterra_adastra:: generate:: Resource {
+                    id: #type_names,
+                    ..Default::default()
+                }), *],
+                ..Default::default()
+            }).unwrap();) *
         }
     };
     return Ok(Generated {

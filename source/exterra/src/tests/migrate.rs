@@ -142,7 +142,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     assert!(
         has(
             &g.build,
-            "::exterra_adastra::generate(::std::path::Path::new(\"providers/fake\"), \"fake\", &[\"fake_db_instance\", \"null_resource\"]).unwrap();"
+            "::exterra_adastra::generate(::exterra_adastra::generate::Generate { binary: ::std::path::Path::new(\"providers/fake\"), id: \"fake\", resources: &[::exterra_adastra::generate::Resource { id: \"fake_db_instance\", ..Default::default() }, ::exterra_adastra::generate::Resource { id: \"null_resource\", ..Default::default() }], ..Default::default() }).unwrap();"
         ),
         "{}",
         g.build

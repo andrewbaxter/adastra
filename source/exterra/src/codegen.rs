@@ -1,5 +1,6 @@
 use {
     crate::schema::{
+        Fields,
         Maskoid,
         ResourceDescription,
         SchemaError,
@@ -28,6 +29,11 @@ pub(crate) fn camel(resource_type: &str) -> String {
         }
     }
     return out;
+}
+
+pub struct Described<'a> {
+    pub desc: ResourceDescription,
+    pub fields: Fields<'a>,
 }
 
 fn docs(lines: &[String]) -> TokenStream {
@@ -497,7 +503,167 @@ impl<'a> Emitter<'a> {
     }
 }
 
-pub fn generate_all(descs: &[ResourceDescription]) -> Result<String, SchemaError> {
+pub fn generate_all(descs: &[Described], provider: Fields) -> Result<String, SchemaError> {
+    let hashes: Vec<String> = descs.iter().map(|d| d.desc.hash()).collect();
+    let descs = &descs.iter().map(|d| -> Result<ResourceDescription, SchemaError> {
+        fn trim(
+            sides: &mut [(&mut Maskoid, bool)],
+            params: Option<&Maskoid>,
+            fields: Fields,
+            what: &str,
+        ) -> Result<(), SchemaError> {
+            if let Some(include) = fields.include {
+                #[derive(Default)]
+                struct Keep<'a> {
+                    children: std::collections::BTreeMap<&'a str, Keep<'a>>,
+                    whole: bool,
+                }
+
+                fn record_fields(
+                    maskoid: &Maskoid,
+                ) -> Option<&std::collections::BTreeMap<String, schemask_core::v1::MaskoidField>> {
+                    fn unwrap_element(maskoid: &Maskoid) -> &Maskoid {
+                        return match maskoid {
+                            Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                                unwrap_element(&e.element)
+                            },
+                            other => other,
+                        };
+                    }
+
+                    return match unwrap_element(maskoid) {
+                        Maskoid::Record(r) => Some(&r.fields),
+                        _ => None,
+                    };
+                }
+
+                let mut keep = Keep::default();
+                for p in include {
+                    fn path_exists(maskoid: &Maskoid, path: &[&str]) -> bool {
+                        let [first, rest @ ..] = path else {
+                            return true;
+                        };
+                        return record_fields(maskoid)
+                            .and_then(|f| f.get(*first))
+                            .is_some_and(|f| path_exists(&f.maskoid, rest));
+                    }
+
+                    let path: Vec<&str> = p.split('.').collect();
+                    if !sides.iter().any(|(m, _)| path_exists(m, &path)) {
+                        return Err(SchemaError(format!("included field {what}{p} does not exist")));
+                    }
+                    let mut node = &mut keep;
+                    for seg in path {
+                        node = node.children.entry(seg).or_default();
+                    }
+                    node.whole = true;
+                }
+                for (m, input) in sides.iter_mut() {
+                    fn retain(maskoid: &mut Maskoid, keep: &Keep, input: bool, params: Option<&Maskoid>) {
+                        match maskoid {
+                            Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                                retain(&mut e.element, keep, input, params);
+                            },
+                            Maskoid::Record(r) => {
+                                let params = params.and_then(record_fields);
+                                let empty = Keep::default();
+                                r.fields.retain(|name, f| {
+                                    let child = keep.children.get(name.as_str());
+                                    if child.is_some_and(|c| c.whole) {
+                                        return true;
+                                    }
+                                    let counterpart = params.and_then(|p| p.get(name));
+                                    let required = if input {
+                                        !matches!(f.maskoid, Maskoid::Option(_))
+                                    } else {
+                                        counterpart.is_some_and(|p| !matches!(p.maskoid, Maskoid::Option(_)))
+                                    };
+                                    if child.is_none() && !required {
+                                        return false;
+                                    }
+                                    retain(
+                                        &mut f.maskoid,
+                                        child.unwrap_or(&empty),
+                                        input,
+                                        counterpart.map(|p| &p.maskoid),
+                                    );
+                                    return true;
+                                });
+                            },
+                            _ => { },
+                        }
+                    }
+
+                    retain(m, &keep, *input, if *input {
+                        None
+                    } else {
+                        params
+                    });
+                }
+            }
+            for p in fields.exclude {
+                let what = format!("{what}{p}");
+                let path: Vec<&str> = p.split('.').collect();
+                let mut found = false;
+                for (m, input) in sides.iter_mut() {
+                    fn remove(
+                        maskoid: &mut Maskoid,
+                        path: &[&str],
+                        input: bool,
+                        what: &str,
+                    ) -> Result<bool, SchemaError> {
+                        match maskoid {
+                            Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                                return remove(&mut e.element, path, input, what);
+                            },
+                            Maskoid::Record(r) => {
+                                let [first, rest @ ..] = path else {
+                                    return Ok(false);
+                                };
+                                if rest.is_empty() {
+                                    let Some(f) = r.fields.get(*first) else {
+                                        return Ok(false);
+                                    };
+                                    if input && !matches!(f.maskoid, Maskoid::Option(_)) {
+                                        return Err(
+                                            SchemaError(
+                                                format!(
+                                                    "excluded field {what} is a required input; exclude its optional parent instead"
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                    r.fields.remove(*first);
+                                    return Ok(true);
+                                }
+                                let Some(f) = r.fields.get_mut(*first) else {
+                                    return Ok(false);
+                                };
+                                return remove(&mut f.maskoid, rest, input, what);
+                            },
+                            _ => return Ok(false),
+                        }
+                    }
+
+                    found |= remove(m, &path, *input, &what)?;
+                }
+                if !found {
+                    return Err(SchemaError(format!("excluded field {what} does not exist")));
+                }
+            }
+            return Ok(());
+        }
+
+        let mut out = d.desc.clone();
+        trim(&mut [(&mut out.provider, true)], None, provider, &format!("{} provider ", d.desc.resource_type))?;
+        trim(
+            &mut [(&mut out.params, true), (&mut out.state, false)],
+            Some(&d.desc.params),
+            d.fields,
+            &format!("{}.", d.desc.resource_type),
+        )?;
+        return Ok(out);
+    }).collect::<Result<Vec<_>, _>>()?;
     let Some(first) = descs.first() else {
         return Err(SchemaError("no resource types to generate".to_string()));
     };
@@ -532,7 +698,6 @@ pub fn generate_all(descs: &[ResourceDescription]) -> Result<String, SchemaError
         out.extend(emit(d, shared.as_deref())?);
     }
     let types: Vec<&str> = descs.iter().map(|d| d.resource_type.as_str()).collect();
-    let hashes: Vec<String> = descs.iter().map(|d| d.hash()).collect();
     let register_doc =
         format!(" Registers every type above, run by the provider `binary`, as `exterra:{name}:<type>`.");
     out.push(quote!{

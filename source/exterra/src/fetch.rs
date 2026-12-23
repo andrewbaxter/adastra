@@ -14,12 +14,16 @@ use {
 pub(crate) async fn describe(
     binary: &Path,
     name: &str,
-    types: &[&str],
+    types: Option<&[&str]>,
 ) -> Result<Vec<ResourceDescription>, anyhow::Error> {
     let host = crate::Host::new(None)?;
+    let types = match types {
+        Some(types) => types.iter().map(|t| t.to_string()).collect(),
+        None => host.list(binary).await?,
+    };
     let mut out = Vec::new();
     for t in types {
-        out.push(host.describe(name, binary, t).await?);
+        out.push(host.describe(name, binary, &t).await?);
     }
     return Ok(out);
 }
