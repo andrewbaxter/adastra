@@ -136,7 +136,30 @@ impl Lines {
     }
 
     pub fn markdown(&self) -> String {
-        return format!("```diff\n{}```\n", self.text(false));
+        let mut body = String::new();
+        for line in &self.0 {
+            if line.text.is_empty() {
+                body.push('\n');
+                continue;
+            }
+            let sign = match line.kind {
+                Kind::Update | Kind::Replace => '!',
+                k => k.sign(),
+            };
+            writeln!(body, "{sign} {}", line.text).unwrap();
+        }
+        let mut longest = 0;
+        let mut run = 0;
+        for c in body.chars() {
+            if c == '`' {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+        let fence = "`".repeat((longest + 1).max(3));
+        return format!("{fence}diff\n{body}{fence}\n");
     }
 
     pub fn push(&mut self, kind: Kind, text: String) {
@@ -200,6 +223,17 @@ impl Lines {
             _ => unreachable!("scalars are leaves"),
         }
     }
+}
+
+pub fn use_color(terminal: bool) -> bool {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0");
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if set("FORCE_COLOR") || set("CLICOLOR_FORCE") {
+        return true;
+    }
+    return terminal;
 }
 
 pub fn who(node: &NodeId, descriptor: &str, instance: Option<InstanceId>) -> String {

@@ -331,7 +331,7 @@ async fn main() -> Result<(), anyhow::Error> {
         parallelism: 4,
         ..Options::default()
     };
-    if command == Command::Apply {
+    if matches!(command, Command::Apply(_)) {
         options.protect = addresses.clone();
     }
     let store = FileStore::new("state.json");

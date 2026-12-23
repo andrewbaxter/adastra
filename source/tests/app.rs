@@ -5,6 +5,8 @@ use {
         app::{
             Command,
             Error,
+            Format,
+            RenderDiffArgs,
             run,
         },
         store::FileStore,
@@ -34,11 +36,11 @@ async fn a_held_lock_stops_other_runs_until_unlocked() {
     let store = FileStore::new(&path);
     let options = Options::default().log(Log::silent());
     store.lock("someone else").await.unwrap();
-    let err = run(Command::Apply, &graph, &registry, &store, &options).await.unwrap_err();
+    let err = run(Command::Apply(Default::default()), &graph, &registry, &store, &options).await.unwrap_err();
     assert!(matches!(err, Error:: Store(StoreError:: Locked(ref h)) if h.contains("someone else")), "{err}");
     assert!(!path.exists(), "nothing ran");
     run(Command::Unlock, &graph, &registry, &store, &options).await.unwrap();
-    run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Apply(Default::default()), &graph, &registry, &store, &options).await.unwrap();
     store.lock("next").await.unwrap();
 }
 struct Broken;
@@ -77,18 +79,34 @@ async fn commands_apply_refresh_and_destroy_through_the_store() {
     let path = scratch("commands");
     let store = FileStore::new(&path);
     let options = Options::default().log(Log::silent());
-    run(Command::Diff, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Diff(Default::default()), &graph, &registry, &store, &options).await.unwrap();
+    let plan = scratch("plan.json");
+    std::fs::write(
+        &plan,
+        serde_json::to_string(&diff(&graph, &State::default(), &registry).await.unwrap()).unwrap(),
+    ).unwrap();
+    for format in [None, Some(Format::Ansi), Some(Format::Plain), Some(Format::Markdown), Some(Format::Json)] {
+        run(Command::RenderDiff(RenderDiffArgs {
+            plan: plan.clone(),
+            format: format,
+        }), &graph, &registry, &store, &options).await.unwrap();
+    }
+    std::fs::write(&plan, "{").unwrap();
+    assert!(matches!(run(Command::RenderDiff(RenderDiffArgs {
+        plan: plan.clone(),
+        format: None,
+    }), &graph, &registry, &store, &options).await, Err(Error::Plan(_))));
     assert!(!path.exists(), "diff does not save");
     assert!(live.lock().unwrap().is_empty());
-    run(Command::Apply, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Apply(Default::default()), &graph, &registry, &store, &options).await.unwrap();
     assert_eq!(*live.lock().unwrap(), BTreeSet::from(["a".to_string(), "b".to_string()]));
     let (state, _) = store.load().await.unwrap();
     assert_eq!(state.current(&NodeId::new("b")).unwrap().outputs["size"], json!(2));
     live.lock().unwrap().remove("a");
-    run(Command::Refresh, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Refresh(Default::default()), &graph, &registry, &store, &options).await.unwrap();
     let (state, _) = store.load().await.unwrap();
     assert!(state.current(&NodeId::new("a")).is_none(), "refresh forgets what vanished");
-    run(Command::Destroy, &graph, &registry, &store, &options).await.unwrap();
+    run(Command::Destroy(Default::default()), &graph, &registry, &store, &options).await.unwrap();
     assert!(live.lock().unwrap().is_empty());
     let (state, _) = store.load().await.unwrap();
     assert!(state.nodes.is_empty());
@@ -108,7 +126,7 @@ async fn failed_operations_are_summarized_once_the_run_ends() {
             );
     let store = FileStore::new(scratch("failed"));
     let options = Options::default().log(Log::silent());
-    let err = run(Command::Apply, &graph, &registry, &store, &options).await.unwrap_err();
+    let err = run(Command::Apply(Default::default()), &graph, &registry, &store, &options).await.unwrap_err();
     let Error::Failed(failures) = &err else {
         panic!("{err:?}");
     };
@@ -135,7 +153,9 @@ async fn finished_operations_are_saved_while_the_run_goes_on() {
                 ),
             );
     let store = FileStore::new(&path);
-    run(Command::Apply, &graph, &registry, &store, &Options::default().log(Log::silent())).await.unwrap();
+    run(Command::Apply(Default::default()), &graph, &registry, &store, &Options::default().log(Log::silent()))
+        .await
+        .unwrap();
     let (state, _) = store.load().await.unwrap();
     assert!(state.current(&NodeId::new("b")).is_some());
 }

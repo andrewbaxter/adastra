@@ -48,7 +48,8 @@ pub(crate) trait Mode: Sync {
     fn log(&self, options: &Options) -> Log;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Create(CreateAction),
     Delete(DeleteAction),
@@ -124,7 +125,7 @@ pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, option
     };
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     pub after: Option<Value>,
     pub before: Option<Value>,
@@ -167,7 +168,7 @@ fn counts(f: &mut fmt::Formatter<'_>, counts: &[(&str, usize)]) -> fmt::Result {
     return f.write_str(&shown.join(", "));
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CreateAction {
     pub changes: Vec<Change>,
     pub descriptor: String,
@@ -177,7 +178,7 @@ pub struct CreateAction {
     pub replaces: Option<InstanceId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeleteAction {
     pub descriptor: String,
     pub instance: InstanceId,
@@ -226,7 +227,7 @@ pub async fn diff_with(
     return Ok(DiffReport { actions: engine.actions });
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiffReport {
     pub actions: Vec<Action>,
 }
@@ -237,7 +238,7 @@ impl DiffReport {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForgetAction {
     pub descriptor: String,
     pub node: NodeId,
@@ -445,7 +446,7 @@ pub async fn refresh_with(mut state: State, registry: &Registry, options: &Optio
     };
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RefreshReport {
     pub drifted: usize,
     pub forgotten: usize,
@@ -467,7 +468,7 @@ impl fmt::Display for RefreshReport {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     pub created: usize,
     pub deleted: usize,
@@ -518,7 +519,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpdateAction {
     pub changes: Vec<Change>,
     pub descriptor: String,

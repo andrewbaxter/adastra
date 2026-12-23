@@ -109,7 +109,7 @@ impl Event {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FailedEvent {
     pub action: Op,
     pub descriptor: String,
@@ -156,7 +156,7 @@ impl Log {
     }
 
     pub fn stderr() -> Log {
-        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let color = crate::render::use_color(std::io::stderr().is_terminal());
         let started: Mutex<HashMap<(NodeId, Op, Option<InstanceId>), Instant>> = Mutex::new(HashMap::new());
         return Log::new(move |event, running| {
             fn took(

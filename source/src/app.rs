@@ -1,3 +1,30 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_formats_parse() {
+        assert_eq!(parse(&["diff"]), Command::Diff(Output { format: None }));
+        assert_eq!(parse(&["diff", "--format", "json"]), Command::Diff(Output { format: Some(Format::Json) }));
+        assert_eq!(parse(&["apply", "--format", "json"]), Command::Apply(Output { format: Some(Format::Json) }));
+        assert_eq!(parse(&["render-diff", "plan.json", "--format", "markdown"]), Command::RenderDiff(RenderDiffArgs {
+            plan: "plan.json".into(),
+            format: Some(Format::Markdown),
+        }));
+        assert_eq!(parse(&["render-diff", "-"]), Command::RenderDiff(RenderDiffArgs {
+            plan: "-".into(),
+            format: None,
+        }));
+    }
+
+    fn parse(args: &[&str]) -> Command {
+        match aargvark::vark_explicit::<Command>(None, args.iter().map(|a| a.to_string()).collect()) {
+            Ok(aargvark::VarkRet::Ok(c)) => return c,
+            _ => panic!("{args:?} didn't parse"),
+        }
+    }
+}
+
 use {
     aargvark::{
         Aargvark,
@@ -6,6 +33,7 @@ use {
     crate::{
         apply::{
             Checkpoint,
+            DiffReport,
             Options,
             apply_with,
             diff_with,
@@ -15,11 +43,13 @@ use {
         graph::Graph,
         observe::{
             Event,
+            FailedEvent,
             Log,
         },
         render::{
             Kind,
             Lines,
+            use_color,
             who,
         },
         resource::Registry,
@@ -52,13 +82,14 @@ pub async fn app(
     return run(vark::<Command>(), graph, registry, store, options).await;
 }
 
-#[derive(Aargvark, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Aargvark, Clone, Debug, PartialEq, Eq)]
 #[vark(break_help)]
 pub enum Command {
-    Apply,
-    Destroy,
-    Diff,
-    Refresh,
+    Apply(Output),
+    Destroy(Output),
+    Diff(Output),
+    Refresh(Output),
+    RenderDiff(RenderDiffArgs),
     Unlock,
 }
 
@@ -71,6 +102,8 @@ pub enum Error {
     ),
     #[error(transparent)]
     Failed(Failures),
+    #[error(transparent)]
+    Plan(PlanError),
     #[error(transparent)]
     Saved(FallbackSave),
     #[error(transparent)]
@@ -95,11 +128,37 @@ pub struct FallbackSave {
     pub source: StoreError,
 }
 
+#[derive(Aargvark, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Ansi,
+    Json,
+    Markdown,
+    Plain,
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{source}; writing a copy of the state also failed ({attempts}), so this run's state changes are lost")]
 pub struct LostState {
     pub attempts: String,
     pub source: StoreError,
+}
+
+#[derive(Aargvark, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    pub format: Option<Format>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("reading the plan {}: {source}", .path.display())]
+pub struct PlanError {
+    pub path: std::path::PathBuf,
+    pub source: std::io::Error,
+}
+
+#[derive(Aargvark, Clone, Debug, PartialEq, Eq)]
+pub struct RenderDiffArgs {
+    pub format: Option<Format>,
+    pub plan: std::path::PathBuf,
 }
 
 pub async fn run(
@@ -109,24 +168,42 @@ pub async fn run(
     store: &impl StateStore,
     options: &Options,
 ) -> Result<(), Error> {
-    match command {
+    fn print_plan(report: &DiffReport, format: Option<Format>) {
+        let lines = || Lines::diff(report);
+        match format {
+            Some(Format::Json) => println!("{}", serde_json::to_string_pretty(report).expect("plans serialize")),
+            Some(Format::Markdown) => print!("{}", lines().markdown()),
+            Some(Format::Ansi) => print!("{}", lines().text(true)),
+            Some(Format::Plain) => print!("{}", lines().text(false)),
+            None => print!("{}", lines().text(use_color(std::io::stdout().is_terminal()))),
+        }
+    }
+
+    let (name, format) = match &command {
         Command::Unlock => return Ok(store.unlock().await?),
-        Command::Diff => {
-            let (state, _) = store.load().await?;
-            let lines = Lines::diff(&diff_with(graph, &state, registry, options).await?);
-            if std::io::stdout().is_terminal() {
-                print!("{}", lines.text(std::env::var_os("NO_COLOR").is_none()));
+        Command::RenderDiff(args) => {
+            let read = if args.plan.as_os_str() == "-" {
+                std::io::read_to_string(std::io::stdin())
             } else {
-                print!("{}", lines.markdown());
-            }
+                std::fs::read_to_string(&args.plan)
+            };
+            let plan =
+                read.and_then(|text| serde_json::from_str::<DiffReport>(&text).map_err(std::io::Error::from));
+            let plan = plan.map_err(|source| Error::Plan(PlanError {
+                path: args.plan.clone(),
+                source: source,
+            }))?;
+            print_plan(&plan, args.format);
             return Ok(());
         },
-        Command::Apply | Command::Destroy | Command::Refresh => { },
-    }
-    let name = match command {
-        Command::Apply => "apply",
-        Command::Destroy => "destroy",
-        _ => "refresh",
+        Command::Diff(out) => {
+            let (state, _) = store.load().await?;
+            print_plan(&diff_with(graph, &state, registry, options).await?, out.format);
+            return Ok(());
+        },
+        Command::Apply(out) => ("apply", out.format),
+        Command::Destroy(out) => ("destroy", out.format),
+        Command::Refresh(out) => ("refresh", out.format),
     };
     let since =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -146,24 +223,13 @@ pub async fn run(
             }
         });
         let (snapshots, mut latest) = tokio::sync::watch::channel(None::<State>);
-        let failures = Arc::new(Mutex::new(Lines::default()));
+        let failures = Arc::new(Mutex::new(Vec::<FailedEvent>::new()));
         let user_log = options.log.clone();
         options.log = Log::new({
             let failures = failures.clone();
             move |event, running| {
                 if let Event::Failed(failed) = event {
-                    failures
-                        .lock()
-                        .unwrap()
-                        .push(
-                            Kind::Failure,
-                            format!(
-                                "{}: {} failed: {}",
-                                who(&failed.node, &failed.descriptor, failed.instance),
-                                failed.action,
-                                failed.error.replace('\n', "\n    ")
-                            ),
-                        );
+                    failures.lock().unwrap().push(failed.clone());
                 }
                 user_log.event(event, running);
             }
@@ -177,19 +243,24 @@ pub async fn run(
         }));
         let running = async move {
             let empty = Graph::new();
-            return match command {
-                Command::Refresh => {
+
+            fn parts(r: impl std::fmt::Display + serde::Serialize) -> (String, serde_json::Value) {
+                return (r.to_string(), serde_json::to_value(&r).expect("reports serialize"));
+            }
+
+            return match name {
+                "refresh" => {
                     let (state, result) = refresh_with(state, registry, &options).await.into_parts();
-                    (state, result.map(|r| r.to_string()))
+                    (state, result.map(parts))
                 },
                 _ => {
-                    let target = if command == Command::Destroy {
+                    let target = if name == "destroy" {
                         &empty
                     } else {
                         graph
                     };
                     let (state, result) = apply_with(target, state, registry, &options).await.into_parts();
-                    (state, result.map(|r| r.to_string()))
+                    (state, result.map(parts))
                 },
             };
         };
@@ -237,16 +308,42 @@ pub async fn run(
             },
         };
         let failures = std::mem::take(&mut *failures.lock().unwrap());
-        if !failures.0.is_empty() {
-            let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-            eprint!("\nFailed:\n{}", failures.text(color));
+        if !failures.is_empty() {
+            let color = match format {
+                Some(Format::Ansi) => true,
+                Some(Format::Plain | Format::Markdown) => false,
+                Some(Format::Json) | None => use_color(std::io::stderr().is_terminal()),
+            };
+            let mut lines = Lines::default();
+            for failed in &failures {
+                lines.push(
+                    Kind::Failure,
+                    format!(
+                        "{}: {} failed: {}",
+                        who(&failed.node, &failed.descriptor, failed.instance),
+                        failed.action,
+                        failed.error.replace('\n', "\n    ")
+                    ),
+                );
+            }
+            eprint!("\nFailed:\n{}", lines.text(color));
+        }
+        if format == Some(Format::Json) {
+            let out = RunOutput {
+                report: result.as_ref().ok().map(|(_, json)| json.clone()),
+                failures: failures.clone(),
+                error: result.as_ref().err().map(|e| e.to_string()),
+            };
+            println!("{}", serde_json::to_string_pretty(&out).expect("run output serializes"));
         }
         let result = match result {
-            Ok(summary) => {
-                println!("{summary}");
+            Ok((summary, _)) => {
+                if format != Some(Format::Json) {
+                    println!("{summary}");
+                }
                 Ok(())
             },
-            Err(_) if !failures.0.is_empty() => Err(Error::Failed(Failures { count: failures.0.len() })),
+            Err(_) if !failures.is_empty() => Err(Error::Failed(Failures { count: failures.len() })),
             Err(e) => Err(Error::Apply(e)),
         };
         return match (result, saved) {
@@ -261,4 +358,11 @@ pub async fn run(
     let unlocked = store.unlock().await;
     ran?;
     return Ok(unlocked?);
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct RunOutput {
+    pub error: Option<String>,
+    pub failures: Vec<FailedEvent>,
+    pub report: Option<serde_json::Value>,
 }

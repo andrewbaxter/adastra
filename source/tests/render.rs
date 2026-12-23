@@ -101,8 +101,35 @@ fn diffs_render_as_signed_trees() {
 "#;
     let lines = Lines::diff(&report);
     assert_eq!(lines.text(false), expected);
-    assert_eq!(lines.markdown(), format!("```diff\n{expected}```\n"));
+    let markdown =
+        expected
+            .replace("~ compute instance (vm #2): update", "! compute instance (vm #2): update")
+            .replace("± worker (w #3): replace (forced)", "! worker (w #3): replace (forced)");
+    assert_eq!(lines.markdown(), format!("```diff\n{markdown}```\n"));
+    let json = serde_json::to_string(&report).unwrap();
+    assert_eq!(serde_json::from_str::<DiffReport>(&json).unwrap(), report, "plans round-trip through json");
+    assert_eq!(serde_json::to_value(&report).unwrap()["actions"][3], json!({
+        "action": "delete",
+        "descriptor": "",
+        "instance": 4,
+        "node": "disk",
+    }));
     assert!(lines.text(true).contains("\x1b[33m~ compute instance (vm #2): update\x1b[0m"), "{}", lines.text(true));
     assert!(lines.text(true).contains("\n      template:\n"), "context lines are not coloured");
     assert_eq!(Lines::diff(&DiffReport::default()).text(false), "  no changes\n");
+}
+
+#[test]
+fn markdown_fences_outlast_backticks_in_values() {
+    let report = DiffReport { actions: vec![Action::Create(CreateAction {
+        node: NodeId::new("doc"),
+        descriptor: String::new(),
+        inputs: Value::Object([("body".to_string(), Value::from("```oops````"))].into()),
+        changes: vec![],
+        replaces: None,
+        forced: false,
+    })] };
+    let md = Lines::diff(&report).markdown();
+    assert!(md.starts_with("`````diff\n"), "{md}");
+    assert!(md.ends_with("\n`````\n"), "{md}");
 }
