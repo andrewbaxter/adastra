@@ -60,7 +60,7 @@ Right now there are two main sources for resources:
 
   Use `exterra-adastra-download` (from crate `exterra-adastra`) to download the providers you want to use. You'll need to have these downloaded when compiling (for the type information) or running. It has three modes: 1. Download the providers in the lockfile. 2. (with `--add`) Download and add a provider to the lockfile. 3. (with `--add-signer` too) Also store the signer for the provider in the signers file.
 
-  Use `exterra_adastra::generate` in e.g. `build.rs`, which takes a provider binary and produces graph node definitions. You give your generated module a name, like `google`, then you can use `exterra_adastra::import!(pub google)` to create the module to use.
+  Use `exterra_adastra::generate` in e.g. `build.rs`, which takes a provider binary and produces graph node definitions. You give your generated module a name, like `google`, then you can use `exterra_adastra::import!(pub google)` to create the module, and then `google::register` to register it for use.
 
 - You can define custom resources in Rust
 
@@ -90,6 +90,10 @@ To delete everything, do `apply` with an empty graph.
 
 You can write your own executables to expose these operations to users/CI as suits your workflow, but there's an `app` helper which takes a graph and produces a `terraform`-like CLI that supports S3-compatible state storage.
 
+## Migrating from Terraform
+
+This crate also contains a binary `exterra-adastra-migrate` which can generate `adastra` code from Terraform config or state files.
+
 ## Other things
 
 There are also helpers for persisting state to S3-like storage.
@@ -115,13 +119,13 @@ resource! {
             $(
                 #[ATTR]*
                 VIS? FIELD: TYPE,
-            )* 
-        } 
+            )*
+        }
     )?
 
     #[ATTR]*
     inputs {
-        $( 
+        $(
             #[ATTR]*
             #[inert | replace | update]
             $(#[sensitive])?
@@ -139,48 +143,49 @@ resource! {
         )*
     }
 
-    $( 
+    $(
         #[ATTR]*
-        state { 
-            $( 
-                #[ATTR]* 
-                VIS? FIELD: TYPE, 
-            )* 
-        } 
+        state {
+            $(
+                #[ATTR]*
+                VIS? FIELD: TYPE,
+            )*
+        }
     )?
 
-    $( 
-        #[ATTR]* 
-        delete_params { 
-            $( 
-                #[ATTR]* 
-                $(#[sensitive])? 
-                VIS? FIELD: TYPE, 
-            )* 
-        } 
+    $(
+        #[ATTR]*
+        delete_params {
+            $(
+                #[ATTR]*
+                $(#[sensitive])?
+                VIS? FIELD: TYPE,
+            )*
+        }
     )?
 
-    async fn create(ctx, inputs) -> Result<TypedCreated<NAMERegistration>, OpError> { 
-        // -> Result<TypedCreated<NAMERegistration>, OpError> 
-    }
-
-    async fn update(ctx, registration, inputs) { 
+    async fn create(ctx, inputs) {
         // -> Result<TypedCreated<NAMERegistration>, OpError>
     }
 
-    async fn delete(ctx, registration, inputs) -> Result<(), OpError> {
+    async fn update(ctx, instance, inputs) {
+        // -> Result<TypedCreated<NAMERegistration>, OpError>
     }
 
-    async fn fetch(ctx, registration) {
-        // -> Result<NAMEOutputs, OpError> 
+    async fn delete(ctx, instance, inputs) {
+        // -> Result<(), OpError>
     }
 
-    async fn refresh(ctx, registration) {
-        // -> Result<Option<TypedObserved<NAMERegistration>>, OpError> 
+    async fn fetch(ctx, instance) {
+        // -> Result<NAMEOutputs, OpError>
+    }
+
+    async fn refresh(ctx, instance) {
+        // -> Result<Option<TypedObserved<NAMERegistration>>, OpError>
     }
 
     async fn import(ctx, data) {
-        // -> Result<TypedObserved<NAMERegistration>, OpError> 
+        // -> Result<TypedObserved<NAMERegistration>, OpError>
     }
 }
 ```
@@ -200,7 +205,9 @@ resource! {
         $( #[ATTR]* $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
-    async fn expand(PAT: &OpContext, PAT: NAMEInputs) -> Result<(Graph, Field<NAMEOutputs>), OpError> { .. }
+    async fn expand(ctx, inputs) {
+        // -> Result<(Graph, Field<NAMEOutputs>), OpError>
+    }
 }
 ```
 
@@ -211,13 +218,24 @@ resource! {
     pub NixImage;
     inputs { #[replace] derivation: String }
     outputs { name: String, file: String }
-    async fn create(ctx, inputs) { Ok(Created::new(Outputs { .. })) }
+    async fn create(ctx, inputs) { Ok(TypedCreated::new(NixImageOutputs { .. })) }
     async fn update(ctx, instance, inputs) { .. }
     async fn delete(ctx, instance, params) { .. }
     ...
 }
 let nixos = BuildNixImage { id, descriptor, derivation }.build().add(&mut graph);
 ```
+
+#### `record`
+
+```rust
+#[record]
+VIS struct NAME {
+    $( #[ATTR]* $(#[inert | replace | update])? $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+}
+```
+
+Make a field value from a struct. Produces a `BuildNAME`/`NAMEInput` builder and `NAMERef` reference types.
 
 #### `inline`
 
@@ -226,8 +244,8 @@ inline!(
     &mut adastra::Graph,
     adastra::NodeId,
     Into<String>,
-    (#[sensitive]? IDENT ( : TYPE )? = EXPR, *) -> { 
-        ATTR* #[sensitive]? VIS? IDENT : TYPE,
+    (#[sensitive]? IDENT ( : TYPE )? = EXPR, *) -> {
+        ATTR* #[expiring]? #[sensitive]? VIS? IDENT : TYPE,
         *
     } {
         ...
