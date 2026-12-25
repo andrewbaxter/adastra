@@ -66,8 +66,6 @@ Right now there are two main sources for resources:
 
   Define your resource with `resource!` which handles coordinating various types/state/metadata (or define your struct and implement `ResourceType` directly).
 
-  You can also create one-off stateless inline resources from a function using `inline!`
-
 ## Runtime
 
 You need three things:
@@ -108,6 +106,8 @@ In [./source/examples](./source/examples)
 
 #### `resource`
 
+Create a normal, full lifecycle resource type:
+
 ```rust
 resource! {
     #[type_id = STR_LIT]
@@ -128,6 +128,7 @@ resource! {
         $(
             #[ATTR]*
             #[inert | replace | update]
+            $(#[ephemeral])?
             $(#[sensitive])?
             VIS? FIELD: TYPE,
         )*
@@ -137,7 +138,7 @@ resource! {
     outputs {
         $(
             #[ATTR]*
-            $(#[expiring])?
+            $(#[ephemeral])?
             $(#[sensitive])?
             VIS? FIELD: TYPE,
         )*
@@ -190,6 +191,32 @@ resource! {
 }
 ```
 
+Create a stateless resource type, that just needs `create` (shorthand).
+
+```rust
+resource! {
+    #[type_id = STR_LIT]
+    #[stateless]
+    VIS NAME;
+
+    $( #[ATTR]* registration { $( #[ATTR]* VIS? FIELD: TYPE, )* } )?
+
+    #[ATTR]* inputs {
+        $( #[ATTR]* $(#[inert | replace | update])? $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+    }
+
+    #[ATTR]* outputs {
+        $( #[ATTR]* $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+    }
+
+    async fn create(ctx, inputs) {
+        // -> Result<TypedCreated<NAMERegistration>, OpError>
+    }
+}
+```
+
+Create an "expander" resource type, like for-each:
+
 ```rust
 resource! {
     #[type_id = STR_LIT]
@@ -202,7 +229,7 @@ resource! {
     }
 
     #[ATTR]* outputs {
-        $( #[ATTR]* $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+        $( #[ATTR]* $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
     async fn expand(ctx, inputs) {
@@ -211,7 +238,7 @@ resource! {
 }
 ```
 
-like:
+Then use it like:
 ```rust
 resource! {
     #[type_id = "example:nix_image"]
