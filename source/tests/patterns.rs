@@ -353,8 +353,8 @@ async fn env_fields_are_ephemeral_nodes_that_report_missing_variables_together()
     }
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_STRING")).unwrap();
-    reg.register(Env::<Vec<i64>>::new("ADASTRA_TEST_ENV_LIST")).unwrap();
+    reg.register(Env::<String>::new()).unwrap();
+    reg.register(Env::<Vec<i64>>::new()).unwrap();
     let mk = || {
         let mut g = Graph::new();
         let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_STRING");
@@ -436,7 +436,7 @@ async fn env_fields_are_reread_by_refreshes_and_deletes_without_the_graph() {
     };
     let err = run(&unregistered, &mut State::new(), &reg).await.unwrap_err();
     assert!(matches!(err, ApplyError::UnknownType(_)), "{err}");
-    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_CONFIG")).unwrap();
+    reg.register(Env::<String>::new()).unwrap();
     if cfg!(feature = "redact-env") {
         return;
     }
@@ -786,7 +786,7 @@ async fn older_states_migrate_env_types_markers_and_creation_times() {
     }
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
-    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_MIGRATE")).unwrap();
+    reg.register(Env::<String>::new()).unwrap();
     let mut g = Graph::new();
     let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_MIGRATE");
     g.add_root(

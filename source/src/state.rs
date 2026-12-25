@@ -271,26 +271,6 @@ impl State {
             }
         }
         let mut state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
-        if version == 4 {
-            let retype = |def: &mut NodeDef| {
-                if def.type_id.to_string() == "adastra:env" {
-                    let Expr::Map(m) = &def.inputs else {
-                        return Err(ApplyError::Corrupt(format!("{}: an env node has no inputs map", def.id)));
-                    };
-                    let Some(Expr::Lit(Value::String(name))) = m.get("name") else {
-                        return Err(ApplyError::Corrupt(format!("{}: an env node has no variable name", def.id)));
-                    };
-                    def.type_id = crate::env::type_id(name);
-                }
-                return Ok(());
-            };
-            for ns in state.nodes.values_mut() {
-                retype(&mut ns.def)?;
-                for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
-                    retype(&mut inst.def)?;
-                }
-            }
-        }
         state.version = STATE_VERSION;
         return Ok(state);
     }

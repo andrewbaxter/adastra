@@ -495,7 +495,7 @@ pub fn generate(
         config: Option<&'a Value>,
         decls: Vec<TokenStream>,
         depth: usize,
-        envs: BTreeMap<String, TokenStream>,
+        env_types: Vec<TokenStream>,
         from_state: bool,
         names: BTreeSet<String>,
         notes: Vec<String>,
@@ -707,7 +707,9 @@ pub fn generate(
                 self.notes.push(note);
             }
             let t = self.rust_type(m, hint, scope);
-            self.envs.insert(var.to_string(), t.clone());
+            if !self.env_types.iter().any(|seen| seen.to_string() == t.to_string()) {
+                self.env_types.push(t.clone());
+            }
             return (quote!(:: adastra:: Field::<#t >:: env(&mut graph, #var)), Kind::Exact(t.to_string()));
         }
 
@@ -1148,7 +1150,7 @@ pub fn generate(
         names: BTreeSet::new(),
         decls: Vec::new(),
         depth: 0,
-        envs: BTreeMap::new(),
+        env_types: Vec::new(),
     };
     for f in found {
         let segment = |name: &str, index: &Option<String>| -> String {
@@ -1228,9 +1230,8 @@ pub fn generate(
     let modules: Vec<_> = schemas.iter().map(|s| format_ident!("{}", ident(&s.module, &[]))).collect();
     let ids: Vec<&str> = g.res.iter().map(|r| r.id.as_str()).collect();
     let addresses: Vec<String> = g.res.iter().map(|r| r.address.to_string()).collect();
-    let env_vars: Vec<&String> = g.envs.keys().collect();
-    let env_types: Vec<&TokenStream> = g.envs.values().collect();
-    let registry = if g.envs.is_empty() {
+    let env_types = &g.env_types;
+    let registry = if env_types.is_empty() {
         format_ident!("_registry")
     } else {
         format_ident!("registry")
@@ -1247,7 +1248,7 @@ pub fn generate(
             doc = " Registers the environment variables `graph` reads."
         ] pub fn register_env(#registry: & mut:: adastra:: Registry) -> Result <(),
         :: adastra:: ApplyError > {
-            #(#registry.register(:: adastra:: Env::<#env_types >:: new(#env_vars)) ?;) * return Ok(());
+            #(#registry.register(:: adastra:: Env::<#env_types >:: new()) ?;) * return Ok(());
         }
         pub fn graph() -> :: adastra:: Graph {
             #body

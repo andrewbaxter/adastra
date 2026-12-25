@@ -299,13 +299,15 @@ pub struct Field<T> {
 }
 
 impl<T> Field<T> {
-    pub fn env(graph: &mut Graph, name: &str) -> Field<T> {
+    pub fn env(graph: &mut Graph, name: &str) -> Field<T>
+    where
+        T: crate::env::EnvValue {
         let id = NodeId::new("env").child(name);
         graph.add(
             NodeDef::new::<Json>(
                 id.clone(),
                 format!("environment variable {name}"),
-                crate::env::type_id(name),
+                crate::env::type_id::<T>(),
                 Expr::default(),
             ).input::<String>("name", Field::lit(name)),
         );

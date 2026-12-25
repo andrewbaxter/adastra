@@ -55,7 +55,10 @@ pub use {
         refresh,
         refresh_with,
     },
-    env::Env,
+    env::{
+        Env,
+        EnvValue,
+    },
     error::{
         ApplyError,
         Failures,

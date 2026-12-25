@@ -35,24 +35,74 @@ use {
     },
 };
 
+macro_rules! env_values{
+    ($($t: ty => $id: literal), *) => {
+        $(impl EnvValue for $t {
+            fn type_id() -> String {
+                return $id.to_string();
+            }
+        }) *
+    };
+}
+
+env_values!(
+    String => "string",
+    bool => "bool",
+    i8 => "i8",
+    i16 => "i16",
+    i32 => "i32",
+    i64 => "i64",
+    u8 => "u8",
+    u16 => "u16",
+    u32 => "u32",
+    u64 => "u64",
+    f32 => "f32",
+    f64 => "f64",
+    Json => "json"
+);
+
+pub trait EnvValue: DeserializeOwned + Serialize + 'static {
+    fn type_id() -> String;
+}
+
+impl<T: EnvValue> EnvValue for BTreeMap<String, T> {
+    fn type_id() -> String {
+        return format!("map<{}>", T::type_id());
+    }
+}
+
+impl<T: EnvValue> EnvValue for Option<T> {
+    fn type_id() -> String {
+        return format!("option<{}>", T::type_id());
+    }
+}
+
+impl<T: EnvValue> EnvValue for Vec<T> {
+    fn type_id() -> String {
+        return format!("vec<{}>", T::type_id());
+    }
+}
+
 #[doc(hidden)]
 pub enum AsEnv {}
 
 pub struct Env<T> {
     _t: PhantomData<fn() -> T>,
-    name: String,
 }
 
 impl<T> Env<T> {
-    pub fn new(name: impl Into<String>) -> Env<T> {
-        return Env {
-            name: name.into(),
-            _t: PhantomData,
-        };
+    pub fn new() -> Env<T> {
+        return Env { _t: PhantomData };
     }
 }
 
-impl<T: DeserializeOwned + Serialize + 'static> Register<AsEnv> for Env<T> {
+impl<T> Default for Env<T> {
+    fn default() -> Env<T> {
+        return Env::new();
+    }
+}
+
+impl<T: EnvValue> Register<AsEnv> for Env<T> {
     fn register_into(self, registry: &mut Registry) -> Result<(), ApplyError> {
         struct EnvType {
             parse: fn(&str, &str) -> Result<Json, OpError>,
@@ -142,7 +192,7 @@ impl<T: DeserializeOwned + Serialize + 'static> Register<AsEnv> for Env<T> {
             }
         }
 
-        return registry.register_untyped(type_id(&self.name), EnvType { parse: |name: &str, raw: &str| {
+        return registry.register_untyped(type_id::<T>(), EnvType { parse: |name: &str, raw: &str| {
             let value = match T::deserialize(Json::String(raw.to_string())) {
                 Ok(v) => v,
                 Err(_) => {
@@ -162,6 +212,10 @@ impl<T: DeserializeOwned + Serialize + 'static> Register<AsEnv> for Env<T> {
     }
 }
 
-pub(crate) fn type_id(name: &str) -> TypeId {
-    return TypeId::new(format!("adastra:env:{name}"));
+pub(crate) fn type_id<T: EnvValue>() -> TypeId {
+    let id = <T as EnvValue>::type_id();
+    if id == "string" {
+        return TypeId::new("adastra:env");
+    }
+    return TypeId::new(format!("adastra:env:{id}"));
 }
