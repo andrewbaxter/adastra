@@ -362,7 +362,7 @@ impl ResourceDescription {
         }
         if self.is_data_source() {
             for f in fields(&self.state, &self.resource_type)? {
-                schema = schema.expiring_output(f.name);
+                schema = schema.ephemeral_output(f.name);
             }
         }
         return Ok(schema);

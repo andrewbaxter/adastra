@@ -190,7 +190,7 @@ impl Lines {
             Value::String(s) => Some(serde_json::to_string(s).expect("a string serializes")),
             Value::Unknown => Some("(known after apply)".to_string()),
             Value::Redacted(_) => Some("(sensitive)".to_string()),
-            Value::Expired(_) => Some("(expired)".to_string()),
+            Value::Ephemeral(_) => Some("(ephemeral)".to_string()),
             Value::Object(m) if m.is_empty() => Some("{}".to_string()),
             Value::Array(a) if a.is_empty() => Some("[]".to_string()),
             Value::Object(_) | Value::Array(_) => None,

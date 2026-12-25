@@ -249,6 +249,7 @@ pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
     pub checkpoint: Option<Checkpoint>,
     pub log: Log,
+    pub now: Option<std::time::SystemTime>,
     pub parallelism: usize,
     pub protect: BTreeSet<NodeId>,
     pub replace: BTreeSet<NodeId>,
@@ -269,6 +270,20 @@ impl Options {
     pub fn log(mut self, log: Log) -> Options {
         self.log = log;
         return self;
+    }
+
+    pub fn now(mut self, now: std::time::SystemTime) -> Options {
+        self.now = Some(now);
+        return self;
+    }
+
+    pub(crate) fn now_secs(&self) -> u64 {
+        return self
+            .now
+            .unwrap_or_else(std::time::SystemTime::now)
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
     }
 
     pub fn parallelism(mut self, n: usize) -> Options {

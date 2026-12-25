@@ -36,9 +36,26 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
     let expander = input.methods.contains_key("expand");
     let required: &[&str] = if expander {
         &["expand"]
+    } else if input.stateless {
+        if let Some((_, m)) = input.methods.iter().find(|(m, _)| *m != "create") {
+            return Err(syn::Error::new_spanned(&m.name, "a `#[stateless]` resource only has `fn create`"));
+        }
+        &["create"]
     } else {
         &["create", "delete", "fetch", "import", "refresh", "update"]
     };
+    if input.stateless {
+        if expander {
+            return Err(syn::Error::new_spanned(registration, "an expander cannot be `#[stateless]`"));
+        }
+        for s in ["delete_params", "state"] {
+            if let Some((ident, _)) = input.sections.get(s) {
+                return Err(
+                    syn::Error::new_spanned(ident, "a `#[stateless]` resource has no state or delete parameters"),
+                );
+            }
+        }
+    }
     for m in required {
         if !input.methods.contains_key(*m) {
             return Err(syn::Error::new_spanned(registration, format!("missing `fn {m}`")));
@@ -66,16 +83,16 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
     let inputs = if expander {
         record::members(&inputs_sec.fields, &[Flag::Sensitive], "expander inputs")?
     } else {
-        let inputs =
+        let mut inputs =
             record::members(
                 &inputs_sec.fields,
-                &[Flag::Inert, Flag::Replace, Flag::Sensitive, Flag::Update],
+                &[Flag::Ephemeral, Flag::Inert, Flag::Replace, Flag::Sensitive, Flag::Update],
                 "inputs",
             )?;
-        for m in &inputs {
+        for m in &mut inputs {
             let policies =
                 m.flags.iter().filter(|f| matches!(f, Flag::Inert | Flag::Replace | Flag::Update)).count();
-            if policies != 1 {
+            if policies > 1 || (policies == 0 && !input.stateless) {
                 return Err(
                     syn::Error::new_spanned(
                         &m.ident,
@@ -83,10 +100,13 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
                     ),
                 );
             }
+            if policies == 0 {
+                m.flags.push(Flag::Update);
+            }
         }
         inputs
     };
-    let outputs = record::members(&outputs_sec.fields, &[Flag::Expiring, Flag::Sensitive], "outputs")?;
+    let outputs = record::members(&outputs_sec.fields, &[Flag::Ephemeral, Flag::Sensitive], "outputs")?;
     let delete_params = match input.sections.get("delete_params") {
         Some((_, sec)) => Some((sec, record::members(&sec.fields, &[Flag::Sensitive], "delete parameters")?)),
         None => None,
@@ -259,6 +279,11 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
                     def: self.def.delete_after(before)
                 };
             }
+            #vis fn expire_after(self, lifetime: :: std:: time:: Duration) -> #handle_ty {
+                return #handle_ty {
+                    def: self.def.expire_after(lifetime)
+                };
+            }
             #vis fn previous_delete_after(self, before: :: adastra:: EventRef) -> #handle_ty {
                 return #handle_ty {
                     def: self.def.previous_delete_after(before)
@@ -350,8 +375,45 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
                 :: adastra:: OpError > #block
             });
         }
+        if input.stateless {
+            let unreached = quote!({
+                unreachable!("stateless resources are handled by the typed adapter")
+            });
+            impls.push(quote!{
+                async fn update(
+                    &self,
+                    _ctx: #ctx,
+                    _instance: #instance,
+                    _inputs: &#inputs_ty
+                ) -> :: core:: result:: Result <:: adastra:: TypedCreated < Self >,
+                :: adastra:: OpError > #unreached async fn delete(
+                    &self,
+                    _ctx: #ctx,
+                    _instance: #instance,
+                    _params: &:: adastra:: Empty
+                ) -> :: core:: result:: Result <(),
+                :: adastra:: OpError > #unreached async fn fetch(
+                    &self,
+                    _ctx: #ctx,
+                    _instance: #instance
+                ) -> :: core:: result:: Result < #outputs_ty,
+                :: adastra:: OpError > #unreached async fn refresh(
+                    &self,
+                    _ctx: #ctx,
+                    _instance: #instance
+                ) -> :: core:: result:: Result <:: core:: option:: Option <:: adastra:: TypedObserved < Self >>,
+                :: adastra:: OpError > #unreached async fn import(
+                    &self,
+                    _ctx: #ctx,
+                    _id: &:: adastra:: Json
+                ) -> :: core:: result:: Result <:: adastra:: TypedObserved < Self >,
+                :: adastra:: OpError > #unreached
+            });
+        }
+        let stateless = input.stateless;
         local.extend(quote!{
             impl:: adastra:: Resource for #registration {
+                const STATELESS: bool = #stateless;
                 const TYPE_ID: &'static str = #type_id;
                 type DeleteParams = #delete_ty;
                 type Inputs = #inputs_ty;
@@ -373,6 +435,7 @@ pub(crate) struct Input {
     methods: BTreeMap<String, Method>,
     name: Ident,
     sections: BTreeMap<String, (Ident, Section)>,
+    stateless: bool,
     type_id: LitStr,
     vis: Visibility,
 }
@@ -380,9 +443,20 @@ pub(crate) struct Input {
 impl Parse for Input {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut type_id = None;
+        let mut stateless = false;
         for a in input.call(Attribute::parse_outer)? {
+            if a.path().is_ident("stateless") {
+                a.meta.require_path_only()?;
+                stateless = true;
+                continue;
+            }
             if !a.path().is_ident("type_id") {
-                return Err(syn::Error::new_spanned(&a, "only `#[type_id = \"...\"]` goes on the resource name"));
+                return Err(
+                    syn::Error::new_spanned(
+                        &a,
+                        "only `#[type_id = \"...\"]` and `#[stateless]` go on the resource name",
+                    ),
+                );
             }
             let syn::Meta::NameValue(nv) = &a.meta else {
                 return Err(syn::Error::new_spanned(&a, "expected `#[type_id = \"...\"]`"));
@@ -473,6 +547,7 @@ impl Parse for Input {
             vis: vis,
             methods: methods,
             sections: sections,
+            stateless: stateless,
             type_id: type_id,
         });
     }

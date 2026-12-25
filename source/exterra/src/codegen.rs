@@ -117,17 +117,14 @@ pub(crate) fn emit(
                 Self {
                     def: self.def.input::<#optional_types >(#optional_keys, value)
                 }
-            }) * #(
-                pub fn #after(self, before: :: adastra:: EventRef) -> Self {
-                    Self {
-                        def: self.def.#after(before)
-                    }
+            }) * #(pub fn #after(self, before: :: adastra:: EventRef) -> Self {
+                Self {
+                    def: self.def.#after(before)
                 }
-            ) * pub fn policy(
-                self,
-                path: impl Into <:: adastra:: Pattern >,
-                policy: :: adastra:: ChangePolicy
-            ) -> Self {
+            }) * pub fn expire_after(self, lifetime: :: std:: time:: Duration) -> Self {
+                Self { def: self.def.expire_after(lifetime) }
+            }
+            pub fn policy(self, path: impl Into<::adastra::Pattern>, policy: ::adastra::ChangePolicy) -> Self {
                 Self { def: self.def.policy(path, policy) }
             }
             pub fn sensitive(self, path: impl Into<::adastra::Pattern>) -> Self {
@@ -244,7 +241,7 @@ impl<'a> Emitter<'a> {
         refs: &str,
         maskoid: &'a Maskoid,
         input: bool,
-        expiring: bool,
+        ephemeral: bool,
     ) -> Result<(), SchemaError> {
         let members = self.members(maskoid, name, input)?;
         let name_str = name;
@@ -292,15 +289,16 @@ impl<'a> Emitter<'a> {
                 if input && m.sensitive {
                     return quote!(
                         schema.inputs.push((path.clone(), ::adastra::InputAttrs {
+                            ephemeral: false,
                             policy: None,
                             sensitive: true
                         }));
                     )
                 }
-                if !input && (m.sensitive || expiring) {
+                if !input && (m.sensitive || ephemeral) {
                     let sensitive = m.sensitive;
                     return quote!(schema.outputs.push((path.clone(), :: adastra:: OutputAttrs {
-                        expiring: #expiring,
+                        ephemeral: #ephemeral,
                         sensitive: #sensitive
                     }));)
                 }

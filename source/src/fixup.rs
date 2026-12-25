@@ -148,13 +148,30 @@ pub async fn import_with(
         let salt = state.salt().to_string();
         for (p, r) in def.inputs.refs() {
             let target = &valid.nodes[&r.node];
-            let expiring = match registry.schema(target) {
-                Ok(s) => s.target_expiring(&r.target),
+            let ephemeral = match registry.schema(target) {
+                Ok(s) => s.target_ephemeral(&r.target),
                 Err(e) => break 'run Err(e),
             };
-            if expiring {
+            if ephemeral {
                 let marker =
-                    Value::Expired(crate::sanitize::salted_hash(&salt, inputs.at(&p).unwrap_or(&Value::Null)));
+                    Value::Ephemeral(crate::sanitize::salted_hash(&salt, inputs.at(&p).unwrap_or(&Value::Null)));
+                inputs.set(&p, marker);
+            }
+        }
+        for (pattern, attrs) in &schema.inputs {
+            if !attrs.ephemeral {
+                continue;
+            }
+            for (leaf, _) in inputs.leaves() {
+                if !pattern.covers(&leaf) || leaf.0.len() < pattern.len() {
+                    continue;
+                }
+                let p = crate::value::Path(leaf.0[..pattern.len()].to_vec());
+                if inputs.at(&p).is_some_and(Value::is_marker) {
+                    continue;
+                }
+                let marker =
+                    Value::Ephemeral(crate::sanitize::salted_hash(&salt, inputs.at(&p).unwrap_or(&Value::Null)));
                 inputs.set(&p, marker);
             }
         }
@@ -196,10 +213,11 @@ pub async fn import_with(
         }
         let iid = state.alloc();
         let inst = Instance {
+            created_at: options.now_secs(),
             id: iid,
             def: def.clone(),
             inputs: inputs.clone(),
-            outputs: schema.strip_expiring(Value::from(observed.outputs)),
+            outputs: schema.strip_ephemeral(Value::from(observed.outputs)),
             provider_state: Value::from(observed.provider_state),
             refs: refs,
             generation: 1,

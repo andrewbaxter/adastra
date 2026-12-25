@@ -346,7 +346,7 @@ async fn empty_graph_tears_down_in_reverse_holding_order() {
 }
 
 #[tokio::test]
-async fn env_fields_are_expiring_nodes_that_report_missing_variables_together() {
+async fn env_fields_are_ephemeral_nodes_that_report_missing_variables_together() {
     unsafe {
         std::env::set_var("ADASTRA_TEST_ENV_STRING", "s3cret-one");
         std::env::set_var("ADASTRA_TEST_ENV_LIST", "[1, 2]");
@@ -382,7 +382,10 @@ async fn env_fields_are_expiring_nodes_that_report_missing_variables_together() 
     assert_eq!(report.created, 3);
     assert_eq!(cloud.take_log(), vec![r#"create vm {"list":[1,2],"size":1,"text":"s3cret-one"}"#]);
     let inputs = serde_json::to_string(&state.current(&NodeId::new("vm")).unwrap().inputs).unwrap();
-    assert!(!inputs.contains("s3cret") && inputs.contains("$expired"), "the value is stored as a hash only: {inputs}");
+    assert!(
+        !inputs.contains("s3cret") && inputs.contains("$ephemeral"),
+        "the value is stored as a hash only: {inputs}"
+    );
     assert_eq!(state.current(&NodeId::new("env").child("ADASTRA_TEST_ENV_STRING")).unwrap().outputs, json!({ }));
     assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty());
     unsafe {
@@ -459,6 +462,85 @@ async fn env_fields_are_reread_by_refreshes_and_deletes_without_the_graph() {
     run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec!["delete vm-1"]);
     assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn ephemeral_inputs_are_stored_as_hashes_and_resolved_when_needed() {
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    reg
+        .register_untyped(
+            TypeId::new("secretive"),
+            Mock::new(
+                &cloud,
+                Schema::new()
+                    .input(Pattern::root(), ChangePolicy::Replace)
+                    .input("password", ChangePolicy::Update)
+                    .ephemeral_input("password"),
+            ),
+        )
+        .unwrap();
+    let mk = |password: &str| {
+        return Graph
+        ::new().root_node(
+            NodeDef::new(
+                NodeId::new("db"),
+                "db",
+                TypeId::new("secretive"),
+                Expr::map([("size", Expr::lit(1)), ("password", Expr::lit(password))]),
+            ),
+        );
+    };
+    let mut state = State::new();
+    run(&mk("p1"), &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"create db {"password":"p1","size":1}"#]);
+    let stored = &state.current(&NodeId::new("db")).unwrap().inputs;
+    assert!(stored["password"].ephemeral().is_some(), "{stored:?}");
+    assert!(diff(&mk("p1"), &state, &reg).await.unwrap().is_empty());
+    let lines: Vec<String> = diff(&mk("p2"), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(lines.iter().any(|l| l.starts_with("update db")), "{lines:?}");
+    run(&mk("p2"), &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"update db {"password":"p2","size":1}"#]);
+    let (state, result) = refresh(reload(&state), &reg).await.into_parts();
+    result.unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"refresh db {"password":"p2","size":1}"#], "resolved from the node");
+    assert!(state.current(&NodeId::new("db")).unwrap().inputs["password"].ephemeral().is_some());
+    assert!(diff(&mk("p2"), &state, &reg).await.unwrap().is_empty(), "refreshing keeps the stored hash");
+    let mut state = reload(&state);
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
+    assert!(cloud.take_log()[0].starts_with("delete db-"));
+    assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn ephemeral_outputs_are_refetched_not_reused() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let mk = |n: i64| {
+        return Graph::new()
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("cred"),
+                    "cred",
+                    TypeId::new("cred"),
+                    Expr::map([("scope", Expr::lit("x"))]),
+                ),
+            )
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("vm"),
+                    "vm",
+                    TypeId::new("thing"),
+                    Expr::map([("token", Expr::weak(NodeId::new("cred"), "token")), ("size", Expr::lit(n))]),
+                ).policy("token", ChangePolicy::Inert),
+            );
+    };
+    run(&mk(1), &mut state, &reg).await.unwrap();
+    cloud.take_log();
+    let mut state = reload(&state);
+    run(&mk(2), &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec!["fetch cred", r#"update vm {"size":2,"token":"tok-refetched-1"}"#]);
 }
 
 #[tokio::test]
@@ -601,37 +683,6 @@ async fn expanders_nest_and_children_may_reference_outer_nodes() {
 }
 
 #[tokio::test]
-async fn expiring_outputs_are_refetched_not_reused() {
-    let cloud = Cloud::new();
-    let reg = registry(&cloud);
-    let mut state = State::new();
-    let mk = |n: i64| {
-        return Graph::new()
-            .root_node(
-                NodeDef::new(
-                    NodeId::new("cred"),
-                    "cred",
-                    TypeId::new("cred"),
-                    Expr::map([("scope", Expr::lit("x"))]),
-                ),
-            )
-            .root_node(
-                NodeDef::new(
-                    NodeId::new("vm"),
-                    "vm",
-                    TypeId::new("thing"),
-                    Expr::map([("token", Expr::weak(NodeId::new("cred"), "token")), ("size", Expr::lit(n))]),
-                ).policy("token", ChangePolicy::Inert),
-            );
-    };
-    run(&mk(1), &mut state, &reg).await.unwrap();
-    cloud.take_log();
-    let mut state = reload(&state);
-    run(&mk(2), &mut state, &reg).await.unwrap();
-    assert_eq!(cloud.take_log(), vec!["fetch cred", r#"update vm {"size":2,"token":"tok-refetched-1"}"#]);
-}
-
-#[tokio::test]
 async fn failed_create_leaves_consistent_state_and_resumes() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
@@ -701,6 +752,75 @@ async fn inert_override_ignores_changes_and_hydrates_stored_value() {
     assert!(cloud.take_log().is_empty());
     run(&mk("y", 2), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"update vm {"size":2,"tag":"x"}"#]);
+}
+
+#[tokio::test]
+async fn older_states_migrate_env_types_markers_and_creation_times() {
+    fn downgrade(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if m.len() == 1 && let Some(h) = m.remove("$ephemeral") {
+                    m.insert("$expired".to_string(), h);
+                }
+                m.remove("created_at");
+                m.remove("expire_after");
+                m.values_mut().for_each(downgrade);
+            },
+            serde_json::Value::Array(items) => items.iter_mut().for_each(downgrade),
+            _ => { },
+        }
+    }
+
+    fn created_at_zero(state: &State) -> serde_json::Value {
+        let mut state = state.clone();
+        for ns in state.nodes.values_mut() {
+            for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+                inst.created_at = 0;
+            }
+        }
+        return state.to_json();
+    }
+
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_MIGRATE", "migrated");
+    }
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_MIGRATE")).unwrap();
+    let mut g = Graph::new();
+    let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_MIGRATE");
+    g.add_root(
+        NodeDef::new(
+            NodeId::new("vm"),
+            "vm",
+            TypeId::new("thing"),
+            Expr::map([("size", Expr::lit(1))]),
+        ).input::<String>("name", text),
+    );
+    if cfg!(feature = "redact-env") {
+        return;
+    }
+    let mut state = State::new();
+    run(&g, &mut state, &reg).await.unwrap();
+    let current = state.to_json();
+    assert!(current.to_string().contains("$ephemeral"), "{current}");
+    let mut five = current.clone();
+    downgrade(&mut five);
+    five["version"] = json!(5);
+    let migrated = State::from_json(five.clone()).unwrap();
+    assert!(migrated.current(&NodeId::new("vm")).unwrap().created_at > 0, "nothing expires on upgrade");
+    assert_eq!(created_at_zero(&migrated), created_at_zero(&state));
+    let mut four = five;
+    four["version"] = json!(4);
+    for path in [vec!["def"], vec!["current", "def"]] {
+        let def = path.iter().fold(&mut four["nodes"]["env/ADASTRA_TEST_ENV_MIGRATE"], |v, k| &mut v[*k]);
+        def["type_id"] = json!("adastra:env");
+        def["inline"] = json!({
+            "schema": {
+            }
+        });
+    }
+    assert_eq!(created_at_zero(&State::from_json(four).unwrap()), created_at_zero(&state));
 }
 
 #[tokio::test]
@@ -920,7 +1040,7 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
     }).into()));
     let text = serde_json::to_string(&state.to_json()).unwrap();
     assert!(!text.contains("tok-"), "{text}");
-    assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].expired().is_some());
+    assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].ephemeral().is_some());
     let created_vm = events.iter().find_map(|e| match e {
         Event::Created(created) if created.node.to_string() == "vm" => Some(created.inputs.clone()),
         _ => None,
@@ -1050,49 +1170,4 @@ async fn update_policy_updates_in_place_and_replace_policy_replaces() {
     let ns = state.node(&NodeId::new("vm")).unwrap();
     assert!(ns.previous.is_empty());
     assert_eq!(ns.current.as_ref().unwrap().outputs["id"], json!("vm-2"));
-}
-
-#[tokio::test]
-async fn version_four_states_retype_env_and_inline_nodes() {
-    unsafe {
-        std::env::set_var("ADASTRA_TEST_ENV_MIGRATE", "migrated");
-    }
-    let cloud = Cloud::new();
-    let mut reg = registry(&cloud);
-    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_MIGRATE")).unwrap();
-    let mut g = Graph::new();
-    let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_MIGRATE");
-    let upper = inline!(&mut g, &mut reg, NodeId::new("upper"), "upper", (text: String = text) -> {
-        value: String
-    } {
-        return Ok(Outputs { value: text.to_uppercase() });
-    });
-    g.add_root(
-        NodeDef::new(
-            NodeId::new("vm"),
-            "vm",
-            TypeId::new("thing"),
-            Expr::map([("size", Expr::lit(1))]),
-        ).input::<String>("name", upper.value()),
-    );
-    if cfg!(feature = "redact-env") {
-        return;
-    }
-    let mut state = State::new();
-    run(&g, &mut state, &reg).await.unwrap();
-    let current = state.to_json();
-    let mut older = current.clone();
-    older["version"] = json!(4);
-    for (id, old_type) in [("env/ADASTRA_TEST_ENV_MIGRATE", "adastra:env"), ("upper", "adastra:inline:0123abcd")] {
-        for path in [vec!["def"], vec!["current", "def"]] {
-            let def = path.iter().fold(&mut older["nodes"][id], |v, k| &mut v[*k]);
-            def["type_id"] = json!(old_type);
-            def["inline"] = json!({
-                "schema": {
-                }
-            });
-        }
-    }
-    let migrated = State::from_json(older).unwrap();
-    assert_eq!(migrated.to_json(), current);
 }

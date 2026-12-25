@@ -29,7 +29,7 @@ resource!{
         arn: String,
         tags: BTreeMap < String,
         String >,
-        #[serde(default, skip_serializing_if = "Option::is_none")] #[expiring] token: Option < String >,
+        #[serde(default, skip_serializing_if = "Option::is_none")] #[ephemeral] token: Option < String >,
     }
     #[derive(Debug, PartialEq, Default)]
     state { generation: u32, }
@@ -290,14 +290,14 @@ async fn create_update_replace_and_delete_through_typed_calls() {
         "arn": "arn:eu:logs:1",
         "tags": {
         }
-    }), "token is expiring");
+    }), "token is ephemeral");
     assert_eq!(inst.provider_state, json!({
         "generation": 1
     }));
     assert_eq!(state.current(&NodeId::new("readme")).unwrap().provider_state, json!({ }));
     assert!(
-        state.current(&NodeId::new("readme")).unwrap().inputs["token"].expired().is_some(),
-        "expiring input stored as a hash"
+        state.current(&NodeId::new("readme")).unwrap().inputs["token"].ephemeral().is_some(),
+        "ephemeral input stored as a hash"
     );
     let mut state = reload(&state);
     let report = apply(&graph(&[("env", "prod")]), &mut state, &reg).await.unwrap();

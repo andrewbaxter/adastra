@@ -654,7 +654,7 @@ async fn ids_are_structural_and_states_migrate_from_version_two() {
     let mut state = State::new();
     run(&Graph::new().root_node(thing("vm", 1)), &mut state, &reg).await.unwrap();
     let mut older = state.to_json();
-    older["version"] = json!(STATE_VERSION - 2);
+    older["version"] = json!(3);
     assert!(
         matches!(State::from_json(older), Err(ApplyError::Version(VersionError { supported: STATE_VERSION, .. })))
     );
@@ -1043,7 +1043,7 @@ async fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
     assert!(log[1].contains("tok-"), "refresh sees the live token: {}", log[1]);
     assert!(log[2].starts_with("delete cred-"));
     assert!(state.current(&NodeId::new("cred")).is_none());
-    assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].expired().is_some());
+    assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].ephemeral().is_some());
 }
 
 async fn refresh_with(state: &mut State, reg: &Registry, opts: &Options) -> Result<RefreshReport, ApplyError> {

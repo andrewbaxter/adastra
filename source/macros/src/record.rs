@@ -48,15 +48,16 @@ pub(crate) fn emit(
         let inputs = members.iter().map(|m| {
             let (key, ty) = (m.key(), &m.ty);
             let pushes = m.flags.iter().filter_map(|f| {
-                let (policy, sensitive) = match f {
-                    Flag::Inert => (quote!(Some(::adastra::ChangePolicy::Inert)), false),
-                    Flag::Replace => (quote!(Some(::adastra::ChangePolicy::Replace)), false),
-                    Flag::Update => (quote!(Some(::adastra::ChangePolicy::Update)), false),
-                    Flag::Sensitive => (quote!(None), true),
-                    Flag::Expiring => return None,
+                let (policy, sensitive, ephemeral) = match f {
+                    Flag::Inert => (quote!(Some(::adastra::ChangePolicy::Inert)), false, false),
+                    Flag::Replace => (quote!(Some(::adastra::ChangePolicy::Replace)), false, false),
+                    Flag::Update => (quote!(Some(::adastra::ChangePolicy::Update)), false, false),
+                    Flag::Sensitive => (quote!(None), true, false),
+                    Flag::Ephemeral => (quote!(None), false, true),
                 };
                 return Some(quote!{
                     schema.inputs.push((path.clone(), :: adastra:: InputAttrs {
+                        ephemeral: #ephemeral,
                         policy: #policy,
                         sensitive: #sensitive,
                     }));
@@ -72,14 +73,14 @@ pub(crate) fn emit(
         let outputs = members.iter().map(|m| {
             let (key, ty) = (m.key(), &m.ty);
             let pushes = m.flags.iter().filter_map(|f| {
-                let (expiring, sensitive) = match f {
-                    Flag::Expiring => (true, false),
+                let (ephemeral, sensitive) = match f {
+                    Flag::Ephemeral => (true, false),
                     Flag::Sensitive => (false, true),
                     Flag::Inert | Flag::Replace | Flag::Update => return None,
                 };
                 return Some(quote!{
                     schema.outputs.push((path.clone(), :: adastra:: OutputAttrs {
-                        expiring: #expiring,
+                        ephemeral: #ephemeral,
                         sensitive: #sensitive,
                     }));
                 });
@@ -199,26 +200,11 @@ pub(crate) fn emit(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flag {
-    Expiring,
+    Ephemeral,
     Inert,
     Replace,
     Sensitive,
     Update,
-}
-
-pub(crate) fn flag(attr: &Attribute) -> Option<Flag> {
-    if !matches!(attr.meta, syn::Meta::Path(_)) {
-        return None;
-    }
-    let ident = attr.path().get_ident()?.to_string();
-    return match ident.as_str() {
-        "expiring" => Some(Flag::Expiring),
-        "inert" => Some(Flag::Inert),
-        "replace" => Some(Flag::Replace),
-        "sensitive" => Some(Flag::Sensitive),
-        "update" => Some(Flag::Update),
-        _ => None,
-    };
 }
 
 pub(crate) fn is_option(ty: &Type) -> bool {
@@ -248,7 +234,23 @@ pub(crate) fn members(fields: &FieldsNamed, allowed: &[Flag], what: &str) -> syn
         let mut attrs = Vec::new();
         let mut flags = Vec::new();
         for a in &f.attrs {
-            match flag(a) {
+            let flag = 'flag: {
+                if !matches!(a.meta, syn::Meta::Path(_)) {
+                    break 'flag None;
+                }
+                let Some(ident) = a.path().get_ident() else {
+                    break 'flag None;
+                };
+                match ident.to_string().as_str() {
+                    "ephemeral" => Some(Flag::Ephemeral),
+                    "inert" => Some(Flag::Inert),
+                    "replace" => Some(Flag::Replace),
+                    "sensitive" => Some(Flag::Sensitive),
+                    "update" => Some(Flag::Update),
+                    _ => None,
+                }
+            };
+            match flag {
                 Some(fl) if allowed.contains(&fl) => flags.push(fl),
                 Some(_) => {
                     return Err(syn::Error::new_spanned(a, format!("this flag is not allowed on {what}")));

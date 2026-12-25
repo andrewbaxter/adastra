@@ -104,6 +104,8 @@ pub struct NodeDef {
     pub delete_params: Expr,
     pub descriptor: String,
     pub edges: Vec<Edge>,
+    #[serde(deserialize_with = "crate::value::present")]
+    pub expire_after: Option<std::time::Duration>,
     pub id: NodeId,
     pub inputs: Expr,
     pub overrides: Vec<FieldOverride>,
@@ -143,6 +145,11 @@ impl NodeDef {
         return self;
     }
 
+    pub fn expire_after(mut self, lifetime: std::time::Duration) -> NodeDef {
+        self.expire_after = Some(lifetime);
+        return self;
+    }
+
     pub fn input<T>(mut self, key: &str, value: impl Into<Field<T>>) -> NodeDef {
         set_key(&self.id, "input", &mut self.inputs, &mut self.overrides, key, value.into());
         return self;
@@ -163,6 +170,7 @@ impl NodeDef {
             provider_config: Expr::default(),
             provider_config_overrides: Vec::new(),
             edges: Vec::new(),
+            expire_after: None,
         };
     }
 

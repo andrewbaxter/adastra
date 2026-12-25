@@ -42,6 +42,8 @@ use {
 
 #[doc(hidden)]
 pub trait Resource: Send + Sync + Sized + 'static {
+    #[doc(hidden)]
+    const STATELESS: bool = false;
     const TYPE_ID: &'static str;
     type DeleteParams: DeserializeOwned + Send + Sync;
     type Inputs: Serialize + DeserializeOwned + Clone + Shape + Send + Sync;
@@ -194,21 +196,42 @@ impl<R: Resource> ResourceType for Typed<R> {
     }
 
     async fn delete(&self, ctx: &OpContext, instance: &InstanceView, params: &Json) -> Result<(), OpError> {
+        if R::STATELESS {
+            return Ok(());
+        }
         let instance = Self::instance(instance)?;
         let params = Self::decode("delete parameters", params)?;
         return self.inner.delete(ctx, &instance, &params).await;
     }
 
     async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
+        if R::STATELESS {
+            let inputs = Self::decode("stored inputs", &instance.inputs)?;
+            let created = Self::planned("outputs", self.inner.create(ctx, &inputs).await?.outputs)?;
+            let Some(outputs) = created.to_json() else {
+                return Err(OpError::Failed(format!("{}: outputs are unknown", R::TYPE_ID)));
+            };
+            return Self::encode("outputs", &Self::decode::<R::Outputs>("outputs", &outputs)?);
+        }
         let instance = Self::instance(instance)?;
         return Self::encode("outputs", &self.inner.fetch(ctx, &instance).await?);
     }
 
     async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
+        if R::STATELESS {
+            return Err(OpError::Failed(format!("{} is stateless and cannot be imported", R::TYPE_ID)));
+        }
         return Self::observed(self.inner.import(ctx, id).await?);
     }
 
     async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
+        if R::STATELESS {
+            return Ok(Some(Observed {
+                inputs: instance.inputs.clone(),
+                outputs: instance.outputs.clone(),
+                provider_state: instance.provider_state.clone(),
+            }));
+        }
         let instance = Self::instance(instance)?;
         return self.inner.refresh(ctx, &instance).await?.map(Self::observed).transpose();
     }
@@ -218,6 +241,9 @@ impl<R: Resource> ResourceType for Typed<R> {
     }
 
     async fn update(&self, ctx: &OpContext, instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+        if R::STATELESS {
+            return ResourceType::create(self, ctx, inputs).await;
+        }
         let typed = Self::instance(instance)?;
         let inputs = Self::decode("inputs", inputs)?;
         return Self::created(ctx.dry, self.inner.update(ctx, &typed, &inputs).await?);

@@ -51,7 +51,7 @@ mod value_tests {
                 BTreeMap::from(
                     [
                         ("a".to_string(), Value::Unknown),
-                        ("b".to_string(), Value::Expired(Hash("h".into()))),
+                        ("b".to_string(), Value::Ephemeral(Hash("h".into()))),
                         (
                             "c".to_string(),
                             Value::Object(BTreeMap::from([("$unknown".to_string(), Value::Bool(true))])),
@@ -75,7 +75,7 @@ mod value_tests {
                 "$unknown": true
             },
             "b": {
-                "$expired": "h"
+                "$ephemeral": "h"
             },
             "c": {
                 "$object": {
@@ -168,7 +168,7 @@ lit_from!(Json, Value, &str, String, bool, i64, i32, u64, u32, f64);
 
 value_from!(&str, String, bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64);
 
-const EXPIRED_KEY: &str = "$expired";
+const EPHEMERAL_KEY: &str = "$ephemeral";
 static NULL: Value = Value::Null;
 const OBJECT_KEY: &str = "$object";
 const REDACTED_KEY: &str = "$redacted";
@@ -533,7 +533,7 @@ impl<T> From<BTreeMap<String, Field<T>>> for Field<BTreeMap<String, T>> {
 pub struct Hash(pub String);
 
 fn is_escaped_key(k: &str) -> bool {
-    return [UNKNOWN_KEY, REDACTED_KEY, EXPIRED_KEY, OBJECT_KEY].contains(&k);
+    return [UNKNOWN_KEY, REDACTED_KEY, EPHEMERAL_KEY, OBJECT_KEY].contains(&k);
 }
 
 pub type Json = serde_json::Value;
@@ -832,7 +832,7 @@ impl fmt::Display for Target {
 pub enum Value {
     Array(Vec<Value>),
     Bool(bool),
-    Expired(Hash),
+    Ephemeral(Hash),
     Null,
     Number(serde_json::Number),
     Object(BTreeMap<String, Value>),
@@ -886,9 +886,9 @@ impl Value {
         };
     }
 
-    pub fn expired(&self) -> Option<&Hash> {
+    pub fn ephemeral(&self) -> Option<&Hash> {
         return match self {
-            Value::Expired(h) => Some(h),
+            Value::Ephemeral(h) => Some(h),
             _ => None,
         };
     }
@@ -898,7 +898,7 @@ impl Value {
     }
 
     pub fn is_marker(&self) -> bool {
-        return matches!(self, Value::Unknown | Value::Redacted(_) | Value::Expired(_));
+        return matches!(self, Value::Unknown | Value::Redacted(_) | Value::Ephemeral(_));
     }
 
     pub fn is_null(&self) -> bool {
@@ -1061,7 +1061,7 @@ impl Value {
                 }
                 Json::Object(out)
             },
-            Value::Unknown | Value::Redacted(_) | Value::Expired(_) => return None,
+            Value::Unknown | Value::Redacted(_) | Value::Ephemeral(_) => return None,
         });
     }
 }
@@ -1129,7 +1129,7 @@ impl Serialize for Value {
             Value::Unknown => marker(s, UNKNOWN_KEY, true),
             Value::Redacted(Some(h)) => marker(s, REDACTED_KEY, h),
             Value::Redacted(None) => marker(s, REDACTED_KEY, true),
-            Value::Expired(h) => marker(s, EXPIRED_KEY, h),
+            Value::Ephemeral(h) => marker(s, EPHEMERAL_KEY, h),
         };
     }
 }
@@ -1177,7 +1177,7 @@ impl<'de> Deserialize<'de> for Value {
                     (UNKNOWN_KEY, Json::Bool(true)) => return Ok(Value::Unknown),
                     (REDACTED_KEY, Json::String(h)) => return Ok(Value::Redacted(Some(Hash(h.clone())))),
                     (REDACTED_KEY, Json::Bool(true)) => return Ok(Value::Redacted(None)),
-                    (EXPIRED_KEY, Json::String(h)) => return Ok(Value::Expired(Hash(h.clone()))),
+                    (EPHEMERAL_KEY, Json::String(h)) => return Ok(Value::Ephemeral(Hash(h.clone()))),
                     (OBJECT_KEY, Json::Object(inner)) => {
                         return Ok(
                             Value::Object(

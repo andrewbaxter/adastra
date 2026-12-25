@@ -8,7 +8,6 @@ use {
             EventRef,
             NodeDef,
             NodeId,
-            TypeId,
         },
         value::{
             Expr,
@@ -29,7 +28,7 @@ use {
     },
 };
 
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expanded {
@@ -39,6 +38,7 @@ pub struct Expanded {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
+    pub created_at: u64,
     pub def: NodeDef,
     #[serde(deserialize_with = "crate::value::present")]
     pub expansion: Option<Expanded>,
@@ -214,16 +214,61 @@ impl State {
         return Ok(out);
     }
 
-    pub fn from_json(v: Json) -> Result<State, ApplyError> {
+    pub fn from_json(mut v: Json) -> Result<State, ApplyError> {
         let version = match v.get("version").and_then(Json::as_u64) {
             Some(n) => n as u32,
             None => return Err(ApplyError::Corrupt("state has no integer version".into())),
         };
-        if version != STATE_VERSION && version != 4 {
+        if !(4 ..= STATE_VERSION).contains(&version) {
             return Err(ApplyError::Version(VersionError {
                 found: version,
                 supported: STATE_VERSION,
             }));
+        }
+        if version < 6 {
+            fn rename_markers(v: &mut Json) {
+                match v {
+                    Json::Object(m) => {
+                        if m.len() == 1 && let Some(h) = m.remove("$expired") {
+                            m.insert("$ephemeral".to_string(), h);
+                        }
+                        m.values_mut().for_each(rename_markers);
+                    },
+                    Json::Array(items) => items.iter_mut().for_each(rename_markers),
+                    _ => { },
+                }
+            }
+
+            rename_markers(&mut v);
+            let now =
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+            let nodes = v.get_mut("nodes").and_then(Json::as_object_mut).into_iter().flat_map(|m| m.values_mut());
+            for ns in nodes.filter_map(Json::as_object_mut) {
+                let mut defs: Vec<&mut Json> = Vec::new();
+                for (k, entry) in ns.iter_mut() {
+                    let instances: Vec<&mut Json> = match (k.as_str(), entry) {
+                        ("def", def) => {
+                            defs.push(def);
+                            continue;
+                        },
+                        ("current", inst @ Json::Object(_)) => vec![inst],
+                        ("previous", Json::Array(items)) => items.iter_mut().collect(),
+                        _ => continue,
+                    };
+                    for inst in instances.into_iter().filter_map(Json::as_object_mut) {
+                        inst.insert("created_at".to_string(), Json::from(now));
+                        if let Some(def) = inst.get_mut("def") {
+                            defs.push(def);
+                        }
+                    }
+                }
+                for def in defs.into_iter().filter_map(Json::as_object_mut) {
+                    def.insert("expire_after".to_string(), Json::Null);
+                }
+            }
         }
         let mut state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
         if version == 4 {
@@ -236,8 +281,6 @@ impl State {
                         return Err(ApplyError::Corrupt(format!("{}: an env node has no variable name", def.id)));
                     };
                     def.type_id = crate::env::type_id(name);
-                } else if def.type_id.to_string().starts_with("adastra:inline:") {
-                    def.type_id = TypeId::new(format!("adastra:inline:{}", def.id));
                 }
                 return Ok(());
             };
@@ -247,8 +290,8 @@ impl State {
                     retype(&mut inst.def)?;
                 }
             }
-            state.version = STATE_VERSION;
         }
+        state.version = STATE_VERSION;
         return Ok(state);
     }
 

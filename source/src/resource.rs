@@ -307,6 +307,7 @@ pub(crate) struct Expansion {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputAttrs {
+    pub ephemeral: bool,
     #[serde(deserialize_with = "crate::value::present")]
     pub policy: Option<ChangePolicy>,
     pub sensitive: bool,
@@ -357,7 +358,7 @@ pub(crate) type OpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, OpError>
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputAttrs {
-    pub expiring: bool,
+    pub ephemeral: bool,
     pub sensitive: bool,
 }
 
@@ -382,7 +383,7 @@ impl Prior {
 
 #[derive(Default)]
 pub struct Registry {
-    pub(crate) types: HashMap<TypeId, Entry>,
+    types: HashMap<TypeId, Entry>,
 }
 
 impl Registry {
@@ -443,23 +444,32 @@ pub struct Schema {
 }
 
 impl Schema {
-    pub fn expiring_output(mut self, pattern: impl Into<Pattern>) -> Schema {
+    #[doc(hidden)]
+    pub fn ephemeral_input(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.inputs.push((pattern.into(), InputAttrs {
+            ephemeral: true,
+            ..Default::default()
+        }));
+        return self;
+    }
+
+    pub fn ephemeral_output(mut self, pattern: impl Into<Pattern>) -> Schema {
         self.outputs.push((pattern.into(), OutputAttrs {
-            expiring: true,
+            ephemeral: true,
             sensitive: false,
         }));
         return self;
     }
 
     #[doc(hidden)]
-    pub fn has_expiring_outputs(&self) -> bool {
-        return self.outputs.iter().any(|(_, a)| a.expiring);
+    pub fn has_ephemeral_outputs(&self) -> bool {
+        return self.outputs.iter().any(|(_, a)| a.ephemeral);
     }
 
     pub fn input(mut self, pattern: impl Into<Pattern>, policy: ChangePolicy) -> Schema {
         self.inputs.push((pattern.into(), InputAttrs {
             policy: Some(policy),
-            sensitive: false,
+            ..Default::default()
         }));
         return self;
     }
@@ -491,7 +501,6 @@ impl Schema {
             }));
     }
 
-    #[doc(hidden)]
     pub fn input_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
         return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path)) ||
             self.inputs.iter().any(|(p, a)| a.sensitive && p.covers(path));
@@ -508,8 +517,8 @@ impl Schema {
 
     pub fn sensitive_input(mut self, pattern: impl Into<Pattern>) -> Schema {
         self.inputs.push((pattern.into(), InputAttrs {
-            policy: None,
             sensitive: true,
+            ..Default::default()
         }));
         return self;
     }
@@ -527,18 +536,18 @@ impl Schema {
         return self;
     }
 
-    pub(crate) fn strip_expiring(&self, mut outputs: Value) -> Value {
+    pub(crate) fn strip_ephemeral(&self, mut outputs: Value) -> Value {
         for (p, a) in &self.outputs {
-            if a.expiring {
+            if a.ephemeral {
                 outputs.remove_pattern(&p.0);
             }
         }
         return outputs;
     }
 
-    pub(crate) fn target_expiring(&self, target: &Target) -> bool {
+    pub(crate) fn target_ephemeral(&self, target: &Target) -> bool {
         return target.output().is_some_and(|path| {
-            return self.outputs.iter().any(|(p, a)| a.expiring && (p.covers(path) || p.reachable_from(path)));
+            return self.outputs.iter().any(|(p, a)| a.ephemeral && (p.covers(path) || p.reachable_from(path)));
         });
     }
 

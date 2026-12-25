@@ -50,7 +50,7 @@ fn codegen_escapes_keywords_and_reserved_names() {
     assert!(
         has(
             &code,
-            "let path = prefix.clone().key(\"admin_password\"); schema.outputs.push((path.clone(), ::adastra::OutputAttrs { expiring: false, sensitive: true }));",
+            "let path = prefix.clone().key(\"admin_password\"); schema.outputs.push((path.clone(), ::adastra::OutputAttrs { ephemeral: false, sensitive: true }));",
         ),
         "{code}"
     );
@@ -325,7 +325,7 @@ fn schema_marks_sensitive_and_write_only_paths_including_nested_ones() {
     assert!(s.output_sensitive(&Path::from("users").index(0).key("secret")));
     assert!(s.output_sensitive(&Path::from("users")), "container holding a sensitive leaf");
     assert!(!s.output_sensitive(&Path::from("endpoint")));
-    assert!(!s.has_expiring_outputs());
+    assert!(!s.has_ephemeral_outputs());
 }
 
 fn trimmed(d: &ResourceDescription, provider: Fields, fields: Fields) -> Result<String, crate::schema::SchemaError> {

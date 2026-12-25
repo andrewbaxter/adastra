@@ -136,10 +136,11 @@ impl<'a> Engine<'a> {
 
     fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
         let id = self.state.alloc();
-        let stored_inputs = self.strip_expiring_inputs(def, inputs.clone());
+        let stored_inputs = self.strip_ephemeral_inputs(def, inputs.clone());
         let refs = self.instance_refs(def, None);
-        let outputs = self.schema_for(&def.type_id).strip_expiring(created.outputs.clone());
+        let outputs = self.schema_for(&def.type_id).strip_ephemeral(created.outputs.clone());
         let inst = Instance {
+            created_at: self.options.now_secs(),
             id: id,
             def: (**def).clone(),
             inputs: stored_inputs.clone(),
@@ -192,7 +193,7 @@ impl<'a> Engine<'a> {
         outputs: Value,
         expansion: Option<Expanded>,
     ) -> Result<(), ApplyError> {
-        let stored_inputs = self.strip_expiring_inputs(def, inputs);
+        let stored_inputs = self.strip_ephemeral_inputs(def, inputs);
         let refs = self.instance_refs(def, expansion.as_ref());
         let live = outputs.clone();
         let ns = self.state.nodes.entry(n.clone()).or_insert_with(|| NodeState::new((**def).clone()));
@@ -204,6 +205,7 @@ impl<'a> Engine<'a> {
         };
         let ns = self.state.nodes.get_mut(n).unwrap();
         ns.current = Some(Instance {
+            created_at: old.as_ref().map(|o| o.created_at).unwrap_or_else(|| self.options.now_secs()),
             id: id,
             def: (**def).clone(),
             inputs: stored_inputs,
@@ -217,11 +219,11 @@ impl<'a> Engine<'a> {
         let node = n;
         let stored_outputs = 'stripped: {
             let Some(x) = self.expansion_of(node) else {
-                break 'stripped self.schema_for(&self.work[node].def.type_id).strip_expiring(outputs);
+                break 'stripped self.schema_for(&self.work[node].def.type_id).strip_ephemeral(outputs);
             };
             let mut out = outputs;
             for (p, r) in x.outputs.refs() {
-                if self.target_expiring(&r.node, &r.target) {
+                if self.target_ephemeral(&r.node, &r.target) {
                     out.remove_pattern(&Pattern::from(p).0);
                 }
             }
@@ -255,10 +257,10 @@ impl<'a> Engine<'a> {
         let stored_inputs = if partial {
             cur.inputs.clone()
         } else {
-            self.strip_expiring_inputs(def, inputs.clone())
+            self.strip_ephemeral_inputs(def, inputs.clone())
         };
         let refs = self.instance_refs(def, None);
-        let outputs = schema.strip_expiring(created.outputs.clone());
+        let outputs = schema.strip_ephemeral(created.outputs.clone());
         self.live.insert(cur.id, created.outputs);
         self.index(n, cur, false);
         let ns = self.state.nodes.get_mut(n).unwrap();
@@ -439,10 +441,12 @@ impl<'a> Engine<'a> {
                     })?;
                     let mut inputs = self.resolve_live(&def.inputs).await?;
                     let schema = self.schema_for(&def.type_id).clone();
-                    let expiring = self.expiring_refs(&def);
+                    let mut ephemeral: Vec<Path> =
+                        self.ephemeral_refs(&def).into_iter().map(|(p, _)| p).collect();
+                    ephemeral.extend(self.ephemeral_input_paths(&def, &inputs));
                     for (p, _) in inputs.leaves() {
                         if schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert &&
-                            !expiring.iter().any(|(q, _)| p.starts_with(q)) &&
+                            !ephemeral.iter().any(|q| p.starts_with(q)) &&
                             let Some(v) = cur.inputs.at(&p) {
                             inputs.set(&p, v.clone());
                         }
@@ -886,11 +890,11 @@ impl<'a> Engine<'a> {
                         }
 
                         impl Salts<'_> {
-                            fn same_expired(&self, marker: &Value, v: &Value) -> bool {
-                                let Some(h) = marker.expired() else {
+                            fn same_ephemeral(&self, marker: &Value, v: &Value) -> bool {
+                                let Some(h) = marker.ephemeral() else {
                                     return false;
                                 };
-                                return v.expired() == Some(h) || salted_hash(self.salt, v) == *h;
+                                return v.ephemeral() == Some(h) || salted_hash(self.salt, v) == *h;
                             }
 
                             fn same_redacted(&self, marker: &Value, v: &Value) -> bool {
@@ -991,8 +995,8 @@ impl<'a> Engine<'a> {
                                     }
                                     return;
                                 }
-                                if a.expired().is_some() {
-                                    if !salts.same_expired(a, b) {
+                                if a.ephemeral().is_some() {
+                                    if !salts.same_ephemeral(a, b) {
                                         out.push(change(path, Some(a), Some(b.clone())));
                                     }
                                     return;
@@ -1086,12 +1090,12 @@ impl<'a> Engine<'a> {
                                 }
                                 return;
                             }
-                            if let Some(s) = stored && s.expired().is_some() {
+                            if let Some(s) = stored && s.ephemeral().is_some() {
                                 if matches!(new, Partial::Skip) {
                                     return;
                                 }
                                 let same = match fully_known(new) {
-                                    Some(v) => salts.same_expired(s, &v),
+                                    Some(v) => salts.same_ephemeral(s, &v),
                                     None => false,
                                 };
                                 if !same {
@@ -1199,7 +1203,7 @@ impl<'a> Engine<'a> {
                             }
                         }
                         let mut unfetched: Vec<(NodeId, ApplyError)> = Vec::new();
-                        for (p, r) in self.expiring_refs(&def) {
+                        for (p, r) in self.ephemeral_refs(&def) {
                             if !active || pre.contains_key(&p) ||
                                 schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert {
                                 continue;
@@ -1232,6 +1236,7 @@ impl<'a> Engine<'a> {
                         };
                         let mut effective: Vec<Change> = Vec::new();
                         let forced = self.options.replace.contains(n);
+                        let mut expired = false;
                         let plan = match ns.and_then(|s| s.current.as_ref()) {
                             Some(cur) if cur.partial => {
                                 effective.push(Change {
@@ -1253,6 +1258,16 @@ impl<'a> Engine<'a> {
                                         before: Some(before),
                                         after: Some(after),
                                     });
+                                    Plan::Replace
+                                } else if let Some(lifetime) = def.expire_after &&
+                                    cur.created_at.saturating_add(lifetime.as_secs()) <= self.options.now_secs() {
+                                    effective.push(Change {
+                                        path: Path::root(),
+                                        before: Some(Value::String(format!("created at {}", cur.created_at))),
+                                        after: Some(Value::String(format!("expired after {}s", lifetime.as_secs()))),
+                                        sensitive: false,
+                                    });
+                                    expired = true;
                                     Plan::Replace
                                 } else {
                                     let mut changed = Vec::new();
@@ -1324,7 +1339,10 @@ impl<'a> Engine<'a> {
                         w.plan = Some(plan);
                         w.changed = effective;
                         w.forced = forced && plan == Plan::Replace;
-                        if let Some(intent) = plan.intent(forced) {
+                        if let Some(mut intent) = plan.intent(forced) {
+                            if let Intent::Replace(r) = &mut intent && expired && !forced {
+                                r.reason = Some("expired".to_string());
+                            }
                             self.log(Event::Planned(PlannedEvent {
                                 node: n.clone(),
                                 descriptor: def.descriptor.clone(),
@@ -1617,12 +1635,18 @@ impl<'a> Engine<'a> {
                                     break 'complete Ok(None);
                                 };
                                 let schema = self.schema_for(&refresh.inst.def.type_id).clone();
-                                let inputs = self.strip_expiring_inputs(&refresh.inst.def, Value::from(obs.inputs));
+                                let mut inputs =
+                                    self.strip_ephemeral_inputs(&refresh.inst.def, Value::from(obs.inputs));
+                                for p in self.ephemeral_input_paths(&refresh.inst.def, &refresh.inst.inputs) {
+                                    if let Some(kept) = refresh.inst.inputs.at(&p) {
+                                        inputs.set(&p, kept.clone());
+                                    }
+                                }
                                 let live = Value::from(obs.outputs);
-                                let outputs = schema.strip_expiring(live.clone());
+                                let outputs = schema.strip_ephemeral(live.clone());
                                 let drifted =
-                                    self.blank_expiring(&refresh.inst.def, inputs.clone()) !=
-                                        self.blank_expiring(&refresh.inst.def, refresh.inst.inputs.clone()) ||
+                                    self.blank_ephemeral(&refresh.inst.def, inputs.clone()) !=
+                                        self.blank_ephemeral(&refresh.inst.def, refresh.inst.inputs.clone()) ||
                                         outputs != refresh.inst.outputs;
                                 self.live.insert(refresh.i, live);
                                 let ns = self.state.nodes.get_mut(&refresh.n).unwrap();

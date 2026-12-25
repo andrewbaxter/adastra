@@ -171,7 +171,7 @@ impl ResourceType for Mock {
             }
             outputs.as_object_mut().unwrap().remove("token");
             outputs["id"] = Value::Unknown;
-            if self.schema.has_expiring_outputs() {
+            if self.schema.has_ephemeral_outputs() {
                 outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
@@ -189,7 +189,7 @@ impl ResourceType for Mock {
         }
         outputs.as_object_mut().unwrap().remove("token");
         outputs["id"] = json!(format!("{}-{n}", ctx.node));
-        if self.schema.has_expiring_outputs() {
+        if self.schema.has_ephemeral_outputs() {
             outputs["token"] = json!(format!("tok-{n}-0"));
         }
         let created = Created {
@@ -281,7 +281,7 @@ impl ResourceType for Mock {
             let mut outputs = Value::from(inputs.clone());
             outputs.as_object_mut().map(|m| m.remove("token"));
             outputs["id"] = instance.outputs["id"].clone().into();
-            if self.schema.has_expiring_outputs() {
+            if self.schema.has_ephemeral_outputs() {
                 outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
@@ -332,7 +332,7 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
                 cloud,
                 Schema::new()
                     .input(Pattern::root(), ChangePolicy::Replace)
-                    .expiring_output("token")
+                    .ephemeral_output("token")
                     .sensitive_output("token"),
             ),
         )

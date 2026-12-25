@@ -44,8 +44,11 @@ use {
 };
 
 impl Engine<'_> {
-    pub(super) fn blank_expiring(&self, def: &NodeDef, mut inputs: Value) -> Value {
-        for (p, _) in self.expiring_refs(def) {
+    pub(super) fn blank_ephemeral(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        for (p, _) in self.ephemeral_refs(def) {
+            inputs.set(&p, Value::Null);
+        }
+        for p in self.ephemeral_input_paths(def, &inputs) {
             inputs.set(&p, Value::Null);
         }
         return inputs;
@@ -63,21 +66,40 @@ impl Engine<'_> {
         return Ok(out);
     }
 
+    pub(super) fn ephemeral_input_paths(&self, def: &NodeDef, inputs: &Value) -> Vec<Path> {
+        let mut out: Vec<Path> = Vec::new();
+        for (pattern, attrs) in &self.schema_for(&def.type_id).inputs {
+            if !attrs.ephemeral {
+                continue;
+            }
+            for (leaf, _) in inputs.leaves() {
+                if !pattern.covers(&leaf) {
+                    continue;
+                }
+                let p = Path(leaf.0[..pattern.len()].to_vec());
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        return out;
+    }
+
+    pub(super) fn ephemeral_refs(&self, def: &NodeDef) -> Vec<(Path, Reference)> {
+        return def
+            .inputs
+            .refs()
+            .into_iter()
+            .filter(|(_, r)| self.target_ephemeral(&r.node, &r.target))
+            .map(|(p, r)| (p, r.clone()))
+            .collect();
+    }
+
     pub(super) fn expansion_of(&self, n: &NodeId) -> Option<&Expanded> {
         if let Some(x) = self.work.get(n).and_then(|w| w.expansion.as_ref()) {
             return Some(x);
         }
         return self.state.current(n).and_then(|c| c.expansion.as_ref());
-    }
-
-    pub(super) fn expiring_refs(&self, def: &NodeDef) -> Vec<(Path, Reference)> {
-        return def
-            .inputs
-            .refs()
-            .into_iter()
-            .filter(|(_, r)| self.target_expiring(&r.node, &r.target))
-            .map(|(p, r)| (p, r.clone()))
-            .collect();
     }
 
     pub(super) fn instance_refs(&self, def: &NodeDef, expansion: Option<&Expanded>) -> Vec<InstanceRef> {
@@ -149,11 +171,11 @@ impl Engine<'_> {
         return matches!(self.registry.kind(&w.def.type_id), Ok(Kind::Expander(_)));
     }
 
-    pub(super) fn node_has_expiring(&self, node: &NodeId) -> bool {
+    pub(super) fn node_has_ephemeral(&self, node: &NodeId) -> bool {
         if let Some(x) = self.expansion_of(node) {
-            return x.outputs.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+            return x.outputs.refs().iter().any(|(_, r)| self.target_ephemeral(&r.node, &r.target));
         }
-        return self.work.get(node).is_some_and(|w| self.schema_for(&w.def.type_id).has_expiring_outputs());
+        return self.work.get(node).is_some_and(|w| self.schema_for(&w.def.type_id).has_ephemeral_outputs());
     }
 
     pub(super) fn partial(
@@ -185,7 +207,7 @@ impl Engine<'_> {
                 let Some(w) = self.work.get(&r.node) else {
                     return Ok(Partial::Unknown);
                 };
-                if self.target_expiring(&r.node, &r.target) {
+                if self.target_ephemeral(&r.node, &r.target) {
                     return Ok(match w.plan {
                         Some(Plan::Fresh(Fresh { dirty: false })) if !w.acted => Partial::Skip,
                         _ => Partial::Unknown,
@@ -239,9 +261,44 @@ impl Engine<'_> {
     pub(super) fn prior<'s>(&'s mut self, inst: &'s Instance, fresh: Option<&'s Value>) -> EngineFuture<'s, Prior> {
         return Box::pin(async move {
             let mut inputs = inst.inputs.clone();
-            for (p, r) in self.expiring_refs(&inst.def) {
+            for (p, r) in self.ephemeral_refs(&inst.def) {
                 let v = self.resolve_live(&Expr::Ref(r)).await?;
                 inputs.set(&p, v);
+            }
+            for p in self.ephemeral_input_paths(&inst.def, &inst.inputs) {
+                if !inputs.at(&p).is_some_and(Value::is_marker) {
+                    continue;
+                }
+                let expr = 'at: {
+                    let mut cur = inst.def.inputs.clone();
+                    for (i, seg) in p.0.iter().enumerate() {
+                        cur = match (cur, seg) {
+                            (Expr::Map(mut m), Seg::Key(k)) => match m.remove(k) {
+                                Some(e) => e,
+                                None => break 'at None,
+                            },
+                            (Expr::List(mut l), Seg::Index(j)) if *j < l.len() => l.swap_remove(*j),
+                            (Expr::Lit(v), _) => break 'at v.at(&Path(p.0[i..].to_vec())).cloned().map(Expr::Lit),
+                            (Expr::Ref(r), _) => {
+                                let Target::Output(base) = r.target else {
+                                    break 'at None;
+                                };
+                                let mut full = base;
+                                full.0.extend(p.0[i..].iter().cloned());
+                                break 'at Some(Expr::Ref(Reference {
+                                    target: Target::Output(full),
+                                    ..r
+                                }));
+                            },
+                            _ => break 'at None,
+                        };
+                    }
+                    Some(cur)
+                };
+                if let Some(expr) = expr {
+                    let v = self.resolve_live(&expr).await?;
+                    inputs.set(&p, v);
+                }
             }
             let mut outputs = inst.outputs.clone();
             if let Some(fresh) = fresh {
@@ -300,12 +357,12 @@ impl Engine<'_> {
                             let cur = &cur;
                             let v = 'live: {
                                 if let Some(x) = &cur.expansion {
-                                    if !self.node_has_expiring(t) {
+                                    if !self.node_has_ephemeral(t) {
                                         break 'live cur.outputs.clone();
                                     }
                                     break 'live self.resolve_live(&x.outputs).await?;
                                 }
-                                if !self.schema_for(&cur.def.type_id).has_expiring_outputs() {
+                                if !self.schema_for(&cur.def.type_id).has_ephemeral_outputs() {
                                     break 'live cur.outputs.clone();
                                 }
                                 let Some(view) = self.instance_view(cur).await? else {
@@ -355,7 +412,7 @@ impl Engine<'_> {
             let Some(candidate) = fresh.at(&p).filter(|c| !c.is_marker()) else {
                 continue;
             };
-            let proven = match (v.redacted(), v.expired()) {
+            let proven = match (v.redacted(), v.ephemeral()) {
                 (Some(h), _) => self.redaction.as_ref().is_some_and(|r| Some(&r.hash(candidate)) == h),
                 (_, Some(h)) => salted_hash(&self.salt, candidate) == *h,
                 _ => false,
@@ -378,19 +435,20 @@ impl Engine<'_> {
         });
     }
 
-    pub(super) fn strip_expiring_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
-        for (p, _) in self.expiring_refs(def) {
+    pub(super) fn strip_ephemeral_inputs(&self, def: &NodeDef, mut inputs: Value) -> Value {
+        let schema_paths = self.ephemeral_input_paths(def, &inputs);
+        for p in self.ephemeral_refs(def).into_iter().map(|(p, _)| p).chain(schema_paths) {
             let marker = match inputs.at(&p) {
                 Some(v) if v.is_marker() => v.clone(),
-                Some(v) => Value::Expired(salted_hash(&self.salt, v)),
-                None => Value::Expired(salted_hash(&self.salt, &Value::Null)),
+                Some(v) => Value::Ephemeral(salted_hash(&self.salt, v)),
+                None => Value::Ephemeral(salted_hash(&self.salt, &Value::Null)),
             };
             inputs.set(&p, marker);
         }
         return inputs;
     }
 
-    pub(super) fn target_expiring(&self, node: &NodeId, target: &Target) -> bool {
+    pub(super) fn target_ephemeral(&self, node: &NodeId, target: &Target) -> bool {
         let Some(w) = self.work.get(node) else {
             return false;
         };
@@ -408,7 +466,7 @@ impl Engine<'_> {
                         };
                         let mut full = p.clone();
                         full.0.extend(path.0[i..].iter().cloned());
-                        return self.target_expiring(&r.node, &Target::Output(full));
+                        return self.target_ephemeral(&r.node, &Target::Output(full));
                     },
                     (Expr::Map(m), Seg::Key(k)) => match m.get(k) {
                         Some(e) => cur = e,
@@ -421,8 +479,8 @@ impl Engine<'_> {
                     _ => return false,
                 }
             }
-            return cur.refs().iter().any(|(_, r)| self.target_expiring(&r.node, &r.target));
+            return cur.refs().iter().any(|(_, r)| self.target_ephemeral(&r.node, &r.target));
         }
-        return self.schema_for(&w.def.type_id).target_expiring(target);
+        return self.schema_for(&w.def.type_id).target_ephemeral(target);
     }
 }

@@ -1,7 +1,6 @@
 #[doc(hidden)]
 pub mod __private {
     pub use {
-        crate::inline::inline_node,
         serde,
         serde_json,
     };
@@ -16,7 +15,6 @@ pub mod fixup;
 #[cfg(feature = "gcs")]
 pub mod gcs;
 pub mod graph;
-mod inline;
 pub mod node;
 pub mod observe;
 pub mod refs;
@@ -32,7 +30,6 @@ pub mod value;
 
 pub use {
     adastra_macros::{
-        inline,
         record,
         resource,
     },

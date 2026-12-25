@@ -45,7 +45,8 @@ mod tests {
     async fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::new();
-        let graph = super::graph(&mut registry, "flatcar-a").unwrap();
+        registry.register(super::CertificateMapUriRegistration).unwrap();
+        let graph = super::graph("flatcar-a").unwrap();
         for def in &graph.nodes {
             if !registry.contains(&def.type_id) {
                 registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
@@ -60,9 +61,7 @@ mod tests {
         result.unwrap();
         take();
         let (state, result) =
-            adastra::apply_with(&super::graph(&mut registry, "flatcar-b").unwrap(), state, &registry, &options)
-                .await
-                .into_parts();
+            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).await.into_parts();
         result.unwrap();
         let replaced = take();
         assert_eq!(replaced.len(), 3, "{replaced:?}");
@@ -136,13 +135,14 @@ use {
         Graph,
         NodeId,
         Options,
+        Refs,
         Registry,
         StateStore,
         app::{
             Command,
             run,
         },
-        inline,
+        resource,
         store::FileStore,
     },
     crate::google::{
@@ -184,7 +184,22 @@ use {
 
 exterra_adastra::import!(google);
 
-fn graph(registry: &mut Registry, image: &str) -> Result<Graph, anyhow::Error> {
+resource!{
+    #[type_id = "example:certificate_map_uri"] #[stateless] pub CertificateMapUri;
+    inputs { map_id: String, }
+    outputs { uri: String, }
+    async fn create(_ctx, inputs) {
+        return Ok(
+            adastra::TypedCreated::new(
+                CertificateMapUriOutputFields {
+                    uri: format!("//certificatemanager.googleapis.com/{}", inputs.map_id).into(),
+                }
+            )
+        );
+    }
+}
+
+fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     const DNS_PROJECT: &str = "my-project";
     const DNS_ZONE: &str = "my-zone";
     const DOMAIN: &str = "hello.example.com";
@@ -332,19 +347,13 @@ fn graph(registry: &mut Registry, image: &str) -> Result<Graph, anyhow::Error> {
         map: map.name(),
         name: "hello".into(),
     }.build().set_project(certificates).set_hostname(DOMAIN).add(&mut graph);
-    let map_uri =
-        inline!(
-            &mut graph,
-            registry,
-            NodeId::new("9e8033d5-e7f5-4688-95a5-2716d45faf96"),
-            "certificate map URI for the proxy",
-            (map_id = map.id().required()) -> {
-                uri: String
-            }
-            {
-                return Ok(Outputs { uri: format!("//certificatemanager.googleapis.com/{map_id}") });
-            }
-        );
+    let map_uri_id = NodeId::new("9e8033d5-e7f5-4688-95a5-2716d45faf96");
+    graph.add(BuildCertificateMapUri {
+        id: map_uri_id.clone(),
+        descriptor: "certificate map URI for the proxy".into(),
+        map_id: map.id().required(),
+    }.build());
+    let map_uri = CertificateMapUriRef::of(map_uri_id);
     BuildGoogleComputeFirewall {
         id: NodeId::new("aac97fa2-af65-4fbe-a7e2-584c9e776d77"),
         descriptor: "firewall allowing load balancer traffic".into(),
@@ -486,8 +495,9 @@ fn graph(registry: &mut Registry, image: &str) -> Result<Graph, anyhow::Error> {
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
+    let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
     let mut registry = Registry::new();
-    let graph = graph(&mut registry, "projects/kinvolk-public/global/images/family/flatcar-stable")?;
+    registry.register(CertificateMapUriRegistration)?;
     google::register(
         &Host::new(None)?,
         &mut registry,

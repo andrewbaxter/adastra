@@ -410,7 +410,7 @@ impl ResourceType for ExterraType {
         return self.logged(async {
             fn walk(v: &AValue, path: &mut Vec<String>, markers: &mut Vec<(Vec<String>, AValue)>) -> Value {
                 return match v {
-                    AValue::Unknown | AValue::Redacted(_) | AValue::Expired(_) => {
+                    AValue::Unknown | AValue::Redacted(_) | AValue::Ephemeral(_) => {
                         markers.push((path.clone(), v.clone()));
                         Value::Null
                     },

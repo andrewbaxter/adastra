@@ -186,14 +186,14 @@ impl Engine<'_> {
             },
             Some(_) => { },
         }
-        if !self.settled_with_expiring(t) {
+        if !self.settled_with_ephemeral(t) {
             return;
         }
         let Some(cur) = self.state.current(t) else {
             return;
         };
         let def = cur.def.clone();
-        for (_, r) in self.expiring_refs(&def) {
+        for (_, r) in self.ephemeral_refs(&def) {
             self.chain_items(&r.node, out);
         }
     }
@@ -225,14 +225,14 @@ impl Engine<'_> {
             self.ensure_deposed(t);
             self.touch(t);
         }
-        if !self.settled_with_expiring(t) {
+        if !self.settled_with_ephemeral(t) {
             return;
         }
         let Some(cur) = self.state.current(t) else {
             return;
         };
         let def = cur.def.clone();
-        for (_, r) in self.expiring_refs(&def) {
+        for (_, r) in self.ephemeral_refs(&def) {
             self.demand_chain(&r.node);
         }
     }
@@ -262,7 +262,7 @@ impl Engine<'_> {
                         if !self.strongly_depends_on_deposed(n, &r.node) {
                             d.chains.push(r.node.clone());
                         }
-                    } else if self.target_expiring(&r.node, &r.target) {
+                    } else if self.target_ephemeral(&r.node, &r.target) {
                         d.chains.push(r.node.clone());
                     }
                 }
@@ -336,14 +336,14 @@ impl Engine<'_> {
                     for (_, r) in inst.def.provider_config.refs() {
                         d.chains.push(r.node.clone());
                     }
-                    for (_, r) in self.expiring_refs(&inst.def) {
+                    for (_, r) in self.ephemeral_refs(&inst.def) {
                         d.chains.push(r.node);
                     }
                 }
             },
             Item::Refresh(refresh) => {
                 if let Some(inst) = self.state.nodes[&refresh.node].instance(refresh.instance) {
-                    for (_, r) in self.expiring_refs(&inst.def) {
+                    for (_, r) in self.ephemeral_refs(&inst.def) {
                         d.chains.push(r.node);
                     }
                     for (_, r) in inst.def.provider_config.refs() {
@@ -431,7 +431,7 @@ impl Engine<'_> {
         };
     }
 
-    fn settled_with_expiring(&self, t: &NodeId) -> bool {
+    fn settled_with_ephemeral(&self, t: &NodeId) -> bool {
         let w = &self.work[t];
         let settled = match w.plan {
             None => false,
@@ -444,7 +444,7 @@ impl Engine<'_> {
         let Some(cur) = self.state.current(t) else {
             return false;
         };
-        return !self.live.contains_key(&cur.id) && self.node_has_expiring(t);
+        return !self.live.contains_key(&cur.id) && self.node_has_ephemeral(t);
     }
 
     pub(super) fn stall_error(&self) -> Option<Stall> {

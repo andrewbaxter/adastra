@@ -126,7 +126,7 @@ impl<T: DeserializeOwned + Serialize + 'static> Register<AsEnv> for Env<T> {
             fn schema(&self) -> Schema {
                 let mut schema = Schema::new().input("name", ChangePolicy::Update);
                 schema.outputs.push((Pattern::from("value"), OutputAttrs {
-                    expiring: true,
+                    ephemeral: true,
                     sensitive: true,
                 }));
                 return schema;

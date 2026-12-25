@@ -137,7 +137,7 @@ pub fn sanitize(state: &State, registry: &Registry) -> Result<State, ApplyError>
                             type_of(&rf.node).is_some_and(|s| s.target_sensitive(&rf.target));
                     });
                 }
-                if sensitive && !v.is_null() && v.expired().is_none() && v.redacted().is_none() {
+                if sensitive && !v.is_null() && v.ephemeral().is_none() && v.redacted().is_none() {
                     out.set(&p, r.redact(&v));
                 }
             }
