@@ -324,7 +324,7 @@ pub async fn cli(terraform_dir: &Path, out_dir: &Path) -> Result<(), anyhow::Err
         "wrote {} and {}{}\n\
          add `mod graph;`; dependencies: adastra, exterra-adastra, serde (derive), serde_json, tokio; build dependency: exterra-adastra\n\
          download the providers before building, from the crate directory:\n    {}\n\
-         register them at run time with graph::<provider>::register(&host, &mut registry, Path::new(\"{PROVIDERS_DIR}/<provider>\"))\n\
+         register them at run time with graph::<provider>::register(&host, &mut registry, Path::new(\"{PROVIDERS_DIR}/<provider>\")), and the environment variables with graph::register_env(&mut registry)\n\
          then adopt the Terraform state once with exterra_adastra::adopt(&graph::graph(), ..., &graph::terraform_addresses(), ...)",
         build.display(),
         graph.display(),
@@ -495,6 +495,7 @@ pub fn generate(
         config: Option<&'a Value>,
         decls: Vec<TokenStream>,
         depth: usize,
+        envs: BTreeMap<String, TokenStream>,
         from_state: bool,
         names: BTreeSet<String>,
         notes: Vec<String>,
@@ -706,6 +707,7 @@ pub fn generate(
                 self.notes.push(note);
             }
             let t = self.rust_type(m, hint, scope);
+            self.envs.insert(var.to_string(), t.clone());
             return (quote!(:: adastra:: Field::<#t >:: env(&mut graph, #var)), Kind::Exact(t.to_string()));
         }
 
@@ -1146,6 +1148,7 @@ pub fn generate(
         names: BTreeSet::new(),
         decls: Vec::new(),
         depth: 0,
+        envs: BTreeMap::new(),
     };
     for f in found {
         let segment = |name: &str, index: &Option<String>| -> String {
@@ -1225,6 +1228,13 @@ pub fn generate(
     let modules: Vec<_> = schemas.iter().map(|s| format_ident!("{}", ident(&s.module, &[]))).collect();
     let ids: Vec<&str> = g.res.iter().map(|r| r.id.as_str()).collect();
     let addresses: Vec<String> = g.res.iter().map(|r| r.address.to_string()).collect();
+    let env_vars: Vec<&String> = g.envs.keys().collect();
+    let env_types: Vec<&TokenStream> = g.envs.values().collect();
+    let registry = if g.envs.is_empty() {
+        format_ident!("_registry")
+    } else {
+        format_ident!("registry")
+    };
     let code = quote!{
         #(
             ::exterra_adastra::import!(pub #modules);
@@ -1232,6 +1242,12 @@ pub fn generate(
             doc = " Node ids and the Terraform addresses they were migrated from, for `exterra_adastra::adopt`."
         ] pub fn terraform_addresses() -> Vec <(::adastra::NodeId, &'static str) > {
             return vec![#((:: adastra:: NodeId:: new(#ids), #addresses),) *];
+        }
+        #[
+            doc = " Registers the environment variables `graph` reads."
+        ] pub fn register_env(#registry: & mut:: adastra:: Registry) -> Result <(),
+        :: adastra:: ApplyError > {
+            #(#registry.register(:: adastra:: Env::<#env_types >:: new(#env_vars)) ?;) * return Ok(());
         }
         pub fn graph() -> :: adastra:: Graph {
             #body

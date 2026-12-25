@@ -313,15 +313,13 @@ impl Engine<'_> {
                                 };
                                 let provider_config = self.resolve_live(&cur.def.provider_config).await?;
                                 let ctx = self.ctx(t, provider_config);
-                                let fetched = match self.work.get(t).and_then(|w| w.def.inline.as_ref()) {
-                                    Some(inline) => {
-                                        let Some(ty) = inline.implementation.clone() else {
-                                            break 'live cur.outputs.clone();
-                                        };
-                                        ty.fetch(&ctx, &view).await
-                                    },
-                                    None => self.registry.get(&cur.def.type_id)?.fetch(&ctx, &view).await,
-                                }.map_err(|e| self.op_err(t, Op::Fetch, e))?;
+                                let fetched =
+                                    self
+                                        .registry
+                                        .get(&cur.def.type_id)?
+                                        .fetch(&ctx, &view)
+                                        .await
+                                        .map_err(|e| self.op_err(t, Op::Fetch, e))?;
                                 serde_json::from_value::<Value>(fetched).map_err(|e| {
                                     return ApplyError::Corrupt(format!("{t}: fetched outputs are malformed: {e}"));
                                 })?

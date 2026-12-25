@@ -389,7 +389,7 @@ impl Engine<'_> {
             if !settled {
                 continue;
             }
-            if let Some(c) = self.state.current(n) {
+            if let Some(c) = self.state.current(n) && (self.mode.deletes() || w.start_current != Some(c.id)) {
                 out.push(Item::Delete(DeleteItem {
                     node: n.clone(),
                     instance: c.id,

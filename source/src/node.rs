@@ -1,25 +1,16 @@
 use {
-    crate::{
-        resource::{
-            DynResourceType,
-            Schema,
-        },
-        value::{
-            Expr,
-            Field,
-            PatSeg,
-            Pattern,
-            Value,
-        },
+    crate::value::{
+        Expr,
+        Field,
+        PatSeg,
+        Pattern,
+        Value,
     },
     serde::{
         Deserialize,
         Serialize,
     },
-    std::{
-        fmt,
-        sync::Arc,
-    },
+    std::fmt,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -107,28 +98,6 @@ impl FieldOverride {
     }
 }
 
-#[doc(hidden)]
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Inline {
-    #[serde(skip)]
-    pub(crate) implementation: Option<Arc<dyn DynResourceType>>,
-    pub(crate) schema: Schema,
-}
-
-impl Eq for Inline { }
-
-impl fmt::Debug for Inline {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        return f.debug_struct("Inline").field("schema", &self.schema).finish_non_exhaustive();
-    }
-}
-
-impl PartialEq for Inline {
-    fn eq(&self, other: &Self) -> bool {
-        return self.schema == other.schema;
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeDef {
     pub delete_overrides: Vec<FieldOverride>,
@@ -136,9 +105,6 @@ pub struct NodeDef {
     pub descriptor: String,
     pub edges: Vec<Edge>,
     pub id: NodeId,
-    #[doc(hidden)]
-    #[serde(deserialize_with = "crate::value::present")]
-    pub inline: Option<Inline>,
     pub inputs: Expr,
     pub overrides: Vec<FieldOverride>,
     pub provider_config: Expr,
@@ -197,7 +163,6 @@ impl NodeDef {
             provider_config: Expr::default(),
             provider_config_overrides: Vec::new(),
             edges: Vec::new(),
-            inline: None,
         };
     }
 

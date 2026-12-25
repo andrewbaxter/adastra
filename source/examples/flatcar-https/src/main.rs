@@ -44,8 +44,8 @@ mod tests {
     #[tokio::test]
     async fn a_new_config_replaces_the_vm_before_deleting_the_old_one() {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let graph = super::graph("flatcar-a").unwrap();
         let mut registry = Registry::new();
+        let graph = super::graph(&mut registry, "flatcar-a").unwrap();
         for def in &graph.nodes {
             if !registry.contains(&def.type_id) {
                 registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
@@ -60,7 +60,9 @@ mod tests {
         result.unwrap();
         take();
         let (state, result) =
-            adastra::apply_with(&super::graph("flatcar-b").unwrap(), state, &registry, &options).await.into_parts();
+            adastra::apply_with(&super::graph(&mut registry, "flatcar-b").unwrap(), state, &registry, &options)
+                .await
+                .into_parts();
         result.unwrap();
         let replaced = take();
         assert_eq!(replaced.len(), 3, "{replaced:?}");
@@ -182,7 +184,7 @@ use {
 
 exterra_adastra::import!(google);
 
-fn graph(image: &str) -> Result<Graph, anyhow::Error> {
+fn graph(registry: &mut Registry, image: &str) -> Result<Graph, anyhow::Error> {
     const DNS_PROJECT: &str = "my-project";
     const DNS_ZONE: &str = "my-zone";
     const DOMAIN: &str = "hello.example.com";
@@ -333,6 +335,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let map_uri =
         inline!(
             &mut graph,
+            registry,
             NodeId::new("9e8033d5-e7f5-4688-95a5-2716d45faf96"),
             "certificate map URI for the proxy",
             (map_id = map.id().required()) -> {
@@ -483,8 +486,8 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
     let command = vark::<Command>();
-    let graph = graph("projects/kinvolk-public/global/images/family/flatcar-stable")?;
     let mut registry = Registry::new();
+    let graph = graph(&mut registry, "projects/kinvolk-public/global/images/family/flatcar-stable")?;
     google::register(
         &Host::new(None)?,
         &mut registry,

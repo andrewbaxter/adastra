@@ -42,11 +42,14 @@ pub fn inline(input: TokenStream) -> TokenStream {
         pub(crate) graph: Expr,
         pub(crate) id: Expr,
         pub(crate) outputs: FieldsNamed,
+        pub(crate) registry: Expr,
     }
 
     impl Parse for Input {
         fn parse(input: ParseStream) -> syn::Result<Self> {
             let graph: Expr = input.parse()?;
+            input.parse::<Token![,]>()?;
+            let registry: Expr = input.parse()?;
             input.parse::<Token![,]>()?;
             let id: Expr = input.parse()?;
             input.parse::<Token![,]>()?;
@@ -95,6 +98,7 @@ pub fn inline(input: TokenStream) -> TokenStream {
                 graph: graph,
                 id: id,
                 outputs: outputs,
+                registry: registry,
             });
         }
     }
@@ -149,7 +153,8 @@ pub fn inline(input: TokenStream) -> TokenStream {
             }
         };
     });
-    let (graph, id, descriptor, block) = (&input.graph, &input.id, &input.descriptor, &input.block);
+    let (graph, registry, id, descriptor, block) =
+        (&input.graph, &input.registry, &input.id, &input.descriptor, &input.block);
     return quote!{
         {
             #outputs #[
@@ -170,6 +175,7 @@ pub fn inline(input: TokenStream) -> TokenStream {
             ),
             * >(
                 graph: & mut:: adastra:: Graph,
+                registry: & mut:: adastra:: Registry,
                 id: :: adastra:: NodeId,
                 descriptor: :: std:: string:: String,
                 args: #args_ty < #(#generics),
@@ -180,6 +186,7 @@ pub fn inline(input: TokenStream) -> TokenStream {
                     #flags
                 ) * < #outputs_ty as:: adastra:: Shape >:: output_schema(&::adastra::Pattern::root(), &mut schema);
                 let def = :: adastra:: __private:: inline_node(
+                    registry,
                     id,
                     descriptor,
                     schema,
@@ -189,7 +196,7 @@ pub fn inline(input: TokenStream) -> TokenStream {
                 graph.add(def);
                 return refs;
             }
-            build(#graph, #id, :: core:: convert:: Into:: into(#descriptor), #args_ty {
+            build(#graph, #registry, #id, :: core:: convert:: Into:: into(#descriptor), #args_ty {
                 #(#idents: #values,) * f: | #inputs_ty {
                     #(#idents),
                     *

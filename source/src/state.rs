@@ -8,6 +8,7 @@ use {
             EventRef,
             NodeDef,
             NodeId,
+            TypeId,
         },
         value::{
             Expr,
@@ -28,7 +29,7 @@ use {
     },
 };
 
-pub const STATE_VERSION: u32 = 4;
+pub const STATE_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expanded {
@@ -218,13 +219,36 @@ impl State {
             Some(n) => n as u32,
             None => return Err(ApplyError::Corrupt("state has no integer version".into())),
         };
-        if version != STATE_VERSION {
+        if version != STATE_VERSION && version != 4 {
             return Err(ApplyError::Version(VersionError {
                 found: version,
                 supported: STATE_VERSION,
             }));
         }
-        let state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
+        let mut state: State = serde_json::from_value(v).map_err(|e| ApplyError::Corrupt(e.to_string()))?;
+        if version == 4 {
+            let retype = |def: &mut NodeDef| {
+                if def.type_id.to_string() == "adastra:env" {
+                    let Expr::Map(m) = &def.inputs else {
+                        return Err(ApplyError::Corrupt(format!("{}: an env node has no inputs map", def.id)));
+                    };
+                    let Some(Expr::Lit(Value::String(name))) = m.get("name") else {
+                        return Err(ApplyError::Corrupt(format!("{}: an env node has no variable name", def.id)));
+                    };
+                    def.type_id = crate::env::type_id(name);
+                } else if def.type_id.to_string().starts_with("adastra:inline:") {
+                    def.type_id = TypeId::new(format!("adastra:inline:{}", def.id));
+                }
+                return Ok(());
+            };
+            for ns in state.nodes.values_mut() {
+                retype(&mut ns.def)?;
+                for inst in ns.current.iter_mut().chain(ns.previous.iter_mut()) {
+                    retype(&mut inst.def)?;
+                }
+            }
+            state.version = STATE_VERSION;
+        }
         return Ok(state);
     }
 

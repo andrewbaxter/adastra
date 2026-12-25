@@ -9,6 +9,7 @@ pub mod __private {
 #[cfg(feature = "app")]
 pub mod app;
 pub mod apply;
+mod env;
 pub mod error;
 pub mod expand;
 pub mod fixup;
@@ -57,6 +58,7 @@ pub use {
         refresh,
         refresh_with,
     },
+    env::Env,
     error::{
         ApplyError,
         Failures,

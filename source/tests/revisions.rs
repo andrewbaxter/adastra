@@ -62,14 +62,14 @@ async fn deposed_instance_is_deleted_after_updating_strong_dependents_or_they_ar
 #[tokio::test]
 async fn dry_runs_gather_failures_and_report_what_they_blocked() {
     let cloud = Cloud::new();
-    let reg = registry(&cloud);
+    let mut reg = registry(&cloud);
     let mut g = Graph::new();
-    let a = inline!(&mut g, NodeId::new("a"), "a", (x: i64 = 1) -> {
+    let a = inline!(&mut g, &mut reg, NodeId::new("a"), "a", (x: i64 = 1) -> {
         y: i64
     } {
         return Err(OpError::Failed(format!("a cannot compute {x}")));
     });
-    let b = inline!(&mut g, NodeId::new("b"), "b", (x: i64 = 2) -> {
+    let b = inline!(&mut g, &mut reg, NodeId::new("b"), "b", (x: i64 = 2) -> {
         y: i64
     } {
         return Err(OpError::Failed(format!("b cannot compute {x}")));
@@ -102,10 +102,10 @@ async fn dry_runs_gather_failures_and_report_what_they_blocked() {
 async fn expiring_inline_outputs_are_recomputed_on_every_run() {
     static COUNTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let cloud = Cloud::new();
-    let reg = registry(&cloud);
-    let mk = || {
+    let mut reg = registry(&cloud);
+    let mk = |reg: &mut Registry| {
         let mut g = Graph::new();
-        let tick = inline!(&mut g, NodeId::new("tick"), "tick", (base: i64 = 10) -> {
+        let tick = inline!(&mut g, reg, NodeId::new("tick"), "tick", (base: i64 = 10) -> {
             #[expiring] now: i64
         } {
             return Ok(Outputs { now: base + COUNTER.load(Ordering::SeqCst) });
@@ -121,17 +121,18 @@ async fn expiring_inline_outputs_are_recomputed_on_every_run() {
         return g;
     };
     let mut state = State::new();
-    run(&mk(), &mut state, &reg).await.unwrap();
+    run(&mk(&mut reg), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create vm {"now":11,"size":1}"#]);
     assert!(
         state.current(&NodeId::new("tick")).unwrap().outputs.get("now").is_none(),
         "expiring outputs are not stored"
     );
-    assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty());
+    assert!(diff(&mk(&mut reg), &state, &reg).await.unwrap().is_empty());
     COUNTER.store(2, Ordering::SeqCst);
-    let lines: Vec<String> = diff(&mk(), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    let lines: Vec<String> =
+        diff(&mk(&mut reg), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
     assert!(lines.iter().any(|l| l.starts_with("replace vm")), "{lines:?}");
-    run(&mk(), &mut state, &reg).await.unwrap();
+    run(&mk(&mut reg), &mut state, &reg).await.unwrap();
     assert!(cloud.take_log().iter().any(|l| l == r#"create vm {"now":12,"size":1}"#));
 }
 
@@ -217,17 +218,25 @@ async fn generation_pseudo_output_triggers_replacement_on_any_change() {
 #[tokio::test]
 async fn inline_resources_compute_in_diffs_and_applies() {
     let cloud = Cloud::new();
-    let reg = registry(&cloud);
+    let mut reg = registry(&cloud);
     let mut g =
         Graph
         ::new().node(
             NodeDef::new(NodeId::new("net"), "net", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))])),
         );
-    let name = inline!(&mut g, NodeId::new("name"), "name", (parts: Vec < String > = Field:: list(["vm", "prod"])) -> {
-        value: String
-    } {
-        return Ok(Outputs { value: parts.join("-") });
-    });
+    let name =
+        inline!(
+            &mut g,
+            &mut reg,
+            NodeId::new("name"),
+            "name",
+            (parts: Vec < String > = Field:: list(["vm", "prod"])) -> {
+                value: String
+            }
+            {
+                return Ok(Outputs { value: parts.join("-") });
+            }
+        );
     g.add_root(
         NodeDef::new(
             NodeId::new("vm"),
@@ -247,9 +256,9 @@ async fn inline_resources_compute_in_diffs_and_applies() {
     assert!(diff(&g, &state, &reg).await.unwrap().is_empty());
     let mut state = reload(&state);
     run(&Graph::new(), &mut state, &reg).await.unwrap();
-    assert!(state.nodes.is_empty(), "inline nodes delete without their implementation");
+    assert!(state.nodes.is_empty(), "inline nodes delete through their registered type");
     let mut g = Graph::new();
-    let u = inline!(&mut g, NodeId::new("u"), "u", (#[sensitive] value: String = "abc") -> {
+    let u = inline!(&mut g, &mut reg, NodeId::new("u"), "u", (#[sensitive] value: String = "abc") -> {
         #[sensitive] upper: String
     } {
         return Ok(Outputs { upper: value.to_uppercase() });

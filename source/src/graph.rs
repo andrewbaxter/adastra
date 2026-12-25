@@ -94,15 +94,7 @@ impl Graph {
             if def.descriptor.trim().is_empty() {
                 return Err(ApplyError::Invalid(format!("{}: a node needs a descriptor", def.id)));
             }
-            match &def.inline {
-                Some(inline) if inline.implementation.is_none() => {
-                    return Err(ApplyError::Invalid(format!("{}: an inline node needs its implementation", def.id)));
-                },
-                Some(_) => { },
-                None => {
-                    registry.kind(&def.type_id)?;
-                },
-            }
+            registry.kind(&def.type_id)?;
             for o in &def.overrides {
                 if o.policy == Some(ChangePolicy::Update) {
                     return Err(

@@ -104,24 +104,12 @@ mod value_tests {
 
 use {
     crate::{
-        error::OpError,
         graph::Graph,
         node::{
             ChangePolicy,
             FieldOverride,
-            Inline,
             NodeDef,
             NodeId,
-            TypeId,
-        },
-        resource::{
-            Created,
-            InstanceView,
-            OpContext,
-            OutputAttrs,
-            Prior,
-            ResourceType,
-            Schema,
         },
     },
     serde::{
@@ -129,7 +117,6 @@ use {
         Deserializer,
         Serialize,
         Serializer,
-        de::DeserializeOwned,
     },
     std::{
         collections::{
@@ -138,7 +125,6 @@ use {
         },
         fmt,
         marker::PhantomData,
-        sync::Arc,
     },
 };
 
@@ -313,127 +299,16 @@ pub struct Field<T> {
 }
 
 impl<T> Field<T> {
-    pub fn env(graph: &mut Graph, name: &str) -> Field<T>
-    where
-        T: DeserializeOwned + Serialize + Send + Sync + 'static {
-        struct EnvType {
-            parse: fn(&str, &str) -> Result<Json, OpError>,
-        }
-
-        impl EnvType {
-            fn read(&self, inputs: &Json) -> Result<Created, OpError> {
-                let name =
-                    inputs
-                        .get("name")
-                        .and_then(Json::as_str)
-                        .ok_or_else(|| OpError::Failed("the inputs hold no variable name".into()))?;
-                if cfg!(feature = "redact-env") {
-                    return Err(
-                        OpError::Failed(format!("{name} cannot be read; built with the redact-env feature")),
-                    );
-                }
-                let raw = std::env::var(name).map_err(|_| OpError::Failed(format!("{name} is not set")))?;
-                let value = (self.parse)(name, &raw)?;
-                return Ok(Created {
-                    outputs: Value::from(serde_json::json!({
-                        "value": value
-                    })),
-                    provider_state: Value::Null,
-                });
-            }
-        }
-
-        impl ResourceType for EnvType {
-            async fn create(&self, _ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-                return self.read(inputs);
-            }
-
-            async fn delete(
-                &self,
-                _ctx: &OpContext,
-                _instance: &InstanceView,
-                _params: &Json,
-            ) -> Result<(), OpError> {
-                return Ok(());
-            }
-
-            async fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-                if cfg!(feature = "redact-env") {
-                    return Ok(serde_json::json!({
-                        "value": {
-                            "$redacted": true
-                        }
-                    }));
-                }
-                return Ok(self.read(&instance.inputs)?.outputs.to_json().expect("serialized outputs are concrete"));
-            }
-
-            async fn plan(
-                &self,
-                _ctx: &OpContext,
-                _prior: Option<&Prior>,
-                inputs: &Value,
-            ) -> Result<Created, OpError> {
-                if cfg!(feature = "redact-env") {
-                    return Ok(Created {
-                        outputs: Value::Object(BTreeMap::from([("value".to_string(), Value::Redacted(None))])),
-                        provider_state: Value::Null,
-                    });
-                }
-                return self.read(
-                    &inputs.to_json().ok_or_else(|| OpError::Failed("inputs hold unresolved values".into()))?,
-                );
-            }
-
-            fn schema(&self) -> Schema {
-                let mut schema = Schema::new().input("name", ChangePolicy::Update);
-                schema.outputs.push((Pattern::from("value"), OutputAttrs {
-                    expiring: true,
-                    sensitive: true,
-                }));
-                return schema;
-            }
-
-            async fn update(
-                &self,
-                _ctx: &OpContext,
-                _instance: &InstanceView,
-                inputs: &Json,
-            ) -> Result<Created, OpError> {
-                return self.read(inputs);
-            }
-        }
-
+    pub fn env(graph: &mut Graph, name: &str) -> Field<T> {
         let id = NodeId::new("env").child(name);
-        let ty = EnvType { parse: |name: &str, raw: &str| -> Result<Json, OpError> {
-            let value = match T::deserialize(Json::String(raw.to_string())) {
-                Ok(v) => v,
-                Err(_) => {
-                    let json: Json =
-                        serde_json::from_str(
-                            raw,
-                        ).map_err(|e| OpError::Failed(format!("{name} is not JSON: {e}")))?;
-                    T::deserialize(json).map_err(|e| {
-                        return OpError::Failed(format!("{name} is not the expected type: {e}"));
-                    })?
-                },
-            };
-            return serde_json::to_value(
-                value,
-            ).map_err(|e| OpError::Failed(format!("{name} cannot be serialized: {e}")));
-        } };
-        let mut def =
+        graph.add(
             NodeDef::new::<Json>(
                 id.clone(),
                 format!("environment variable {name}"),
-                TypeId::new("adastra:env"),
+                crate::env::type_id(name),
                 Expr::default(),
-            ).input::<String>("name", Field::lit(name));
-        def.inline = Some(Inline {
-            schema: ty.schema(),
-            implementation: Some(Arc::new(ty)),
-        });
-        graph.add(def);
+            ).input::<String>("name", Field::lit(name)),
+        );
         return Field::strong(id, "value");
     }
 

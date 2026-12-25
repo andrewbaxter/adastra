@@ -136,6 +136,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     );
     assert!(code.contains(".set_size_gb(10i64)"), "{code}");
     assert!(has(code, ".set_type(::adastra::Field::<Option<String>>::env(&mut graph, \"TF_VAR_token\"))"), "{code}");
+    assert!(has(code, "registry.register(::adastra::Env::<Option<String>>::new(\"TF_VAR_token\"))?;"), "{code}");
     assert!(has(code, "(\"id\", db.id().required())"), "{code}");
     assert!(code.contains("::exterra_adastra::import!(pub fake);\n"), "{code}");
     assert!(!g.build.contains("download"), "{}", g.build);

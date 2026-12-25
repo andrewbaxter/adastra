@@ -352,7 +352,9 @@ async fn env_fields_are_expiring_nodes_that_report_missing_variables_together() 
         std::env::set_var("ADASTRA_TEST_ENV_LIST", "[1, 2]");
     }
     let cloud = Cloud::new();
-    let reg = registry(&cloud);
+    let mut reg = registry(&cloud);
+    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_STRING")).unwrap();
+    reg.register(Env::<Vec<i64>>::new("ADASTRA_TEST_ENV_LIST")).unwrap();
     let mk = || {
         let mut g = Graph::new();
         let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_STRING");
@@ -407,6 +409,56 @@ async fn env_fields_are_expiring_nodes_that_report_missing_variables_together() 
     };
     assert_eq!(f.errors.len(), 2, "fresh variables fail to plan on their own: {err}");
     assert_eq!(f.blocked, vec![NodeId::new("vm")]);
+}
+
+#[tokio::test]
+async fn env_fields_are_reread_by_refreshes_and_deletes_without_the_graph() {
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_CONFIG", "config-one");
+    }
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    let unregistered = {
+        let mut g = Graph::new();
+        let config = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_CONFIG");
+        g.add_root(
+            NodeDef::new(
+                NodeId::new("vm"),
+                "vm",
+                TypeId::new("thing"),
+                Expr::map([("size", Expr::lit(1))]),
+            ).provider_config::<String>(config),
+        );
+        g
+    };
+    let err = run(&unregistered, &mut State::new(), &reg).await.unwrap_err();
+    assert!(matches!(err, ApplyError::UnknownType(_)), "{err}");
+    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_CONFIG")).unwrap();
+    if cfg!(feature = "redact-env") {
+        return;
+    }
+    let mut state = State::new();
+    run(&unregistered, &mut state, &reg).await.unwrap();
+    cloud.take_log();
+    let (state, result) = refresh(reload(&state), &reg).await.into_parts();
+    result.unwrap();
+    assert_eq!(cloud.take_log(), vec![r#"refresh vm {"size":1}"#]);
+    unsafe {
+        std::env::remove_var("ADASTRA_TEST_ENV_CONFIG");
+    }
+    let (_, result) = refresh(reload(&state), &reg).await.into_parts();
+    let text = result.unwrap_err().to_string();
+    assert!(
+        text.contains("ADASTRA_TEST_ENV_CONFIG is not set"),
+        "the variable is reread, not taken from state: {text}"
+    );
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_CONFIG", "config-two");
+    }
+    let mut state = reload(&state);
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec!["delete vm-1"]);
+    assert!(state.nodes.is_empty());
 }
 
 #[tokio::test]
@@ -998,4 +1050,49 @@ async fn update_policy_updates_in_place_and_replace_policy_replaces() {
     let ns = state.node(&NodeId::new("vm")).unwrap();
     assert!(ns.previous.is_empty());
     assert_eq!(ns.current.as_ref().unwrap().outputs["id"], json!("vm-2"));
+}
+
+#[tokio::test]
+async fn version_four_states_retype_env_and_inline_nodes() {
+    unsafe {
+        std::env::set_var("ADASTRA_TEST_ENV_MIGRATE", "migrated");
+    }
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    reg.register(Env::<String>::new("ADASTRA_TEST_ENV_MIGRATE")).unwrap();
+    let mut g = Graph::new();
+    let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_MIGRATE");
+    let upper = inline!(&mut g, &mut reg, NodeId::new("upper"), "upper", (text: String = text) -> {
+        value: String
+    } {
+        return Ok(Outputs { value: text.to_uppercase() });
+    });
+    g.add_root(
+        NodeDef::new(
+            NodeId::new("vm"),
+            "vm",
+            TypeId::new("thing"),
+            Expr::map([("size", Expr::lit(1))]),
+        ).input::<String>("name", upper.value()),
+    );
+    if cfg!(feature = "redact-env") {
+        return;
+    }
+    let mut state = State::new();
+    run(&g, &mut state, &reg).await.unwrap();
+    let current = state.to_json();
+    let mut older = current.clone();
+    older["version"] = json!(4);
+    for (id, old_type) in [("env/ADASTRA_TEST_ENV_MIGRATE", "adastra:env"), ("upper", "adastra:inline:0123abcd")] {
+        for path in [vec!["def"], vec!["current", "def"]] {
+            let def = path.iter().fold(&mut older["nodes"][id], |v, k| &mut v[*k]);
+            def["type_id"] = json!(old_type);
+            def["inline"] = json!({
+                "schema": {
+                }
+            });
+        }
+    }
+    let migrated = State::from_json(older).unwrap();
+    assert_eq!(migrated.to_json(), current);
 }

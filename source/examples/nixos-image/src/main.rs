@@ -95,7 +95,7 @@ mod tests {
     async fn upload_is_deleted_once_the_image_exists_and_not_recreated() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::new();
-        for def in &super::graph("a").nodes {
+        for def in &super::graph(&mut registry, "a").nodes {
             if !registry.contains(&def.type_id) {
                 registry.register_untyped(def.type_id.clone(), Mock { log: log.clone() }).unwrap();
             }
@@ -106,7 +106,9 @@ mod tests {
         };
         let take = || std::mem::take(&mut *log.lock().unwrap());
         let (state, result) =
-            adastra::apply_with(&super::graph("a"), State::new(), &registry, &options).await.into_parts();
+            adastra::apply_with(&super::graph(&mut registry, "a"), State::new(), &registry, &options)
+                .await
+                .into_parts();
         result.unwrap();
         assert_eq!(
             take(),
@@ -120,11 +122,11 @@ mod tests {
             ]
         );
         let (state, result) =
-            adastra::apply_with(&super::graph("a"), state, &registry, &options).await.into_parts();
+            adastra::apply_with(&super::graph(&mut registry, "a"), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(take(), Vec::<String>::new());
         let (state, result) =
-            adastra::apply_with(&super::graph("b"), state, &registry, &options).await.into_parts();
+            adastra::apply_with(&super::graph(&mut registry, "b"), state, &registry, &options).await.into_parts();
         result.unwrap();
         assert_eq!(
             take(),
@@ -234,7 +236,7 @@ resource!{
     }
 }
 
-fn graph(derivation: &str) -> Graph {
+fn graph(registry: &mut Registry, derivation: &str) -> Graph {
     const PROJECT: &str = "my-project";
     const REGION: &str = "us-central1";
     let provider: Field<GoogleProvider> =
@@ -264,6 +266,7 @@ fn graph(derivation: &str) -> Graph {
     let url =
         inline!(
             &mut graph,
+            registry,
             NodeId::new("429a7427-b2df-4709-86c6-f07334aae0ec"),
             "public URL of the uploaded image",
             (bucket = upload.bucket().weak(), object = upload.name().weak()) -> {
@@ -304,8 +307,9 @@ async fn main() -> Result<(), anyhow::Error> {
         &mut registry,
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../providers/google")),
     ).await?;
+    let graph = graph(&mut registry, &derivation);
     let store = FileStore::new("state.json");
-    run(command, &graph(&derivation), &registry, &store, &Options::default()).await?;
+    run(command, &graph, &registry, &store, &Options::default()).await?;
     if let Some(i) = store.load().await?.0.current(&id::image()) {
         println!("Image: {}", i.outputs["self_link"].as_str().unwrap_or("(unknown)"));
     }

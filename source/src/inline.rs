@@ -2,15 +2,16 @@ use {
     crate::{
         error::OpError,
         node::{
-            Inline,
             NodeDef,
             NodeId,
             TypeId,
         },
         resource::{
             Created,
+            Entry,
             InstanceView,
             OpContext,
+            Registry,
             ResourceType,
             Schema,
         },
@@ -25,7 +26,6 @@ use {
         Serialize,
         de::DeserializeOwned,
     },
-    sha2::Digest,
     std::sync::Arc,
 };
 
@@ -33,7 +33,13 @@ use {
 pub fn inline_node<
     I,
     O,
->(id: NodeId, descriptor: impl Into<String>, schema: Schema, f: fn(I) -> Result<O, OpError>) -> NodeDef
+>(
+    registry: &mut Registry,
+    id: NodeId,
+    descriptor: impl Into<String>,
+    schema: Schema,
+    f: fn(I) -> Result<O, OpError>,
+) -> NodeDef
 where
     I: for<'de> Deserialize<'de> + Send + Sync + 'static,
     O: Serialize + Send + Sync + 'static {
@@ -74,18 +80,10 @@ where
         }
     }
 
-    let encoded = serde_json::to_vec(&schema).expect("a schema always serializes");
-    let mut type_id = "adastra:inline:".to_string();
-    for b in sha2::Sha256::digest(encoded) {
-        let _ = std::fmt::Write::write_fmt(&mut type_id, format_args!("{b:02x}"));
-    }
-    let mut def = NodeDef::new::<Json>(id, descriptor, TypeId::new(type_id), Expr::default());
-    def.inline = Some(Inline {
-        implementation: Some(Arc::new(InlineType {
-            f: f,
-            schema: schema.clone(),
-        })),
+    let type_id = TypeId::new(format!("adastra:inline:{id}"));
+    registry.types.insert(type_id.clone(), Entry::Resource(Arc::new(InlineType {
+        f: f,
         schema: schema,
-    });
-    return def;
+    })));
+    return NodeDef::new::<Json>(id, descriptor, type_id, Expr::default());
 }

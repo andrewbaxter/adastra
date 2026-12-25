@@ -382,7 +382,7 @@ impl Prior {
 
 #[derive(Default)]
 pub struct Registry {
-    types: HashMap<TypeId, Entry>,
+    pub(crate) types: HashMap<TypeId, Entry>,
 }
 
 impl Registry {
@@ -428,9 +428,6 @@ impl Registry {
     }
 
     pub(crate) fn schema(&self, def: &NodeDef) -> Result<Schema, ApplyError> {
-        if let Some(inline) = &def.inline {
-            return Ok(inline.schema.clone());
-        }
         return Ok(match self.kind(&def.type_id)? {
             Kind::Resource(r) => r.schema(),
             Kind::Expander(e) => e.schema(),

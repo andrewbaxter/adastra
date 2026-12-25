@@ -654,7 +654,7 @@ async fn ids_are_structural_and_states_migrate_from_version_two() {
     let mut state = State::new();
     run(&Graph::new().root_node(thing("vm", 1)), &mut state, &reg).await.unwrap();
     let mut older = state.to_json();
-    older["version"] = json!(STATE_VERSION - 1);
+    older["version"] = json!(STATE_VERSION - 2);
     assert!(
         matches!(State::from_json(older), Err(ApplyError::Version(VersionError { supported: STATE_VERSION, .. })))
     );

@@ -41,7 +41,6 @@ use {
             OpContext,
             Prior,
             Registry,
-            ResourceType,
             Schema,
         },
         sanitize::salted_hash,
@@ -55,7 +54,6 @@ use {
         },
         value::{
             Expr,
-            Json,
             Path,
             Pattern,
             Seg,
@@ -431,36 +429,6 @@ impl<'a> Engine<'a> {
     }
 
     async fn launch(&mut self, item: &Item, running: &mut Running, seq: u64) -> Result<bool, ApplyError> {
-        struct Remnant;
-
-        impl ResourceType for Remnant {
-            async fn create(&self, ctx: &OpContext, _inputs: &Json) -> Result<Created, OpError> {
-                return Err(OpError::Failed(format!("{}: the inline node is no longer in the graph", ctx.node)));
-            }
-
-            async fn delete(
-                &self,
-                _ctx: &OpContext,
-                _instance: &InstanceView,
-                _params: &Json,
-            ) -> Result<(), OpError> {
-                return Ok(());
-            }
-
-            fn schema(&self) -> Schema {
-                return Schema::default();
-            }
-
-            async fn update(
-                &self,
-                ctx: &OpContext,
-                _instance: &InstanceView,
-                _inputs: &Json,
-            ) -> Result<Created, OpError> {
-                return Err(OpError::Failed(format!("{}: the inline node is no longer in the graph", ctx.node)));
-            }
-        }
-
         let p = match item {
             Item::Plan(n) => return Err(ApplyError::Corrupt(format!("plan {n} is not an operation"))),
             Item::Act(n) => match self.work[n].plan {
@@ -571,12 +539,9 @@ impl<'a> Engine<'a> {
             Prepared::Delete(del) => &del.inst.def,
             Prepared::Refresh(refresh) => &refresh.inst.def,
         };
-        let ty = match &def.inline {
-            Some(inline) => Some(inline.implementation.clone().unwrap_or_else(|| Arc::new(Remnant))),
-            None => match self.registry.kind(&def.type_id)? {
-                Kind::Resource(r) => Some(r.clone()),
-                Kind::Expander(_) => None,
-            },
+        let ty = match self.registry.kind(&def.type_id)? {
+            Kind::Resource(r) => Some(r.clone()),
+            Kind::Expander(_) => None,
         };
         let provider_config = self.resolve_live(&def.provider_config).await?;
         let ctx = self.ctx(p.node(), provider_config);
