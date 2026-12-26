@@ -128,9 +128,8 @@ resource! {
         $(
             #[ATTR]*
             #[inert | replace | update]
-            $(#[ephemeral])?
             $(#[sensitive])?
-            VIS? FIELD: TYPE,
+            VIS? FIELD: TYPE, // `Ephemeral<T>` for an ephemeral input
         )*
     }
 
@@ -138,9 +137,8 @@ resource! {
     outputs {
         $(
             #[ATTR]*
-            $(#[ephemeral])?
             $(#[sensitive])?
-            VIS? FIELD: TYPE,
+            VIS? FIELD: TYPE, // `Ephemeral<T>` for an ephemeral output
         )*
     }
 
@@ -177,10 +175,6 @@ resource! {
         // -> Result<(), OpError>
     }
 
-    async fn fetch(ctx, instance) {
-        // -> Result<NAMEOutputs, OpError>
-    }
-
     async fn refresh(ctx, instance) {
         // -> Result<Option<TypedObserved<NAMERegistration>>, OpError>
     }
@@ -202,11 +196,11 @@ resource! {
     $( #[ATTR]* registration { $( #[ATTR]* VIS? FIELD: TYPE, )* } )?
 
     #[ATTR]* inputs {
-        $( #[ATTR]* $(#[inert | replace | update])? $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+        $( #[ATTR]* $(#[inert | replace | update])? $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
     #[ATTR]* outputs {
-        $( #[ATTR]* $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+        $( #[ATTR]* $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
     async fn create(ctx, inputs) {
@@ -229,7 +223,7 @@ resource! {
     }
 
     #[ATTR]* outputs {
-        $( #[ATTR]* $(#[ephemeral])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+        $( #[ATTR]* $(#[sensitive])? VIS? FIELD: TYPE, )*
     }
 
     async fn expand(ctx, inputs) {
@@ -245,7 +239,7 @@ resource! {
     pub NixImage;
     inputs { #[replace] derivation: String }
     outputs { name: String, file: String }
-    async fn create(ctx, inputs) { Ok(TypedCreated::new(NixImageOutputs { .. })) }
+    async fn create(ctx, inputs) { Ok(TypedCreated::new(NixImageOutputFields { .. })) }
     async fn update(ctx, instance, inputs) { .. }
     async fn delete(ctx, instance, params) { .. }
     ...
@@ -258,33 +252,11 @@ let nixos = BuildNixImage { id, descriptor, derivation }.build().add(&mut graph)
 ```rust
 #[record]
 VIS struct NAME {
-    $( #[ATTR]* $(#[inert | replace | update])? $(#[expiring])? $(#[sensitive])? VIS? FIELD: TYPE, )*
+    $( #[ATTR]* $(#[inert | replace | update])? $(#[sensitive])? VIS? FIELD: TYPE, )*
 }
 ```
 
-Make a field value from a struct. Produces a `BuildNAME`/`NAMEInput` builder and `NAMERef` reference types.
-
-#### `inline`
-
-```
-inline!(
-    &mut adastra::Graph,
-    adastra::NodeId,
-    Into<String>,
-    (#[sensitive]? IDENT ( : TYPE )? = EXPR, *) -> {
-        ATTR* #[expiring]? #[sensitive]? VIS? IDENT : TYPE,
-        *
-    } {
-        ...
-        return Result::<Outputs, adastra::OpError>::...;
-    },
-)
-```
-
-like:
-```rust
-inline!(&mut graph, NodeId::new("ABCD-1234"), "public URL of the uploaded image", (image = image.clone()) -> { url: String } { ... })
-```
+Make a field value from a struct. Produces a `BuildNAME`/`NAMEInput` builder, `NAMERef` reference types, and `NAMECreated` - the same struct with `Ephemeral<T>` fields as plain `T`, for implementations to return.
 
 # Comparisons
 
