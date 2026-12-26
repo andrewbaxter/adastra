@@ -306,7 +306,8 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
             .set_tags(Field::set(["nat-client"]))
             .set_metadata_startup_script(r#"#!/bin/sh
 echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.ipify.org)"
-"#);
+"#)
+            .after(EventRef::PreviousDelete(id::client()));
     for i in 0 .. ZONES.len() {
         client = client.after(EventRef::Node(id::route().child(i.to_string())));
     }

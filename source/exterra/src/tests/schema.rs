@@ -418,8 +418,15 @@ fn sets_are_unordered_and_not_indexed() {
 #[test]
 fn single_blocks_are_records_here_and_lists_for_terraform() {
     let mut d = serde_json::to_value(fixture("fake_db_instance")).unwrap();
-    let block = |required: bool| {
-        let list = json!({
+
+    enum Shape {
+        Emptyable,
+        Nullable,
+        Required,
+    }
+
+    let block = |shape: Shape| {
+        let mut list = json!({
             "list": {
                 "element": {
                     "record": {
@@ -439,28 +446,31 @@ fn single_blocks_are_records_here_and_lists_for_terraform() {
                 }
             }
         });
-        if required {
-            return json!({
-                "maskoid": list
-            });
-        }
-        let mut list = list;
-        list["list"].as_object_mut().unwrap().remove("metadata");
-        return json!({
-            "maskoid": {
-                "option": {
-                    "element": list,
-                    "metadata": {
-                        "max_items": 1
+        match shape {
+            Shape::Required => { },
+            Shape::Nullable => {
+                list["list"].as_object_mut().unwrap().remove("metadata");
+                list = json!({
+                    "option": {
+                        "element": list,
+                        "metadata": {
+                            "max_items": 1
+                        }
                     }
-                }
-            }
+                });
+            },
+            Shape::Emptyable => {
+                list["list"]["metadata"].as_object_mut().unwrap().remove("min_items");
+            },
+        }
+        return json!({
+            "maskoid": list
         });
     };
-    d["params"]["record"]["fields"]["boot"] = block(true);
-    d["params"]["record"]["fields"]["disk"] = block(false);
-    d["state"]["record"]["fields"]["boot"] = block(false);
-    d["state"]["record"]["fields"]["disk"] = block(false);
+    d["params"]["record"]["fields"]["boot"] = block(Shape::Required);
+    d["params"]["record"]["fields"]["disk"] = block(Shape::Nullable);
+    d["state"]["record"]["fields"]["boot"] = block(Shape::Emptyable);
+    d["state"]["record"]["fields"]["disk"] = block(Shape::Emptyable);
     let d: ResourceDescription = serde_json::from_value(d).unwrap();
     let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
     assert!(
@@ -495,6 +505,14 @@ fn single_blocks_are_records_here_and_lists_for_terraform() {
     });
     from_terraform(&d.state, &mut back);
     assert_eq!(back, ours, "an empty block list is no block");
+    let mut state = ours.clone();
+    to_terraform(&d.state, &mut state);
+    assert_eq!(state, json!({
+        "boot":[{
+            "size": 1
+        }],
+        "disk":[]
+    }), "a state block list is never null");
     let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(terraform_path(&d.params, &path(&["boot", "size"]), Toward::Terraform), path(&["boot", "0", "size"]));
     assert_eq!(terraform_path(&d.state, &path(&["disk", "0", "size"]), Toward::Adastra), path(&["disk", "size"]));

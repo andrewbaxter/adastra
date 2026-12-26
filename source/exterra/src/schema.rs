@@ -269,7 +269,9 @@ impl ResourceDescription {
         fn walk(maskoid: &Maskoid) -> Maskoid {
             if let Some(element) = single_block(maskoid) {
                 let mut out = walk(element);
-                if matches!(maskoid, Maskoid::Option(_)) {
+                let required =
+                    maskoid.metadata().and_then(|m| m.get("min_items")).and_then(Value::as_i64) >= Some(1);
+                if matches!(maskoid, Maskoid::Option(_)) || !required {
                     out = Maskoid::option(out);
                 }
                 let mut meta = match maskoid.metadata() {
@@ -607,6 +609,8 @@ pub(crate) fn to_terraform(terraform: &Maskoid, v: &mut Value) {
         if !v.is_null() {
             to_terraform(element, v);
             *v = Value::Array(vec![v.take()]);
+        } else if !matches!(terraform, Maskoid::Option(_)) {
+            *v = Value::Array(vec![]);
         }
         return;
     }
