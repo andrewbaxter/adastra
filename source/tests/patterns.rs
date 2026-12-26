@@ -355,17 +355,18 @@ async fn env_fields_are_ephemeral_nodes_that_report_missing_variables_together()
     let mut reg = registry(&cloud);
     reg.register(Env::<String>::new()).unwrap();
     reg.register(Env::<Vec<i64>>::new()).unwrap();
-    let mk = || {
+    let mk_sized = |size: i64| {
         let mut g = Graph::new();
         let text = Field::<String>::env(&mut g, "ADASTRA_TEST_ENV_STRING");
         let list = Field::<Vec<i64>>::env(&mut g, "ADASTRA_TEST_ENV_LIST");
         g.add_root(
-            NodeDef::new(NodeId::new("vm"), "vm", TypeId::new("thing"), Expr::map([("size", Expr::lit(1))]))
+            NodeDef::new(NodeId::new("vm"), "vm", TypeId::new("thing"), Expr::map([("size", Expr::lit(size))]))
                 .input::<String>("text", text)
                 .input::<Vec<i64>>("list", list),
         );
         return g;
     };
+    let mk = || mk_sized(1);
     if cfg!(feature = "redact-env") {
         let lines: Vec<String> =
             diff(&mk(), &State::new(), &reg).await.unwrap().actions.iter().map(compact).collect();
@@ -391,13 +392,15 @@ async fn env_fields_are_ephemeral_nodes_that_report_missing_variables_together()
     unsafe {
         std::env::set_var("ADASTRA_TEST_ENV_STRING", "s3cret-two");
     }
-    let lines: Vec<String> = diff(&mk(), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
-    assert!(lines.iter().any(|l| l.starts_with("replace vm")), "a rotated variable dirties the reader: {lines:?}");
+    assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty(), "nothing rereads the variable unless a reader acts");
+    let lines: Vec<String> = diff(&mk_sized(2), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(lines.iter().any(|l| l.starts_with("update env")), "an acting reader rereads the variable: {lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("replace vm")), "and picks up the rotated value: {lines:?}");
     unsafe {
         std::env::remove_var("ADASTRA_TEST_ENV_STRING");
         std::env::set_var("ADASTRA_TEST_ENV_LIST", "nonsense");
     }
-    let err = diff(&mk(), &state, &reg).await.unwrap_err();
+    let err = diff(&mk_sized(2), &state, &reg).await.unwrap_err();
     let ApplyError::Failures(f) = &err else {
         panic!("{err}");
     };
@@ -465,7 +468,7 @@ async fn env_fields_are_reread_by_refreshes_and_deletes_without_the_graph() {
 }
 
 #[tokio::test]
-async fn ephemeral_inputs_are_stored_as_hashes_and_resolved_when_needed() {
+async fn ephemeral_inputs_are_stored_as_hashes_and_sent_only_when_first() {
     let cloud = Cloud::new();
     let mut reg = registry(&cloud);
     reg
@@ -476,21 +479,23 @@ async fn ephemeral_inputs_are_stored_as_hashes_and_resolved_when_needed() {
                 Schema::new()
                     .input(Pattern::root(), ChangePolicy::Replace)
                     .input("password", ChangePolicy::Update)
+                    .input("size", ChangePolicy::Update)
                     .ephemeral_input("password"),
             ),
         )
         .unwrap();
-    let mk = |password: &str| {
+    let mk_sized = |password: &str, size: i64| {
         return Graph
         ::new().root_node(
             NodeDef::new(
                 NodeId::new("db"),
                 "db",
                 TypeId::new("secretive"),
-                Expr::map([("size", Expr::lit(1)), ("password", Expr::lit(password))]),
+                Expr::map([("size", Expr::lit(size)), ("password", Expr::lit(password))]),
             ),
         );
     };
+    let mk = |password: &str| mk_sized(password, 1);
     let mut state = State::new();
     run(&mk("p1"), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create db {"password":"p1","size":1}"#]);
@@ -503,20 +508,29 @@ async fn ephemeral_inputs_are_stored_as_hashes_and_resolved_when_needed() {
     assert_eq!(cloud.take_log(), vec![r#"update db {"password":"p2","size":1}"#]);
     let (state, result) = refresh(reload(&state), &reg).await.into_parts();
     result.unwrap();
-    assert_eq!(cloud.take_log(), vec![r#"refresh db {"password":"p2","size":1}"#], "resolved from the node");
+    assert_eq!(
+        cloud.take_log(),
+        vec![r#"refresh db {"password":{"$ephemeral":true},"size":1}"#],
+        "the value no longer exists, so refresh sees it as not first"
+    );
     assert!(state.current(&NodeId::new("db")).unwrap().inputs["password"].ephemeral().is_some());
     assert!(diff(&mk("p2"), &state, &reg).await.unwrap().is_empty(), "refreshing keeps the stored hash");
     let mut state = reload(&state);
+    run(&mk_sized("p2", 2), &mut state, &reg).await.unwrap();
+    assert_eq!(
+        cloud.take_log(),
+        vec![r#"update db {"password":{"$ephemeral":true},"size":2}"#],
+        "an unchanged ephemeral input is not sent again"
+    );
     run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert!(cloud.take_log()[0].starts_with("delete db-"));
     assert!(state.nodes.is_empty());
 }
 
 #[tokio::test]
-async fn ephemeral_outputs_are_refetched_not_reused() {
+async fn ephemeral_outputs_are_regenerated_only_for_a_first_use() {
     let cloud = Cloud::new();
     let reg = registry(&cloud);
-    let mut state = State::new();
     let mk = |n: i64| {
         return Graph::new()
             .root_node(
@@ -531,16 +545,65 @@ async fn ephemeral_outputs_are_refetched_not_reused() {
                 NodeDef::new(
                     NodeId::new("vm"),
                     "vm",
-                    TypeId::new("thing"),
+                    TypeId::new("keyed"),
                     Expr::map([("token", Expr::weak(NodeId::new("cred"), "token")), ("size", Expr::lit(n))]),
-                ).policy("token", ChangePolicy::Inert),
+                ),
             );
     };
+    let mut state = State::new();
     run(&mk(1), &mut state, &reg).await.unwrap();
-    cloud.take_log();
+    assert_eq!(cloud.take_log(), vec![r#"create cred {"scope":"x"}"#, r#"create vm {"size":1,"token":"tok-1-0"}"#]);
     let mut state = reload(&state);
     run(&mk(2), &mut state, &reg).await.unwrap();
-    assert_eq!(cloud.take_log(), vec!["fetch cred", r#"update vm {"size":2,"token":"tok-refetched-1"}"#]);
+    assert_eq!(
+        cloud.take_log(),
+        vec![r#"update vm {"size":2,"token":{"$ephemeral":true}}"#],
+        "updating does not need the token again, so cred does not act"
+    );
+    let mut state = reload(&state);
+    let replace = Options::default().log(Log::silent()).replace(NodeId::new("vm"));
+    adastra::apply_with(&mk(2), std::mem::take(&mut state), &reg, &replace).await.store(&mut state).unwrap();
+    assert_eq!(
+        cloud.take_log(),
+        vec![r#"update cred {"scope":"x"}"#, r#"create vm {"size":2,"token":"tok-3-u"}"#, "delete vm-2"],
+        "a new vm needs the token first, so cred acts again to produce one"
+    );
+    let mut state = reload(&state);
+    run(&Graph::new(), &mut state, &reg).await.unwrap();
+    let mut deleted = cloud.take_log();
+    deleted.sort();
+    assert_eq!(deleted, vec!["delete cred-1", "delete vm-4"], "deleting does not need the token");
+}
+
+#[test]
+fn ephemeral_patterns_cannot_nest() {
+    let cloud = Cloud::new();
+    let mut reg = Registry::new();
+    let nested = |outer: Pattern, inner: Pattern| {
+        return Mock::new(
+            &cloud,
+            Schema::new()
+                .input(Pattern::root(), ChangePolicy::Replace)
+                .ephemeral_input(outer)
+                .ephemeral_input(inner),
+        );
+    };
+    let err =
+        reg
+            .register_untyped(TypeId::new("a"), nested(Pattern::from("creds"), Pattern::from(["creds", "token"])))
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("`creds/token` is inside ephemeral input `creds`"), "{err}");
+    assert!(
+        reg.register_untyped(TypeId::new("b"), nested(Pattern::from("creds"), Pattern::from("keys"))).is_ok(),
+        "siblings are fine"
+    );
+    let outputs =
+        Mock::new(
+            &cloud,
+            Schema::new().ephemeral_output(Pattern::from("keys").any()).ephemeral_output(["keys", "main", "id"]),
+        );
+    assert!(reg.register_untyped(TypeId::new("c"), outputs).is_err(), "wildcards cover what they match");
 }
 
 #[tokio::test]
@@ -728,6 +791,75 @@ async fn failed_create_leaves_consistent_state_and_resumes() {
         ..Default::default()
     });
     assert_eq!(cloud.take_log(), vec![r#"create vm {"net":"net-3"}"#, "delete vm-2", "delete net-1"]);
+}
+
+#[tokio::test]
+async fn held_values_are_released_when_the_run_ends() {
+    struct Lease(std::sync::Arc<Cloud>);
+
+    impl ResourceType for Lease {
+        async fn create(&self, ctx: &OpContext, _inputs: &Json) -> Result<Created, OpError> {
+            if ctx.dry {
+                return Ok(Created {
+                    hold: None,
+                    outputs: Value::Unknown,
+                    provider_state: Value::Null,
+                });
+            }
+            self.0.log.lock().unwrap().push(format!("open {}", ctx.node));
+            return Ok(Created {
+                hold: Some(json!({
+                    "handle": "h-1"
+                })),
+                outputs: json!({
+                    "secret": "s"
+                }).into(),
+                provider_state: Value::Null,
+            });
+        }
+
+        async fn delete(&self, _ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+            return Ok(());
+        }
+
+        async fn release(&self, _ctx: &OpContext, hold: &Json) -> Result<(), OpError> {
+            self.0.log.lock().unwrap().push(format!("close {}", hold["handle"].as_str().unwrap()));
+            return Ok(());
+        }
+
+        fn schema(&self) -> Schema {
+            return Schema::new().input(Pattern::root(), ChangePolicy::Update).ephemeral_output("secret");
+        }
+
+        async fn update(&self, ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
+            return self.create(ctx, inputs).await;
+        }
+    }
+
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    reg.register_untyped(TypeId::new("lease"), Lease(cloud.clone())).unwrap();
+    let graph =
+        Graph::new()
+            .root_node(NodeDef::new(NodeId::new("lease"), "lease", TypeId::new("lease"), Expr::map([])))
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("vm"),
+                    "vm",
+                    TypeId::new("thing"),
+                    Expr::map([("token", Expr::weak(NodeId::new("lease"), "secret"))]),
+                ),
+            );
+    diff(&graph, &State::new(), &reg).await.unwrap();
+    assert!(cloud.take_log().is_empty(), "a diff opens nothing");
+    let mut state = State::new();
+    run(&graph, &mut state, &reg).await.unwrap();
+    assert_eq!(cloud.take_log(), vec!["open lease", r#"create vm {"token":"s"}"#, "close h-1"]);
+    assert!(!serde_json::to_string(&state.to_json()).unwrap().contains("h-1"), "what is held is never stored");
+    cloud.fail.lock().unwrap().push("create vm".to_string());
+    let mut state = State::new();
+    assert!(run(&graph, &mut state, &reg).await.is_err());
+    assert_eq!(cloud.take_log(), vec!["open lease", "close h-1"], "released even when the run fails");
 }
 
 #[tokio::test]
@@ -1066,6 +1198,30 @@ async fn temporary_credential_is_collected_and_recreated_for_delete() {
 
 fn thing(id: &str) -> NodeDef {
     return NodeDef::new(NodeId::new(id), id, TypeId::new("thing"), Expr::map([("size", Expr::lit(1))]));
+}
+
+#[tokio::test]
+async fn unordered_inputs_ignore_element_order() {
+    let cloud = Cloud::new();
+    let mut reg = registry(&cloud);
+    reg
+        .register_untyped(
+            TypeId::new("tagged"),
+            Mock::new(&cloud, Schema::new().input(Pattern::root(), ChangePolicy::Update).unordered_input("tags")),
+        )
+        .unwrap();
+    let mk = |tags: &[&str]| {
+        let tags = Expr::list(tags.iter().map(|t| Expr::lit(*t)).collect());
+        return Graph
+        ::new().root_node(
+            NodeDef::new(NodeId::new("vm"), "vm", TypeId::new("tagged"), Expr::map([("tags", tags)])),
+        );
+    };
+    let mut state = State::new();
+    run(&mk(&["a", "b"]), &mut state, &reg).await.unwrap();
+    assert!(diff(&mk(&["b", "a"]), &state, &reg).await.unwrap().is_empty(), "a reordered set is the same set");
+    assert!(!diff(&mk(&["a", "c"]), &state, &reg).await.unwrap().is_empty(), "different elements are a change");
+    assert!(!diff(&mk(&["a", "b", "b"]), &state, &reg).await.unwrap().is_empty(), "so are different counts");
 }
 
 #[tokio::test]

@@ -18,12 +18,18 @@ use {
 
 pub const DATA_PREFIX: &str = "data.";
 pub const DEFAULT_REGISTRY: &str = "registry.terraform.io";
+pub const EPHEMERAL_PREFIX: &str = "ephemeral.";
+
+pub(crate) fn computed(param: Option<&Maskoid>) -> bool {
+    return param.is_none_or(|p| flags(p).is_ok_and(|f| f.computed));
+}
 
 #[derive(Clone, Debug)]
 pub struct Field<'a> {
     pub computed: bool,
     pub deprecated: bool,
     pub description: Option<&'a str>,
+    pub ephemeral: bool,
     pub maskoid: &'a Maskoid,
     pub name: &'a str,
     pub optional: bool,
@@ -44,6 +50,7 @@ pub fn fields<'a>(maskoid: &'a Maskoid, what: &str) -> Result<Vec<Field<'a>>, Sc
             optional: matches!(f.maskoid, Maskoid::Option(_)),
             sensitive: fl.sensitive,
             write_only: fl.write_only,
+            ephemeral: fl.ephemeral,
             computed: fl.computed,
             deprecated: fl.deprecated,
         });
@@ -60,27 +67,13 @@ pub struct Fields<'a> {
 pub struct Flags {
     pub computed: bool,
     pub deprecated: bool,
+    pub ephemeral: bool,
     pub sensitive: bool,
     pub write_only: bool,
 }
 
 pub fn flags(maskoid: &Maskoid) -> Result<Flags, SchemaError> {
-    let meta = match maskoid {
-        Maskoid::Any(p) |
-        Maskoid::Bool(p) |
-        Maskoid::Float(p) |
-        Maskoid::Int(p) |
-        Maskoid::Null(p) |
-        Maskoid::String(p) => p
-            .metadata
-            .as_ref(),
-        Maskoid::ConstString(c) => c.metadata.as_ref(),
-        Maskoid::List(e) | Maskoid::Option(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => e.metadata.as_ref(),
-        Maskoid::Record(r) => r.metadata.as_ref(),
-        Maskoid::Ref(r) => r.metadata.as_ref(),
-        Maskoid::TaggedUnion(t) => t.metadata.as_ref(),
-        Maskoid::Tuple(t) => t.metadata.as_ref(),
-    };
+    let meta = maskoid.metadata();
     let Some(meta) = meta else {
         return Ok(Flags::default());
     };
@@ -99,7 +92,38 @@ pub fn flags(maskoid: &Maskoid) -> Result<Flags, SchemaError> {
         write_only: flag("write_only")?,
         computed: flag("computed")?,
         deprecated: flag("deprecated")?,
+        ephemeral: flag("ephemeral")?,
     });
+}
+
+pub(crate) fn from_terraform(terraform: &Maskoid, v: &mut Value) {
+    if let Some(element) = single_block(terraform) {
+        if let Value::Array(items) = v {
+            *v = std::mem::take(items).into_iter().next().unwrap_or(Value::Null);
+            from_terraform(element, v);
+        }
+        return;
+    }
+    match (terraform, v) {
+        (Maskoid::Option(e), v) => from_terraform(&e.element, v),
+        (Maskoid::List(e) | Maskoid::Set(e), Value::Array(items)) => {
+            items.iter_mut().for_each(|i| from_terraform(&e.element, i));
+        },
+        (Maskoid::StringMap(e), Value::Object(m)) => m.values_mut().for_each(|i| from_terraform(&e.element, i)),
+        (Maskoid::Record(r), Value::Object(m)) => {
+            for (k, f) in &r.fields {
+                if let Some(x) = m.get_mut(k) {
+                    from_terraform(&f.maskoid, x);
+                }
+            }
+        },
+        (Maskoid::Tuple(t), Value::Array(items)) => {
+            for (f, x) in t.elements.iter().zip(items) {
+                from_terraform(&f.maskoid, x);
+            }
+        },
+        _ => { },
+    }
 }
 
 pub fn kind(maskoid: &Maskoid) -> &'static str {
@@ -195,6 +219,105 @@ pub struct ResourceDescription {
 }
 
 impl ResourceDescription {
+    pub(crate) fn applied_state(&self) -> Maskoid {
+        fn walk(state: &Maskoid, params: Option<&Maskoid>) -> Maskoid {
+            let nullable = matches!(params, Some(Maskoid::Option(_))) && !computed(params);
+            let mut out = match state {
+                Maskoid::Option(e) if !nullable => {
+                    let mut inner = (*e.element).clone();
+                    if let Some(Value::Object(outer)) = &e.metadata {
+                        let meta = inner.metadata_mut();
+                        let mut merged = match meta.take() {
+                            Some(Value::Object(m)) => m,
+                            _ => serde_json::Map::new(),
+                        };
+                        merged.extend(outer.clone());
+                        *meta = Some(Value::Object(merged));
+                    }
+                    return walk(&inner, params.map(unwrap_option));
+                },
+                other => other.clone(),
+            };
+            let params = params.map(unwrap_option);
+            match &mut out {
+                Maskoid::Option(e) => *e.element = walk(&e.element, params),
+                Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                    let p = match params {
+                        Some(Maskoid::List(p) | Maskoid::Set(p) | Maskoid::StringMap(p)) => Some(&*p.element),
+                        _ => None,
+                    };
+                    *e.element = walk(&e.element, p);
+                },
+                Maskoid::Record(r) => {
+                    for (k, f) in &mut r.fields {
+                        let p = match params {
+                            Some(Maskoid::Record(p)) => p.fields.get(k).map(|f| &f.maskoid),
+                            _ => None,
+                        };
+                        f.maskoid = walk(&f.maskoid, p);
+                    }
+                },
+                _ => { },
+            }
+            return out;
+        }
+
+        return walk(&self.state, Some(&self.params));
+    }
+
+    pub(crate) fn for_adastra(&self) -> ResourceDescription {
+        fn walk(maskoid: &Maskoid) -> Maskoid {
+            if let Some(element) = single_block(maskoid) {
+                let mut out = walk(element);
+                if matches!(maskoid, Maskoid::Option(_)) {
+                    out = Maskoid::option(out);
+                }
+                let mut meta = match maskoid.metadata() {
+                    Some(Value::Object(m)) => m.clone(),
+                    _ => serde_json::Map::new(),
+                };
+                meta.remove("max_items");
+                meta.remove("min_items");
+                if let Some(Value::Object(own)) = out.metadata() {
+                    meta.extend(own.clone());
+                }
+                if !meta.is_empty() {
+                    *out.metadata_mut() = Some(Value::Object(meta));
+                }
+                return out;
+            }
+            let mut out = maskoid.clone();
+            match &mut out {
+                Maskoid::Option(e) | Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                    *e.element = walk(&e.element);
+                },
+                Maskoid::Record(r) => r.fields.values_mut().for_each(|f| f.maskoid = walk(&f.maskoid)),
+                Maskoid::Tuple(t) => t.elements.iter_mut().for_each(|f| f.maskoid = walk(&f.maskoid)),
+                _ => { },
+            }
+            return out;
+        }
+
+        let mut state = walk(&self.state);
+        if self.is_ephemeral() && let Maskoid::Record(r) = &mut state {
+            for f in r.fields.values_mut() {
+                let mut meta = match f.maskoid.metadata() {
+                    Some(Value::Object(m)) => m.clone(),
+                    _ => serde_json::Map::new(),
+                };
+                meta.insert("ephemeral".to_string(), Value::Bool(true));
+                *f.maskoid.metadata_mut() = Some(Value::Object(meta));
+            }
+        }
+        return ResourceDescription {
+            params: walk(&self.params),
+            provider: walk(&self.provider),
+            provider_name: self.provider_name.clone(),
+            resource_type: self.resource_type.clone(),
+            state: state,
+        };
+    }
+
     pub fn hash(&self) -> String {
         fn skeleton(maskoid: &Maskoid) -> Value {
             let fl = flags(maskoid).unwrap_or_default();
@@ -289,14 +412,21 @@ impl ResourceDescription {
         return self.resource_type.starts_with(DATA_PREFIX);
     }
 
+    pub fn is_ephemeral(&self) -> bool {
+        return self.resource_type.starts_with(EPHEMERAL_PREFIX);
+    }
+
     pub fn schema(&self) -> Result<Schema, SchemaError> {
-        fn walk_sensitive(
+        let desc = self.for_adastra();
+
+        fn flagged(
             maskoid: &Maskoid,
+            pick: fn(&Flags) -> bool,
             prefix: &mut Pattern,
             out: &mut Vec<Pattern>,
         ) -> Result<(), SchemaError> {
             let fl = flags(maskoid).map_err(|e| SchemaError(format!("{prefix}: {e}")))?;
-            if (fl.sensitive || fl.write_only) && prefix.len() > 0 {
+            if pick(&fl) && prefix.len() > 0 {
                 out.push(prefix.clone());
                 return Ok(());
             }
@@ -309,23 +439,23 @@ impl ResourceDescription {
                 Maskoid::String(_) |
                 Maskoid::ConstString(_) => {
                 },
-                Maskoid::Option(e) => walk_sensitive(&e.element, prefix, out)?,
+                Maskoid::Option(e) => flagged(&e.element, pick, prefix, out)?,
                 Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
                     prefix.0.push(PatSeg::Any);
-                    walk_sensitive(&e.element, prefix, out)?;
+                    flagged(&e.element, pick, prefix, out)?;
                     prefix.0.pop();
                 },
                 Maskoid::Record(r) => {
                     for (name, f) in &r.fields {
                         prefix.0.push(PatSeg::Key(name.clone()));
-                        walk_sensitive(&f.maskoid, prefix, out)?;
+                        flagged(&f.maskoid, pick, prefix, out)?;
                         prefix.0.pop();
                     }
                 },
                 Maskoid::Tuple(t) => {
                     for (i, f) in t.elements.iter().enumerate() {
                         prefix.0.push(PatSeg::Index(i));
-                        walk_sensitive(&f.maskoid, prefix, out)?;
+                        flagged(&f.maskoid, pick, prefix, out)?;
                         prefix.0.pop();
                     }
                 },
@@ -336,34 +466,69 @@ impl ResourceDescription {
             return Ok(());
         }
 
-        let policy = if self.is_data_source() {
-            ChangePolicy::Replace
-        } else {
-            ChangePolicy::Update
-        };
         let mut schema = Schema::new();
-        for f in fields(&self.params, &self.resource_type)? {
-            schema = schema.input(f.name, policy);
+        for f in fields(&desc.params, &desc.resource_type)? {
+            schema = schema.input(f.name, ChangePolicy::Update);
         }
         let mut out = Vec::new();
-        walk_sensitive(&self.provider, &mut Pattern::root(), &mut out)?;
+        flagged(&desc.provider, |f| f.sensitive, &mut Pattern::root(), &mut out)?;
         for p in out {
             schema = schema.sensitive_provider_config(p);
         }
         let mut out = Vec::new();
-        walk_sensitive(&self.params, &mut Pattern::root(), &mut out)?;
+        flagged(&desc.params, |f| f.sensitive, &mut Pattern::root(), &mut out)?;
         for p in out {
             schema = schema.sensitive_input(p);
         }
         let mut out = Vec::new();
-        walk_sensitive(&self.state, &mut Pattern::root(), &mut out)?;
+        flagged(&desc.params, |f| f.write_only, &mut Pattern::root(), &mut out)?;
+        for p in out {
+            schema = schema.ephemeral_input(p);
+        }
+
+        fn sets(maskoid: &Maskoid, prefix: &mut Pattern, out: &mut Vec<Pattern>) {
+            match maskoid {
+                Maskoid::Option(e) => sets(&e.element, prefix, out),
+                Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => {
+                    if matches!(maskoid, Maskoid::Set(_)) {
+                        out.push(prefix.clone());
+                    }
+                    prefix.0.push(PatSeg::Any);
+                    sets(&e.element, prefix, out);
+                    prefix.0.pop();
+                },
+                Maskoid::Record(r) => {
+                    for (name, f) in &r.fields {
+                        prefix.0.push(PatSeg::Key(name.clone()));
+                        sets(&f.maskoid, prefix, out);
+                        prefix.0.pop();
+                    }
+                },
+                Maskoid::Tuple(t) => {
+                    for (i, f) in t.elements.iter().enumerate() {
+                        prefix.0.push(PatSeg::Index(i));
+                        sets(&f.maskoid, prefix, out);
+                        prefix.0.pop();
+                    }
+                },
+                _ => { },
+            }
+        }
+
+        let mut out = Vec::new();
+        sets(&desc.params, &mut Pattern::root(), &mut out);
+        for p in out {
+            schema = schema.unordered_input(p);
+        }
+        let mut out = Vec::new();
+        flagged(&desc.state, |f| f.sensitive, &mut Pattern::root(), &mut out)?;
         for p in out {
             schema = schema.sensitive_output(p);
         }
-        if self.is_data_source() {
-            for f in fields(&self.state, &self.resource_type)? {
-                schema = schema.ephemeral_output(f.name);
-            }
+        let mut out = Vec::new();
+        flagged(&desc.state, |f| f.ephemeral, &mut Pattern::root(), &mut out)?;
+        for p in out {
+            schema = schema.ephemeral_output(p);
         }
         return Ok(schema);
     }
@@ -383,6 +548,95 @@ impl fmt::Display for SchemaError {
 }
 
 impl std::error::Error for SchemaError { }
+
+pub(crate) fn single_block(maskoid: &Maskoid) -> Option<&Maskoid> {
+    if maskoid.metadata().and_then(|m| m.get("max_items")).and_then(Value::as_i64) != Some(1) {
+        return None;
+    }
+    return match maskoid {
+        Maskoid::Option(e) => match &*e.element {
+            Maskoid::List(l) | Maskoid::Set(l) => Some(&l.element),
+            _ => None,
+        },
+        Maskoid::List(l) | Maskoid::Set(l) => Some(&l.element),
+        _ => None,
+    };
+}
+
+pub(crate) fn terraform_path(terraform: &Maskoid, path: &[String], toward: Toward) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = terraform;
+    let mut rest = path;
+    loop {
+        if let Some(element) = single_block(at) && !rest.is_empty() {
+            match toward {
+                Toward::Terraform => out.push("0".to_string()),
+                Toward::Adastra => rest = &rest[1..],
+            }
+            at = element;
+            continue;
+        }
+        if let Maskoid::Option(e) = at {
+            at = &e.element;
+            continue;
+        }
+        let Some((seg, tail)) = rest.split_first() else {
+            return out;
+        };
+        out.push(seg.clone());
+        rest = tail;
+        at = match at {
+            Maskoid::List(e) | Maskoid::Set(e) | Maskoid::StringMap(e) => &e.element,
+            Maskoid::Record(r) => match r.fields.get(seg) {
+                Some(f) => &f.maskoid,
+                None => break,
+            },
+            Maskoid::Tuple(t) => match seg.parse::<usize>().ok().and_then(|i| t.elements.get(i)) {
+                Some(f) => &f.maskoid,
+                None => break,
+            },
+            _ => break,
+        };
+    }
+    out.extend(rest.iter().cloned());
+    return out;
+}
+
+pub(crate) fn to_terraform(terraform: &Maskoid, v: &mut Value) {
+    if let Some(element) = single_block(terraform) {
+        if !v.is_null() {
+            to_terraform(element, v);
+            *v = Value::Array(vec![v.take()]);
+        }
+        return;
+    }
+    match (terraform, v) {
+        (Maskoid::Option(e), v) => to_terraform(&e.element, v),
+        (Maskoid::List(e) | Maskoid::Set(e), Value::Array(items)) => {
+            items.iter_mut().for_each(|i| to_terraform(&e.element, i));
+        },
+        (Maskoid::StringMap(e), Value::Object(m)) => m.values_mut().for_each(|i| to_terraform(&e.element, i)),
+        (Maskoid::Record(r), Value::Object(m)) => {
+            for (k, f) in &r.fields {
+                if let Some(x) = m.get_mut(k) {
+                    to_terraform(&f.maskoid, x);
+                }
+            }
+        },
+        (Maskoid::Tuple(t), Value::Array(items)) => {
+            for (f, x) in t.elements.iter().zip(items) {
+                to_terraform(&f.maskoid, x);
+            }
+        },
+        _ => { },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Toward {
+    Adastra,
+    Terraform,
+}
 
 pub fn unwrap_option(maskoid: &Maskoid) -> &Maskoid {
     return match maskoid {

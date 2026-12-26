@@ -151,6 +151,7 @@ pub use {
         TypedObserved,
     },
     value::{
+        Ephemeral,
         Expr,
         Field,
         Hash,
@@ -161,6 +162,7 @@ pub use {
         Record,
         Reference,
         Seg,
+        Set,
         Target,
         Value,
     },

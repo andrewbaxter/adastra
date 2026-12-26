@@ -114,7 +114,7 @@ async fn dry_runs_gather_failures_and_report_what_they_blocked() {
 }
 
 #[tokio::test]
-async fn ephemeral_stateless_outputs_are_recomputed_on_every_run() {
+async fn ephemeral_stateless_outputs_are_recomputed_when_a_reader_acts() {
     static COUNTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let cloud = Cloud::new();
     resource!{
@@ -123,8 +123,7 @@ async fn ephemeral_stateless_outputs_are_recomputed_on_every_run() {
         Tick;
         inputs { base: i64, }
         outputs {
-            #[ephemeral]
-            now: i64,
+            now: Ephemeral < i64 >,
         }
         async fn create(_ctx, inputs) {
             return Ok(
@@ -134,7 +133,7 @@ async fn ephemeral_stateless_outputs_are_recomputed_on_every_run() {
     }
     let mut reg = registry(&cloud);
     reg.register(TickRegistration).unwrap();
-    let mk = || {
+    let mk_sized = |size: i64| {
         let mut g = Graph::new();
         g.add(BuildTick {
             id: NodeId::new("tick"),
@@ -147,11 +146,12 @@ async fn ephemeral_stateless_outputs_are_recomputed_on_every_run() {
                 NodeId::new("vm"),
                 "vm",
                 TypeId::new("thing"),
-                Expr::map([("size", Expr::lit(1))]),
-            ).input::<i64>("now", tick.now()),
+                Expr::map([("size", Expr::lit(size))]),
+            ).input::<i64>("now", tick.now().to_non_ephemeral()),
         );
         return g;
     };
+    let mk = || mk_sized(1);
     let mut state = State::new();
     run(&mk(), &mut state, &reg).await.unwrap();
     assert_eq!(cloud.take_log(), vec![r#"create vm {"now":11,"size":1}"#]);
@@ -161,54 +161,18 @@ async fn ephemeral_stateless_outputs_are_recomputed_on_every_run() {
     );
     assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty());
     COUNTER.store(2, Ordering::SeqCst);
-    let lines: Vec<String> = diff(&mk(), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(diff(&mk(), &state, &reg).await.unwrap().is_empty(), "nothing reruns tick unless a reader acts");
+    let lines: Vec<String> = diff(&mk_sized(2), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    assert!(lines.iter().any(|l| l.starts_with("update tick")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("replace vm")), "{lines:?}");
-    run(&mk(), &mut state, &reg).await.unwrap();
-    assert!(cloud.take_log().iter().any(|l| l == r#"create vm {"now":12,"size":1}"#));
+    run(&mk_sized(2), &mut state, &reg).await.unwrap();
+    assert!(cloud.take_log().iter().any(|l| l == r#"create vm {"now":12,"size":2}"#));
     let (state, result) = refresh(reload(&state), &reg).await.into_parts();
     result.unwrap();
-    assert_eq!(cloud.take_log(), vec![r#"refresh vm {"now":12,"size":1}"#], "refreshing needs no graph");
+    assert_eq!(cloud.take_log(), vec![r#"refresh vm {"now":12,"size":2}"#], "refreshing needs no graph");
     let mut state = reload(&state);
     run(&Graph::new(), &mut state, &reg).await.unwrap();
     assert!(state.nodes.is_empty(), "deleting needs no graph");
-}
-
-#[tokio::test]
-async fn ephemeral_values_dirty_readers_by_policy() {
-    let cloud = Cloud::new();
-    let reg = registry(&cloud);
-    let mk = |inert: bool| {
-        let vm =
-            NodeDef::new(
-                NodeId::new("vm"),
-                "vm",
-                TypeId::new("thing"),
-                Expr::map([("token", Expr::weak(NodeId::new("cred"), "token"))]),
-            );
-        return Graph::new()
-            .root_node(
-                NodeDef::new(
-                    NodeId::new("cred"),
-                    "cred",
-                    TypeId::new("cred"),
-                    Expr::map([("scope", Expr::lit("x"))]),
-                ),
-            )
-            .root_node(if inert {
-                vm.policy("token", ChangePolicy::Inert)
-            } else {
-                vm
-            });
-    };
-    let mut state = State::new();
-    run(&mk(true), &mut state, &reg).await.unwrap();
-    cloud.take_log();
-    assert!(diff(&mk(true), &state, &reg).await.unwrap().is_empty(), "inert reader ignores the rotated token");
-    let lines: Vec<String> = diff(&mk(false), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
-    assert!(lines.iter().any(|l| l.starts_with("replace vm")), "the token rotates on fetch: {lines:?}");
-    assert!(cloud.take_log().iter().any(|l| l == "fetch cred"), "plan reads the live value");
-    let text = serde_json::to_string(&state.to_json()).unwrap();
-    assert!(!text.contains("tok-"), "{text}");
 }
 
 #[tokio::test]
@@ -400,6 +364,56 @@ fn net_and_reader(net: &str, vm: &str, image: &str, weak: bool) -> Graph {
             ),
         )
         .root_node(NodeDef::new(NodeId::new(vm), vm, TypeId::new("named"), Expr::map([("net_name", name)])));
+}
+
+#[tokio::test]
+async fn new_ephemeral_values_dirty_readers_by_policy() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mk = |inert: bool, scope: &str| {
+        let vm =
+            NodeDef::new(
+                NodeId::new("vm"),
+                "vm",
+                TypeId::new("keyed"),
+                Expr::map([("token", Expr::weak(NodeId::new("cred"), "token")), ("size", Expr::lit(1))]),
+            );
+        return Graph::new()
+            .root_node(
+                NodeDef::new(
+                    NodeId::new("cred"),
+                    "cred",
+                    TypeId::new("cred"),
+                    Expr::map([("scope", Expr::lit(scope))]),
+                ),
+            )
+            .root_node(if inert {
+                vm.policy("token", ChangePolicy::Inert)
+            } else {
+                vm
+            });
+    };
+    let mut state = State::new();
+    run(&mk(true, "x"), &mut state, &reg).await.unwrap();
+    let state = reload(&state);
+    cloud.take_log();
+    assert!(diff(&mk(true, "x"), &state, &reg).await.unwrap().is_empty());
+    assert!(
+        diff(&mk(false, "x"), &state, &reg).await.unwrap().is_empty(),
+        "a producer that has not acted still has the token its readers hold"
+    );
+    let lines = async |inert: bool| -> Vec<String> {
+        return diff(&mk(inert, "y"), &state, &reg).await.unwrap().actions.iter().map(compact).collect();
+    };
+    let inert = lines(true).await;
+    assert!(inert.iter().any(|l| l.starts_with("replace cred")), "{inert:?}");
+    assert!(!inert.iter().any(|l| l.contains(" vm ")), "an inert reader ignores the new token: {inert:?}");
+    let replaced = lines(false).await;
+    assert!(replaced.iter().any(|l| l.starts_with("replace vm")), "the new token dirties the reader: {replaced:?}");
+    let acted = cloud.take_log();
+    assert!(acted.is_empty(), "diffs do not act: {acted:?}");
+    let text = serde_json::to_string(&state.to_json()).unwrap();
+    assert!(!text.contains("tok-"), "{text}");
 }
 
 #[tokio::test]

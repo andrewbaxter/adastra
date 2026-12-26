@@ -10,6 +10,7 @@ use {
         FakeDbInstanceOutputs,
         FakeDbInstanceRef,
     },
+    std::collections::BTreeMap,
 };
 
 #[test]
@@ -26,7 +27,7 @@ fn generated_builders_produce_node_defs() {
         }
             .build()
             .set_type("postgres")
-            .set_password(Field::<Option<String>>::strong(NodeId::new("pw"), "value").inert())
+            .set_password(Field::<Option<String>>::strong(NodeId::new("pw"), "value").inert().to_ephemeral())
             .set_users(
                 Field::list([BuildFakeDbInstanceInputsUsers { login: "admin".into() }.build().set_secret("x")]),
             )
@@ -65,14 +66,21 @@ fn generated_builders_produce_node_defs() {
     }]);
     assert_eq!(outputs.endpoint().expr, Expr::strong(NodeId::new("db"), "endpoint"));
     assert_eq!(outputs.id().weak().expr, Expr::weak(NodeId::new("db"), "id"));
-    let login = Path::from("users").index(0).key("login");
-    assert_eq!(outputs.users().get(0).login().expr, Expr::strong(NodeId::new("db"), login.clone()));
+    let endpoint: Field<String> = outputs.endpoint();
+    let size: Field<i64> = outputs.size_gb();
     assert_eq!(
-        outputs.users().get(0).secret().expr,
-        Expr::strong(NodeId::new("db"), Path::from("users").index(0).key("secret"))
+        (endpoint.expr, size.expr),
+        (Expr::strong(NodeId::new("db"), "endpoint"), Expr::strong(NodeId::new("db"), "size_gb")),
+        "computed attributes are always set after apply, so they are not optional"
     );
-    assert_eq!(Field::from(outputs.users()).expr, Expr::strong(NodeId::new("db"), "users"));
-    assert_eq!(outputs.labels().get("env").expr, Expr::strong(NodeId::new("db"), Path::from("labels").key("env")));
+    let login = Path::from("users").index(0).key("login");
+    assert_eq!(
+        outputs.users().get(0).login().expr,
+        Expr::strong(NodeId::new("db"), login),
+        "a list block is always in state, so it can be navigated"
+    );
+    let labels: Field<Option<BTreeMap<String, String>>> = outputs.labels();
+    assert_eq!(labels.expr, Expr::strong(NodeId::new("db"), "labels"));
     assert_eq!(FakeDbInstanceRef::of(NodeId::new("db")), outputs);
     let whole: Field<FakeDbInstanceOutputs> = outputs.into();
     assert_eq!(whole.expr, Expr::strong(NodeId::new("db"), Path::root()));

@@ -168,6 +168,7 @@ impl ResourceType for Live {
             self.0.lock().unwrap().insert(ctx.node.to_string());
         }
         return Ok(Created {
+            hold: None,
             outputs: Value::from(inputs.clone()),
             provider_state: Value::Null,
         });
@@ -195,6 +196,7 @@ impl ResourceType for Live {
 
     async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         return Ok(Created {
+            hold: None,
             outputs: Value::from(inputs.clone()),
             provider_state: Value::Null,
         });
@@ -236,6 +238,7 @@ impl ResourceType for Waits {
             }
         }
         return Ok(Created {
+            hold: None,
             outputs: Value::from(inputs.clone()),
             provider_state: Value::Null,
         });
@@ -251,6 +254,7 @@ impl ResourceType for Waits {
 
     async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, inputs: &Json) -> Result<Created, OpError> {
         return Ok(Created {
+            hold: None,
             outputs: Value::from(inputs.clone()),
             provider_state: Value::Null,
         });

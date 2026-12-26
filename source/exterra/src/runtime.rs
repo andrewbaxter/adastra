@@ -1,6 +1,7 @@
 use {
     adastra::{
         Created,
+        Ephemeral,
         InstanceView,
         Json,
         Observed,
@@ -17,7 +18,12 @@ use {
     crate::schema::{
         Maskoid,
         ResourceDescription,
+        Toward,
+        computed,
         fields,
+        from_terraform,
+        terraform_path,
+        to_terraform,
         unwrap_option,
     },
     exterra::{
@@ -46,27 +52,6 @@ use {
     },
 };
 
-fn applied(r: Result<ResourceState, anyhow::Error>) -> Result<Created, OpError> {
-    let e = match r {
-        Ok(rs) => return Ok(ExterraType::created(rs)),
-        Err(e) => e,
-    };
-    if let Some(rr) = e.downcast_ref::<exterra::RequiresReplace>() {
-        let shown: Vec<String> = rr.paths.iter().map(|p| p.join("/")).collect();
-        return Err(OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))));
-    }
-    return match e.downcast::<exterra::ApplyFailed>() {
-        Ok(failed) => {
-            let message = format!("{:#}", failed.error);
-            match failed.state {
-                Some(rs) => Err(ExterraType::created(rs).partial(message)),
-                None => Err(OpError::Failed(message)),
-            }
-        },
-        Err(e) => Err(fail(e)),
-    };
-}
-
 pub type Error = anyhow::Error;
 
 pub(crate) struct ExterraType {
@@ -77,11 +62,39 @@ pub(crate) struct ExterraType {
     outputs: Vec<String>,
     schema: Schema,
     settable: Vec<String>,
+    terraform: ResourceDescription,
 }
 
 impl ExterraType {
+    fn applied(&self, r: Result<ResourceState, anyhow::Error>) -> Result<Created, OpError> {
+        let e = match r {
+            Ok(rs) => return Ok(Self::created(self.ours(rs))),
+            Err(e) => e,
+        };
+        if let Some(rr) = e.downcast_ref::<exterra::RequiresReplace>() {
+            let shown: Vec<String> =
+                rr
+                    .paths
+                    .iter()
+                    .map(|p| terraform_path(&self.terraform.params, p, Toward::Adastra).join("/"))
+                    .collect();
+            return Err(OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))));
+        }
+        return match e.downcast::<exterra::ApplyFailed>() {
+            Ok(failed) => {
+                let message = format!("{:#}", failed.error);
+                match failed.state {
+                    Some(rs) => Err(Self::created(self.ours(rs)).partial(message)),
+                    None => Err(OpError::Failed(message)),
+                }
+            },
+            Err(e) => Err(fail(e)),
+        };
+    }
+
     fn created(rs: ResourceState) -> Created {
         return Created {
+            hold: None,
             outputs: AValue::from(rs.state.clone()),
             provider_state: AValue::from(Self::provider_state(&rs)),
         };
@@ -212,6 +225,8 @@ impl ExterraType {
         desc: ResourceDescription,
     ) -> Result<ExterraType, crate::schema::SchemaError> {
         let schema = desc.schema()?;
+        let terraform = desc;
+        let desc = terraform.for_adastra();
         let params = fields(&desc.params, &desc.resource_type)?;
         let state = fields(&desc.state, &desc.resource_type)?;
         let settable = params.iter().map(|f| f.name.to_string()).collect();
@@ -219,7 +234,7 @@ impl ExterraType {
         let computed =
             state
                 .iter()
-                .filter(|f| params.iter().find(|p| p.name == f.name).is_none_or(|p| p.computed))
+                .filter(|f| computed(params.iter().find(|p| p.name == f.name).map(|p| p.maskoid)))
                 .map(|f| f.name.to_string())
                 .collect();
         return Ok(ExterraType {
@@ -230,21 +245,57 @@ impl ExterraType {
             settable: settable,
             outputs: outputs,
             computed: computed,
+            terraform: terraform,
         });
+    }
+
+    async fn open(&self, provider: &Value, params: Map<String, Value>) -> Result<Created, OpError> {
+        let p = self.provider(provider).await?;
+        let mut opened = p.open(&self.desc.resource_type, self.terraform_params(params)).await.map_err(fail)?;
+        from_terraform(&self.terraform.state, &mut opened.result);
+        return Ok(Created {
+            hold: Some(json!({
+                "private": base64:: engine:: general_purpose:: STANDARD.encode(&opened.private),
+            })),
+            outputs: AValue::from(opened.result),
+            provider_state: AValue::Null,
+        });
+    }
+
+    fn ours(&self, mut rs: ResourceState) -> ResourceState {
+        from_terraform(&self.terraform.state, &mut rs.state);
+        return rs;
     }
 
     fn params(inputs: &Json) -> Result<Map<String, Value>, OpError> {
         let Some(m) = inputs.as_object() else {
             return Err(OpError::Failed(format!("inputs must be an object, got {inputs}")));
         };
+
+        fn nonfirst_to_null(v: &mut Value) {
+            if matches!(serde_json::from_value::<Ephemeral<Value>>(v.clone()), Ok(Ephemeral::Nonfirst)) {
+                *v = Value::Null;
+                return;
+            }
+            match v {
+                Value::Object(m) => m.values_mut().for_each(nonfirst_to_null),
+                Value::Array(a) => a.iter_mut().for_each(nonfirst_to_null),
+                _ => { },
+            }
+        }
+
         let mut params = m.clone();
+        params.values_mut().for_each(nonfirst_to_null);
         params.retain(|_, v| !v.is_null());
         return Ok(params);
     }
 
-    fn planned(plan: exterra::Plan) -> AValue {
+    fn planned(&self, mut plan: exterra::Plan) -> AValue {
+        from_terraform(&self.terraform.state, &mut plan.state);
         let mut out = AValue::from(plan.state);
         for path in &plan.unknown {
+            let path = &terraform_path(&self.terraform.state, path, Toward::Adastra);
+
             fn set(v: &mut AValue, path: &[String]) {
                 let Some((step, rest)) = path.split_first() else {
                     *v = AValue::Unknown;
@@ -267,7 +318,9 @@ impl ExterraType {
     }
 
     async fn provider(&self, config: &Value) -> Result<Arc<Provider>, OpError> {
-        return self.host.provider(&self.binary, config).await.map_err(fail);
+        let mut config = config.clone();
+        to_terraform(&self.terraform.provider, &mut config);
+        return self.host.provider(&self.binary, &config).await.map_err(fail);
     }
 
     fn provider_config(ctx: &OpContext) -> Result<Option<Value>, OpError> {
@@ -292,10 +345,11 @@ impl ExterraType {
 
     async fn read_data(&self, provider: &Value, params: Map<String, Value>) -> Result<ResourceState, OpError> {
         let p = self.provider(provider).await?;
-        return p.create(&self.desc.resource_type, Params(params)).await.map_err(fail);
+        let rs = p.create(&self.desc.resource_type, self.terraform_params(params)).await.map_err(fail)?;
+        return Ok(self.ours(rs));
     }
 
-    fn resource_state(view: &InstanceView) -> Result<ResourceState, OpError> {
+    fn resource_state(&self, view: &InstanceView) -> Result<ResourceState, OpError> {
         let ps = &view.provider_state;
         let Some(private) = ps.get("private").and_then(Value::as_str) else {
             return Err(OpError::Failed(format!("provider state lacks string `private`: {ps}")));
@@ -307,11 +361,22 @@ impl ExterraType {
         let Some(schema_version) = ps.get("schema_version").and_then(Value::as_i64) else {
             return Err(OpError::Failed(format!("provider state lacks integer `schema_version`: {ps}")));
         };
+        let mut state = view.outputs.clone();
+        to_terraform(&self.terraform.state, &mut state);
         return Ok(ResourceState {
-            state: view.outputs.clone(),
+            state: state,
             schema_version: schema_version,
             private: private,
         });
+    }
+
+    fn terraform_params(&self, params: Map<String, Value>) -> Params {
+        let mut v = Value::Object(params);
+        to_terraform(&self.terraform.params, &mut v);
+        let Value::Object(params) = v else {
+            unreachable!("conversion keeps an object an object");
+        };
+        return Params(params);
     }
 }
 
@@ -325,34 +390,25 @@ impl ResourceType for ExterraType {
             if self.is_data_source() {
                 return Ok(Self::created(self.read_data(&provider, params).await?));
             }
+            if self.desc.is_ephemeral() {
+                return self.open(&provider, params).await;
+            }
             let p = self.provider(&provider).await?;
-            return applied(p.create(&self.desc.resource_type, Params(params)).await);
+            return self.applied(p.create(&self.desc.resource_type, self.terraform_params(params)).await);
         }).await;
     }
 
     async fn delete(&self, ctx: &OpContext, instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
         return self.logged(async {
-            if self.is_data_source() {
+            if self.is_data_source() || self.desc.is_ephemeral() {
                 return Ok(());
             }
             let Some(provider) = Self::provider_config(ctx)? else {
                 return Ok(());
             };
-            let rs = Self::resource_state(instance)?;
+            let rs = self.resource_state(instance)?;
             let p = self.provider(&provider).await?;
             return p.delete(&self.desc.resource_type, rs).await.map_err(fail);
-        }).await;
-    }
-
-    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        return self.logged(async {
-            if !self.is_data_source() {
-                return Ok(instance.outputs.clone());
-            }
-            let Some(provider) = Self::provider_config(ctx)? else {
-                return Ok(instance.outputs.clone());
-            };
-            return Ok(self.read_data(&provider, Self::params(&instance.inputs)?).await?.state);
         }).await;
     }
 
@@ -360,6 +416,9 @@ impl ResourceType for ExterraType {
         return self.logged(async {
             if self.is_data_source() {
                 return Err(OpError::Unsupported("data sources are read, not imported".into()));
+            }
+            if self.desc.is_ephemeral() {
+                return Err(OpError::Unsupported("ephemeral resources are opened, not imported".into()));
             }
             let Some(m) = id.as_object() else {
                 return Err(OpError::Failed(format!("import id must be an object with `id` or `state`, got {id}")));
@@ -397,6 +456,7 @@ impl ResourceType for ExterraType {
                     p.import(&self.desc.resource_type, &id).await.map_err(fail)?
                 },
             };
+            let rs = self.ours(rs);
             let inputs = self.inputs_from_state(&rs.state, m.get("shape").and_then(Value::as_object));
             return Ok(Observed {
                 inputs: inputs,
@@ -408,12 +468,21 @@ impl ResourceType for ExterraType {
 
     async fn plan(&self, ctx: &OpContext, prior: Option<&Prior>, inputs: &AValue) -> Result<Created, OpError> {
         return self.logged(async {
+            if self.desc.is_ephemeral() {
+                return Ok(Created {
+                    hold: None,
+                    outputs: AValue::Unknown,
+                    provider_state: AValue::Null,
+                });
+            }
+
             fn walk(v: &AValue, path: &mut Vec<String>, markers: &mut Vec<(Vec<String>, AValue)>) -> Value {
                 return match v {
-                    AValue::Unknown | AValue::Redacted(_) | AValue::Ephemeral(_) => {
+                    AValue::Unknown | AValue::Redacted(_) => {
                         markers.push((path.clone(), v.clone()));
                         Value::Null
                     },
+                    AValue::Ephemeral(_) => Value::Null,
                     AValue::Array(items) => Value::Array(items.iter().enumerate().map(|(i, item)| {
                         path.push(i.to_string());
                         let out = walk(item, path, markers);
@@ -435,7 +504,11 @@ impl ResourceType for ExterraType {
             let Value::Object(mut params) = json else {
                 return Err(OpError::Failed(format!("inputs must be an object, got {json}")));
             };
-            let unknown: Vec<Vec<String>> = markers.iter().map(|(path, _)| path.clone()).collect();
+            let unknown: Vec<Vec<String>> =
+                markers
+                    .iter()
+                    .map(|(path, _)| terraform_path(&self.terraform.params, path, Toward::Terraform))
+                    .collect();
             params.retain(|k, v| !v.is_null() || unknown.iter().any(|u| u.first() == Some(k)));
             let prior_state = prior.map(|p| p.provider_state.clone()).unwrap_or(AValue::Null);
             let redacted =
@@ -454,53 +527,66 @@ impl ResourceType for ExterraType {
             } else {
                 Self::provider_config(ctx)?
             };
+            if let Some(prior) = prior.filter(|_| !self.is_data_source()) && unknown.is_empty() &&
+                prior.inputs.to_json().is_some_and(|i| Self::params(&i).ok() == Some(params.clone())) {
+                return Ok(Created {
+                    hold: None,
+                    outputs: prior.outputs.clone(),
+                    provider_state: prior_state,
+                });
+            }
             let Some(provider) = provider else {
-                let prior_outputs = prior.and_then(|p| p.outputs.as_object());
                 let mut out = std::collections::BTreeMap::new();
                 for name in &self.outputs {
                     let v = match inputs.as_object().and_then(|m| m.get(name)) {
                         Some(v) if !v.is_null() => v.clone(),
-                        _ => match (prior_outputs.and_then(|p| p.get(name)), self.computed.contains(name)) {
-                            (Some(p), true) => p.clone(),
-                            (_, true) => AValue::Unknown,
-                            _ => AValue::Null,
-                        },
+                        _ if self.computed.contains(name) => AValue::Unknown,
+                        _ => AValue::Null,
                     };
                     out.insert(name.clone(), v);
                 }
                 return Ok(Created {
+                    hold: None,
                     outputs: AValue::Object(out),
                     provider_state: prior_state,
                 });
             };
             let p = self.provider(&provider).await?;
             let Some(prior) = prior.filter(|_| !self.is_data_source()) else {
-                let plan = p.plan_create(&self.desc.resource_type, Params(params), &unknown).await.map_err(fail)?;
+                let plan =
+                    p
+                        .plan_create(&self.desc.resource_type, self.terraform_params(params), &unknown)
+                        .await
+                        .map_err(fail)?;
                 return Ok(Created {
-                    outputs: Self::planned(plan),
+                    hold: None,
+                    outputs: self.planned(plan),
                     provider_state: prior_state,
                 });
             };
-            if unknown.is_empty() &&
-                prior.inputs.to_json().is_some_and(|i| Self::params(&i).ok() == Some(params.clone())) {
-                return Ok(Created {
-                    outputs: prior.outputs.clone(),
-                    provider_state: prior_state,
-                });
-            }
             let Some(view) = prior.view() else {
                 return Err(OpError::Failed("the prior instance holds unknown values".into()));
             };
-            let rs = Self::resource_state(&view)?;
-            let plan = p.plan_modify(&self.desc.resource_type, rs, Params(params), &unknown).await.map_err(fail)?;
+            let rs = self.resource_state(&view)?;
+            let plan =
+                p
+                    .plan_modify(&self.desc.resource_type, rs, self.terraform_params(params), &unknown)
+                    .await
+                    .map_err(fail)?;
             if !plan.requires_replace.is_empty() {
-                let shown: Vec<String> = plan.requires_replace.iter().map(|p| p.join("/")).collect();
+                let shown: Vec<String> =
+                    plan
+                        .requires_replace
+                        .iter()
+                        .map(|p| terraform_path(&self.terraform.params, p, Toward::Adastra).join("/"))
+                        .collect();
                 return Err(
                     OpError::RequiresReplace(format!("provider requires replacement for {}", shown.join(", "))),
                 );
             }
             return Ok(Created {
-                outputs: Self::planned(plan),
+                hold: None,
+                outputs: self.planned(plan),
                 provider_state: prior_state,
             });
         }).await;
@@ -508,6 +594,13 @@ impl ResourceType for ExterraType {
 
     async fn refresh(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Option<Observed>, OpError> {
         return self.logged(async {
+            if self.desc.is_ephemeral() {
+                return Ok(Some(Observed {
+                    inputs: instance.inputs.clone(),
+                    outputs: instance.outputs.clone(),
+                    provider_state: instance.provider_state.clone(),
+                }));
+            }
             let params = Self::params(&instance.inputs)?;
             let Some(provider) = Self::provider_config(ctx)? else {
                 return Err(OpError::Failed("refresh needs a resolved provider configuration".into()));
@@ -520,16 +613,20 @@ impl ResourceType for ExterraType {
                     outputs: rs.state,
                 }));
             }
-            let rs = Self::resource_state(instance)?;
+            let rs = self.resource_state(instance)?;
             let p = self.provider(&provider).await?;
-            let rs = p.refresh(&self.desc.resource_type, rs).await.map_err(fail)?;
-            if rs.state.is_null() {
+            let refreshed = p.refresh(&self.desc.resource_type, rs).await.map_err(fail)?;
+            if refreshed.state.is_null() {
                 return Ok(None);
             }
+            let rs = self.ours(refreshed.clone());
             let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
             if inputs != instance.inputs {
                 let plan =
-                    p.plan_modify(&self.desc.resource_type, rs.clone(), Params(params), &[]).await.map_err(fail)?;
+                    p
+                        .plan_modify(&self.desc.resource_type, refreshed, self.terraform_params(params), &[])
+                        .await
+                        .map_err(fail)?;
                 if !plan.changed && plan.requires_replace.is_empty() {
                     inputs = instance.inputs.clone();
                 }
@@ -539,6 +636,20 @@ impl ResourceType for ExterraType {
                 provider_state: Self::provider_state(&rs),
                 outputs: rs.state,
             }));
+        }).await;
+    }
+
+    async fn release(&self, ctx: &OpContext, hold: &Json) -> Result<(), OpError> {
+        return self.logged(async {
+            let Some(provider) = Self::provider_config(ctx)? else {
+                return Err(OpError::Failed("closing needs a resolved provider configuration".into()));
+            };
+            let private =
+                base64::engine::general_purpose::STANDARD
+                    .decode(hold["private"].as_str().unwrap_or_default())
+                    .map_err(|e| OpError::Failed(format!("held private bytes are invalid: {e}")))?;
+            let p = self.provider(&provider).await?;
+            return p.close(&self.desc.resource_type, private).await.map_err(fail);
         }).await;
     }
 
@@ -555,15 +666,19 @@ impl ResourceType for ExterraType {
             if self.is_data_source() {
                 return Ok(Self::created(self.read_data(&provider, params).await?));
             }
+            if self.desc.is_ephemeral() {
+                return self.open(&provider, params).await;
+            }
             if params == Self::params(&instance.inputs)? {
                 return Ok(Created {
+                    hold: None,
                     outputs: AValue::from(instance.outputs.clone()),
                     provider_state: AValue::from(instance.provider_state.clone()),
                 });
             }
-            let rs = Self::resource_state(instance)?;
+            let rs = self.resource_state(instance)?;
             let p = self.provider(&provider).await?;
-            return applied(p.modify(&self.desc.resource_type, rs, Params(params)).await);
+            return self.applied(p.modify(&self.desc.resource_type, rs, self.terraform_params(params)).await);
         }).await;
     }
 }
@@ -603,6 +718,7 @@ impl Host {
         let p = self.provider(binary, &json!({ })).await?;
         let mut out = p.list_resource_types();
         out.extend(p.list_datasource_types().into_iter().map(|t| format!("{}{t}", crate::schema::DATA_PREFIX)));
+        out.extend(p.list_ephemeral_types().into_iter().map(|t| format!("{}{t}", crate::schema::EPHEMERAL_PREFIX)));
         return Ok(out);
     }
 

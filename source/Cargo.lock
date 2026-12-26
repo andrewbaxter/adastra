@@ -1197,9 +1197,9 @@ dependencies = [
 
 [[package]]
 name = "exterra"
-version = "0.1.10"
+version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b613ded970c79cca1ea8ff63439590bc691e628423eaf0167edcf7b84933f55b"
+checksum = "beb98993827286d10ab256291085524ce949703ea828994dc0a163f2b196bea5"
 dependencies = [
  "aargvark",
  "anyhow",

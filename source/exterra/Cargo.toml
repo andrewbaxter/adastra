@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemask_core = "0.2.1"
 sha2 = "0.11"
-exterra = "0.1.10"
+exterra = "0.1.11"
 tokio = { version = "1", features = ["fs", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
 base64 = "0.23"

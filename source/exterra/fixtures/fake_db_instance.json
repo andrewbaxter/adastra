@@ -180,8 +180,6 @@
     },
     "users": {
      "maskoid": {
-      "option": {
-       "element": {
         "list": {
          "element": {
           "record": {
@@ -208,8 +206,6 @@
          }
         }
        }
-      }
-     }
     },
     "labels": {
      "maskoid": {

@@ -54,8 +54,8 @@ use {
         },
         value::{
             Expr,
+            Json,
             Path,
-            Pattern,
             Seg,
             Value,
         },
@@ -107,6 +107,8 @@ pub(super) struct Engine<'a> {
     dirty: BTreeSet<Item>,
     pub(super) failed: BTreeMap<NodeId, ApplyError>,
     pub graph: &'a ValidGraph,
+    held: Vec<(NodeId, Json)>,
+    pub(super) in_flight: BTreeSet<Item>,
     in_progress: usize,
     pub live: HashMap<InstanceId, Value>,
     log: Log,
@@ -135,6 +137,9 @@ impl<'a> Engine<'a> {
     }
 
     fn commit_create(&mut self, n: &NodeId, def: &Arc<NodeDef>, inputs: Value, created: Created, partial: bool) {
+        if let Some(hold) = &created.hold {
+            self.held.push((n.clone(), hold.clone()));
+        }
         let id = self.state.alloc();
         let stored_inputs = self.strip_ephemeral_inputs(def, inputs.clone());
         let refs = self.instance_refs(def, None);
@@ -217,18 +222,7 @@ impl<'a> Engine<'a> {
             expansion: expansion,
         });
         let node = n;
-        let stored_outputs = 'stripped: {
-            let Some(x) = self.expansion_of(node) else {
-                break 'stripped self.schema_for(&self.work[node].def.type_id).strip_ephemeral(outputs);
-            };
-            let mut out = outputs;
-            for (p, r) in x.outputs.refs() {
-                if self.target_ephemeral(&r.node, &r.target) {
-                    out.remove_pattern(&Pattern::from(p).0);
-                }
-            }
-            out
-        };
+        let stored_outputs = self.schema_for(&self.work[node].def.type_id).strip_ephemeral(outputs);
         let ns = self.state.nodes.get_mut(n).unwrap();
         ns.current.as_mut().unwrap().outputs = stored_outputs;
         let inst = ns.current.clone().unwrap();
@@ -253,6 +247,9 @@ impl<'a> Engine<'a> {
         created: Created,
         partial: bool,
     ) {
+        if let Some(hold) = &created.hold {
+            self.held.push((n.clone(), hold.clone()));
+        }
         let schema = self.schema_for(&def.type_id).clone();
         let stored_inputs = if partial {
             cur.inputs.clone()
@@ -440,6 +437,17 @@ impl<'a> Engine<'a> {
                         return ApplyError::Corrupt(format!("update of {n} without a current instance"));
                     })?;
                     let mut inputs = self.resolve_live(&def.inputs).await?;
+                    for p in self.ephemeral_input_paths(&def, &cur.inputs) {
+                        let Some(stored) = cur.inputs.at(&p).filter(|v| v.ephemeral().is_some()).cloned() else {
+                            continue;
+                        };
+                        let v = inputs.at(&p).cloned().unwrap_or(Value::Null);
+                        let gone = v.leaves().iter().any(|(_, l)| *l == Value::Gone);
+                        if gone ||
+                            (!v.contains_marker() && stored.ephemeral() == Some(&salted_hash(&self.salt, &v))) {
+                            inputs.set(&p, stored);
+                        }
+                    }
                     let schema = self.schema_for(&def.type_id).clone();
                     let mut ephemeral: Vec<Path> =
                         self.ephemeral_refs(&def).into_iter().map(|(p, _)| p).collect();
@@ -689,6 +697,8 @@ impl<'a> Engine<'a> {
             graph: graph,
             state: state,
             registry: registry,
+            held: Vec::new(),
+            in_flight: BTreeSet::new(),
             in_progress: 0,
             schemas: schemas,
             work: work,
@@ -748,7 +758,9 @@ impl<'a> Engine<'a> {
             for expr in [&w.def.inputs, &w.def.delete_params, &w.def.provider_config] {
                 next.extend(expr.strong_ref_nodes());
             }
-            if let Some(x) = self.expansion_of(&id) {
+            let expansion =
+                w.expansion.as_ref().or_else(|| self.state.current(&id).and_then(|c| c.expansion.as_ref()));
+            if let Some(x) = expansion {
                 next.extend(x.roots.iter().cloned());
                 next.extend(x.outputs.strong_ref_nodes());
             }
@@ -787,6 +799,29 @@ impl<'a> Engine<'a> {
         };
         self.failed.entry(n).or_insert(e);
         return None;
+    }
+
+    pub(super) async fn release_held(&mut self) -> Result<(), ApplyError> {
+        let mut first = None;
+        for (n, hold) in std::mem::take(&mut self.held) {
+            let released: Result<(), ApplyError> = async {
+                let def = self.work[&n].def.clone();
+                let Kind::Resource(ty) = self.registry.kind(&def.type_id)? else {
+                    return Ok(());
+                };
+                let ty = ty.clone();
+                let provider_config = self.resolve_live(&def.provider_config).await?;
+                let ctx = self.ctx(&n, provider_config);
+                return ty.release(&ctx, &hold).await.map_err(|e| self.op_err(&n, Op::Release, e));
+            }.await;
+            if let Err(e) = released {
+                first.get_or_insert(e);
+            }
+        }
+        return match first {
+            Some(e) => Err(e),
+            None => Ok(()),
+        };
     }
 
     pub(super) fn rollback_deposed(&mut self) {
@@ -834,7 +869,6 @@ impl<'a> Engine<'a> {
         } else {
             Running::Unordered(FuturesUnordered::new())
         };
-        let mut in_flight: BTreeSet<Item> = BTreeSet::new();
         let mut launched: u64 = 0;
         let mut errors: Vec<(u64, ApplyError)> = Vec::new();
         let mut halted = false;
@@ -859,7 +893,7 @@ impl<'a> Engine<'a> {
                 let Some((_, item)) = self.ready.pop_first() else {
                     break;
                 };
-                if !self.is_pending(&item) || in_flight.contains(&item) {
+                if !self.is_pending(&item) || self.in_flight.contains(&item) {
                     continue;
                 }
                 if self.demand(&item) {
@@ -887,6 +921,7 @@ impl<'a> Engine<'a> {
                         struct Salts<'a> {
                             red: Option<&'a Redaction>,
                             salt: &'a str,
+                            schema: &'a Schema,
                         }
 
                         impl Salts<'_> {
@@ -902,6 +937,22 @@ impl<'a> Engine<'a> {
                                     return h.is_none() || marker.redacted() == Some(h);
                                 }
                                 return self.red.is_some_and(|r| marker.redacted() == Some(Some(&r.hash(v))));
+                            }
+
+                            fn same_set(&self, path: &Path, a: &Value, b: &Value) -> bool {
+                                let (Value::Array(x), Value::Array(y)) = (a, b) else {
+                                    return false;
+                                };
+                                let sorted = |items: &[Value]| {
+                                    let mut keys: Vec<String> =
+                                        items
+                                            .iter()
+                                            .map(|i| serde_json::to_string(i).expect("a value serializes"))
+                                            .collect();
+                                    keys.sort();
+                                    return keys;
+                                };
+                                return self.schema.input_unordered(path) && sorted(x) == sorted(y);
                             }
                         }
 
@@ -1005,6 +1056,9 @@ impl<'a> Engine<'a> {
                                     out.push(change(path, Some(a), Some(b.clone())));
                                     return;
                                 }
+                                if salts.same_set(path, a, b) {
+                                    return;
+                                }
                                 match (a, b) {
                                     (Value::Object(x), Value::Object(y)) => {
                                         for (k, vb) in y {
@@ -1101,6 +1155,11 @@ impl<'a> Engine<'a> {
                                 if !same {
                                     out.push(change(path, stored, Some(partial_value(new))));
                                 }
+                                return;
+                            }
+                            if let (Some(s), Partial::List(_)) = (stored, new) &&
+                                salts.schema.input_unordered(path) &&
+                                fully_known(new).is_some_and(|v| salts.same_set(path, s, &v)) {
                                 return;
                             }
                             match new {
@@ -1202,7 +1261,7 @@ impl<'a> Engine<'a> {
                                 pre.insert(p, None);
                             }
                         }
-                        let mut unfetched: Vec<(NodeId, ApplyError)> = Vec::new();
+                        let mut unresolved: Vec<(NodeId, ApplyError)> = Vec::new();
                         for (p, r) in self.ephemeral_refs(&def) {
                             if !active || pre.contains_key(&p) ||
                                 schema.input_policy(&def.id, &p, &def.overrides)? == ChangePolicy::Inert {
@@ -1210,20 +1269,20 @@ impl<'a> Engine<'a> {
                             }
                             let t = &self.work[&r.node];
                             let mid_change = t.plan.is_some_and(|pl| pl.acts()) && !t.acted;
-                            if mid_change || self.state.current(&r.node).is_none() {
+                            if mid_change || !self.recomputable(&r.node) {
                                 continue;
                             }
                             match self.resolve_live(&Expr::Ref(r.clone())).await {
                                 Ok(v) => {
                                     pre.insert(p, Some(v));
                                 },
-                                Err(e) if self.dry() => unfetched.push((r.node.clone(), e)),
+                                Err(e) if self.dry() => unresolved.push((r.node.clone(), e)),
                                 Err(e) => return Err(e),
                             }
                         }
-                        if !unfetched.is_empty() {
-                            let (_, first) = unfetched.remove(0);
-                            for (t, e) in unfetched {
+                        if !unresolved.is_empty() {
+                            let (_, first) = unresolved.remove(0);
+                            for (t, e) in unresolved {
                                 self.failed.entry(t).or_insert(e);
                             }
                             return Err(first);
@@ -1233,6 +1292,7 @@ impl<'a> Engine<'a> {
                         let salts = Salts {
                             red: self.redaction.as_ref(),
                             salt: &self.salt,
+                            schema: &schema,
                         };
                         let mut effective: Vec<Change> = Vec::new();
                         let forced = self.options.replace.contains(n);
@@ -1501,7 +1561,7 @@ impl<'a> Engine<'a> {
                 }
                 match self.launch(&item, &mut running, launched).await {
                     Ok(true) => {
-                        in_flight.insert(item);
+                        self.in_flight.insert(item);
                         launched += 1;
                         progress = true;
                     },
@@ -1520,7 +1580,7 @@ impl<'a> Engine<'a> {
                     if running.len() >= limit {
                         break;
                     }
-                    if in_flight.contains(&item) {
+                    if self.in_flight.contains(&item) {
                         continue;
                     }
                     if self.demand(&item) {
@@ -1531,7 +1591,7 @@ impl<'a> Engine<'a> {
                     }
                     match self.launch(&item, &mut running, launched).await {
                         Ok(true) => {
-                            in_flight.insert(item);
+                            self.in_flight.insert(item);
                             launched += 1;
                             progress = true;
                         },
@@ -1552,7 +1612,7 @@ impl<'a> Engine<'a> {
                     Running::Ordered(running) => running.next().await,
                     Running::Unordered(running) => running.next().await,
                 }.expect("running is not empty");
-                in_flight.remove(&item);
+                self.in_flight.remove(&item);
                 progress = true;
                 self.in_progress -= 1;
                 let node = p.node().clone();
@@ -1635,20 +1695,22 @@ impl<'a> Engine<'a> {
                                     break 'complete Ok(None);
                                 };
                                 let schema = self.schema_for(&refresh.inst.def.type_id).clone();
-                                let mut inputs =
-                                    self.strip_ephemeral_inputs(&refresh.inst.def, Value::from(obs.inputs));
+                                let mut inputs = Value::from(obs.inputs);
                                 for p in self.ephemeral_input_paths(&refresh.inst.def, &refresh.inst.inputs) {
                                     if let Some(kept) = refresh.inst.inputs.at(&p) {
                                         inputs.set(&p, kept.clone());
                                     }
                                 }
+                                let inputs = self.strip_ephemeral_inputs(&refresh.inst.def, inputs);
                                 let live = Value::from(obs.outputs);
                                 let outputs = schema.strip_ephemeral(live.clone());
                                 let drifted =
                                     self.blank_ephemeral(&refresh.inst.def, inputs.clone()) !=
                                         self.blank_ephemeral(&refresh.inst.def, refresh.inst.inputs.clone()) ||
                                         outputs != refresh.inst.outputs;
-                                self.live.insert(refresh.i, live);
+                                if !schema.has_ephemeral_outputs() {
+                                    self.live.insert(refresh.i, live);
+                                }
                                 let ns = self.state.nodes.get_mut(&refresh.n).unwrap();
                                 let is_current = ns.current.as_ref().is_some_and(|c| c.id == refresh.i);
                                 if is_current {

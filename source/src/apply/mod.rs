@@ -106,15 +106,19 @@ pub async fn apply_with(graph: &Graph, state: State, registry: &Registry, option
         Err(e) => (Report::default(), Some(e)),
         Ok(()) => match Engine::new(&ApplyMode, graph, &mut state, registry, options) {
             Err(e) => (Report::default(), Some(e)),
-            Ok(mut engine) => match engine.run().await {
-                Ok(()) => {
-                    let finished = engine.finalize();
-                    (engine.report, finished.err())
-                },
-                Err(e) => {
-                    engine.rollback_deposed();
-                    (engine.report, Some(e))
-                },
+            Ok(mut engine) => {
+                let run = engine.run().await;
+                let released = engine.release_held().await;
+                match run {
+                    Ok(()) => {
+                        let finished = engine.finalize();
+                        (engine.report, finished.and(released).err())
+                    },
+                    Err(e) => {
+                        engine.rollback_deposed();
+                        (engine.report, Some(e))
+                    },
+                }
             },
         },
     };
@@ -222,7 +226,10 @@ pub async fn diff_with(
     options.validate(Some(graph), state)?;
     let mut scratch = state.clone();
     let mut engine = Engine::new(&DiffMode, graph, &mut scratch, registry, options)?;
-    engine.run().await?;
+    let run = engine.run().await;
+    let released = engine.release_held().await;
+    run?;
+    released?;
     engine.finalize()?;
     return Ok(DiffReport { actions: engine.actions });
 }
@@ -432,6 +439,7 @@ pub async fn refresh_with(mut state: State, registry: &Registry, options: &Optio
             }
         }
         let run = engine.run().await;
+        let released = engine.release_held().await;
         let finished = match &run {
             Ok(()) => engine.finalize(),
             Err(_) => {
@@ -445,7 +453,7 @@ pub async fn refresh_with(mut state: State, registry: &Registry, options: &Optio
             vanished: engine.refresh_report.vanished,
             forgotten: engine.report.forgotten,
         };
-        match run.and(finished) {
+        match run.and(finished).and(released) {
             Ok(()) => Ok(report),
             Err(e) => Err((report, e)),
         }

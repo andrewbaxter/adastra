@@ -2,10 +2,12 @@ use {
     crate::{
         node::NodeId,
         value::{
+            Ephemeral,
             Field,
             Json,
             Path,
             Reference,
+            Set,
             Target,
         },
     },
@@ -60,11 +62,7 @@ macro_rules! collection_ref{
         }
         $(impl < T: Referable > Referable for $coll {
             type Ref = $wrapper < T >;
-            type OptionRef = $wrapper < T >;
             fn reference(base: RefBase) -> $wrapper < T > {
-                return $wrapper:: from_base(base);
-            }
-            fn option_reference(base: RefBase) -> $wrapper < T > {
                 return $wrapper:: from_base(base);
             }
         }) *
@@ -75,11 +73,7 @@ macro_rules! leaf_referable{
     ($($t: ty), *) => {
         $(impl Referable for $t {
             type Ref = Field <$t >;
-            type OptionRef = Field < Option <$t >>;
             fn reference(base: RefBase) -> Field <$t > {
-                return base.to_field();
-            }
-            fn option_reference(base: RefBase) -> Field < Option <$t >> {
                 return base.to_field();
             }
         }) *
@@ -90,11 +84,7 @@ macro_rules! tuple_referable{
     ($(($($t: ident), +)), *) => {
         $(impl < $($t), + > Referable for($($t,) +) {
             type Ref = Field <($($t,) +) >;
-            type OptionRef = Field < Option <($($t,) +) >>;
             fn reference(base: RefBase) -> Self::Ref {
-                return base.to_field();
-            }
-            fn option_reference(base: RefBase) -> Self::OptionRef {
                 return base.to_field();
             }
         }) *
@@ -119,36 +109,40 @@ tuple_referable!(
 );
 
 pub trait Referable {
-    type OptionRef;
     type Ref;
 
-    fn option_reference(base: RefBase) -> Self::OptionRef;
     fn reference(base: RefBase) -> Self::Ref;
 }
 
 impl<T: Referable> Referable for Box<T> {
-    type OptionRef = T::OptionRef;
     type Ref = T::Ref;
-
-    fn option_reference(base: RefBase) -> T::OptionRef {
-        return T::option_reference(base);
-    }
 
     fn reference(base: RefBase) -> T::Ref {
         return T::reference(base);
     }
 }
 
-impl<T: Referable> Referable for Option<T> {
-    type OptionRef = T::OptionRef;
-    type Ref = T::OptionRef;
+impl<T> Referable for Ephemeral<T> {
+    type Ref = Field<Ephemeral<T>>;
 
-    fn option_reference(base: RefBase) -> T::OptionRef {
-        return T::option_reference(base);
+    fn reference(base: RefBase) -> Field<Ephemeral<T>> {
+        return base.to_field();
     }
+}
 
-    fn reference(base: RefBase) -> T::OptionRef {
-        return T::option_reference(base);
+impl<T> Referable for Option<T> {
+    type Ref = Field<Option<T>>;
+
+    fn reference(base: RefBase) -> Field<Option<T>> {
+        return base.to_field();
+    }
+}
+
+impl<T> Referable for Set<T> {
+    type Ref = Field<Set<T>>;
+
+    fn reference(base: RefBase) -> Field<Set<T>> {
+        return base.to_field();
     }
 }
 

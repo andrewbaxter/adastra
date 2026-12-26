@@ -63,6 +63,7 @@ mod tests {
             }
             outputs["self_link"] = json!(format!("{}-{}", ctx.node, log.len()));
             return Ok(Created {
+                hold: None,
                 outputs: Value::from(outputs),
                 provider_state: Value::Null,
             });
@@ -217,9 +218,6 @@ resource!{
             file: file,
         }));
     }
-    async fn fetch(_ctx, instance) {
-        return Ok(instance.outputs.clone());
-    }
     async fn import(_ctx, _id) {
         return Err(OpError::Unsupported("an image build cannot be imported".into()));
     }
@@ -296,7 +294,7 @@ fn graph(derivation: &str) -> Graph {
         .build()
         .set_project(PROJECT)
         .set_family("nixos")
-        .set_raw_disk(Field::list([BuildGoogleComputeImageInputsRawDisk { source: url.url() }.build()]))
+        .set_raw_disk(BuildGoogleComputeImageInputsRawDisk { source: url.url() }.build())
         .previous_delete_after(EventRef::Node(id::image()))
         .add(&mut graph);
     return graph;

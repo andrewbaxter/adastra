@@ -368,7 +368,11 @@ async fn planning_asks_the_provider_and_passes_unknowns_through() {
         plan.actions.iter().any(|a| matches!(a, Action:: Update(update) if update.node == NodeId:: new("a"))),
         "{plan:?}"
     );
-    assert_eq!(plan.actions.len(), 1, "{plan:?}");
+    assert_eq!(plan.actions.len(), 3, "{plan:?}");
+    assert!(plan.actions.iter().all(|a| match a {
+        Action::Update(update) if update.node != NodeId::new("a") => update.inputs["content"].is_unknown(),
+        _ => true,
+    }), "without the provider, computed outputs of a changing node are unknown to its readers: {plan:?}");
     let hidden =
         Graph::new()
             .root_node(

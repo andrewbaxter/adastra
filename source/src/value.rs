@@ -15,8 +15,6 @@ mod tests {
         assert_eq!(map.overrides[0].path, Pattern::from("xs").index(1));
         let weak = Field::<String>::strong(NodeId::new("n"), "out").weak();
         assert_eq!(weak.expr, Expr::weak(NodeId::new("n"), "out"));
-        let optional: Field<Option<String>> = Field::<String>::from("x").into();
-        assert_eq!(optional.required().expr, Expr::lit("x"));
         assert_eq!(Field::<Option<String>>::from(None).expr, Expr::lit(Value::Null));
     }
 
@@ -138,6 +136,10 @@ macro_rules! field_leaf{
             fn from(v: $t) -> Field < Option <$t >> {
                 Field::lit(v)
             }
+        } impl From <$t > for Field < Ephemeral <$t >> {
+            fn from(v: $t) -> Field < Ephemeral <$t >> {
+                Field::lit(v)
+            }
         }) *
     };
 }
@@ -173,6 +175,75 @@ static NULL: Value = Value::Null;
 const OBJECT_KEY: &str = "$object";
 const REDACTED_KEY: &str = "$redacted";
 const UNKNOWN_KEY: &str = "$unknown";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ephemeral<T> {
+    First(T),
+    Nonfirst,
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Ephemeral<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let json = Json::deserialize(d)?;
+        if let Json::Object(m) = &json && m.len() == 1 && m.contains_key(EPHEMERAL_KEY) {
+            return Ok(Ephemeral::Nonfirst);
+        }
+        return T::deserialize(json).map(Ephemeral::First).map_err(serde::de::Error::custom);
+    }
+}
+
+impl<T> Default for Ephemeral<T> {
+    fn default() -> Ephemeral<T> {
+        return Ephemeral::Nonfirst;
+    }
+}
+
+impl<T: crate::resource::Shape> crate::resource::Shape for Ephemeral<T> {
+    const EPHEMERAL: bool = {
+        assert!(
+            !T::EPHEMERAL,
+            "`Ephemeral<T>` cannot contain another `Ephemeral`; everything within it is already ephemeral"
+        );
+        true
+    };
+
+    fn input_schema(prefix: &Pattern, schema: &mut crate::resource::Schema) {
+        const {
+            assert!(Self::EPHEMERAL);
+        }
+        schema.inputs.push((prefix.clone(), crate::resource::InputAttrs {
+            ephemeral: true,
+            ..Default::default()
+        }));
+        T::input_schema(prefix, schema);
+    }
+
+    fn output_schema(prefix: &Pattern, schema: &mut crate::resource::Schema) {
+        const {
+            assert!(Self::EPHEMERAL);
+        }
+        schema.outputs.push((prefix.clone(), crate::resource::OutputAttrs {
+            ephemeral: true,
+            ..Default::default()
+        }));
+        T::output_schema(prefix, schema);
+    }
+}
+
+impl<T: Serialize> Serialize for Ephemeral<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        return match self {
+            Ephemeral::First(v) => v.serialize(s),
+            Ephemeral::Nonfirst => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry(EPHEMERAL_KEY, &true)?;
+                m.end()
+            },
+        };
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
@@ -417,8 +488,28 @@ impl<T> Field<T> {
         return self.override_root(|o| o.sensitive = Some(true));
     }
 
+    pub fn set<I, F>(items: I) -> Field<Set<T>>
+    where
+        I: IntoIterator<Item = F>,
+        F: Into<Field<T>> {
+        let list = Field::list(items);
+        return Field {
+            expr: list.expr,
+            overrides: list.overrides,
+            _t: PhantomData,
+        };
+    }
+
     pub fn strong(node: NodeId, output: impl Into<Path>) -> Field<T> {
         return Field::expr(Expr::strong(node, output));
+    }
+
+    pub fn to_ephemeral(self) -> Field<Ephemeral<T>> {
+        return Field {
+            expr: self.expr,
+            overrides: self.overrides,
+            _t: PhantomData,
+        };
     }
 
     pub fn unknown() -> Field<T> {
@@ -431,13 +522,25 @@ impl<T> Field<T> {
     }
 }
 
-impl<T> Field<Option<T>> {
-    pub fn required(self) -> Field<T> {
+impl<T> Field<Ephemeral<T>> {
+    pub fn to_non_ephemeral(self) -> Field<T> {
         return Field {
             expr: self.expr,
             overrides: self.overrides,
             _t: PhantomData,
         };
+    }
+}
+
+impl From<&str> for Field<Ephemeral<String>> {
+    fn from(v: &str) -> Field<Ephemeral<String>> {
+        return Field::lit(v);
+    }
+}
+
+impl From<&String> for Field<Ephemeral<String>> {
+    fn from(v: &String) -> Field<Ephemeral<String>> {
+        return Field::lit(v.as_str());
     }
 }
 
@@ -805,6 +908,69 @@ impl From<usize> for Seg {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Set<T>(pub Vec<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Set<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        return Vec::deserialize(d).map(Set);
+    }
+}
+
+impl<T> Default for Set<T> {
+    fn default() -> Set<T> {
+        return Set(Vec::new());
+    }
+}
+
+impl<T> From<Vec<T>> for Set<T> {
+    fn from(items: Vec<T>) -> Set<T> {
+        return Set(items);
+    }
+}
+
+impl<T> FromIterator<T> for Set<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Set<T> {
+        return Set(items.into_iter().collect());
+    }
+}
+
+impl<T: crate::resource::Shape> crate::resource::Shape for Set<T> {
+    const EPHEMERAL: bool = T::EPHEMERAL;
+
+    fn input_schema(prefix: &Pattern, schema: &mut crate::resource::Schema) {
+        schema.inputs.push((prefix.clone(), crate::resource::InputAttrs {
+            unordered: true,
+            ..Default::default()
+        }));
+        T::input_schema(&prefix.join(PatSeg::Any), schema);
+    }
+
+    fn output_schema(prefix: &Pattern, schema: &mut crate::resource::Schema) {
+        T::output_schema(&prefix.join(PatSeg::Any), schema);
+    }
+}
+
+impl<T: Serialize> Eq for Set<T> { }
+
+impl<T: Serialize> PartialEq for Set<T> {
+    fn eq(&self, other: &Set<T>) -> bool {
+        let sorted = |items: &[T]| {
+            let mut keys: Vec<String> =
+                items.iter().map(|i| serde_json::to_string(i).expect("a set element serializes")).collect();
+            keys.sort();
+            return keys;
+        };
+        return sorted(&self.0) == sorted(&other.0);
+    }
+}
+
+impl<T: Serialize> Serialize for Set<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        return self.0.serialize(s);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -835,6 +1001,7 @@ pub enum Value {
     Array(Vec<Value>),
     Bool(bool),
     Ephemeral(Hash),
+    Gone,
     Null,
     Number(serde_json::Number),
     Object(BTreeMap<String, Value>),
@@ -900,7 +1067,7 @@ impl Value {
     }
 
     pub fn is_marker(&self) -> bool {
-        return matches!(self, Value::Unknown | Value::Redacted(_) | Value::Ephemeral(_));
+        return matches!(self, Value::Unknown | Value::Redacted(_) | Value::Ephemeral(_) | Value::Gone);
     }
 
     pub fn is_null(&self) -> bool {
@@ -1063,7 +1230,10 @@ impl Value {
                 }
                 Json::Object(out)
             },
-            Value::Unknown | Value::Redacted(_) | Value::Ephemeral(_) => return None,
+            Value::Ephemeral(_) => serde_json::json!({
+                EPHEMERAL_KEY: true
+            }),
+            Value::Unknown | Value::Redacted(_) | Value::Gone => return None,
         });
     }
 }
@@ -1132,6 +1302,7 @@ impl Serialize for Value {
             Value::Redacted(Some(h)) => marker(s, REDACTED_KEY, h),
             Value::Redacted(None) => marker(s, REDACTED_KEY, true),
             Value::Ephemeral(h) => marker(s, EPHEMERAL_KEY, h),
+            Value::Gone => marker(s, EPHEMERAL_KEY, ()),
         };
     }
 }
@@ -1180,6 +1351,7 @@ impl<'de> Deserialize<'de> for Value {
                     (REDACTED_KEY, Json::String(h)) => return Ok(Value::Redacted(Some(Hash(h.clone())))),
                     (REDACTED_KEY, Json::Bool(true)) => return Ok(Value::Redacted(None)),
                     (EPHEMERAL_KEY, Json::String(h)) => return Ok(Value::Ephemeral(Hash(h.clone()))),
+                    (EPHEMERAL_KEY, Json::Null) => return Ok(Value::Gone),
                     (OBJECT_KEY, Json::Object(inner)) => {
                         return Ok(
                             Value::Object(

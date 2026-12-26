@@ -99,6 +99,7 @@ mod tests {
             outputs["self_link"] = json!(id);
             outputs["address"] = json!(format!("203.0.113.{}", log.len()));
             return Ok(Created {
+                hold: None,
                 outputs: Value::from(outputs),
                 provider_state: Value::Null,
             });
@@ -121,6 +122,7 @@ mod tests {
             }
             self.log.lock().unwrap().push(format!("update {}", ctx.node));
             return Ok(Created {
+                hold: None,
                 outputs: Value::from(instance.outputs.clone()),
                 provider_state: Value::Null,
             });
@@ -177,18 +179,13 @@ fn graph(image: &str) -> Graph {
     const REGION: &str = "us-central1";
     const SUBNET: &str = "10.20.0.0/24";
 
-    fn boot_disk(image: &str) -> Field<Vec<GoogleComputeInstanceInputsBootDisk>> {
-        return Field::list(
-            [
-                BuildGoogleComputeInstanceInputsBootDisk {}
-                    .build()
-                    .set_initialize_params(
-                        Field::list(
-                            [BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image)],
-                        ),
-                    ),
-            ],
-        );
+    fn boot_disk(image: &str) -> Field<GoogleComputeInstanceInputsBootDisk> {
+        return BuildGoogleComputeInstanceInputsBootDisk {}
+            .build()
+            .set_initialize_params(
+                BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image),
+            )
+            .into();
     }
 
     let provider: Field<GoogleProvider> =
@@ -205,20 +202,20 @@ fn graph(image: &str) -> Graph {
         descriptor: "private subnet".into(),
         provider: provider.clone(),
         name: "nat".into(),
-        network: network.self_link().required(),
+        network: network.self_link(),
     }.build().set_project(network.project()).set_region(REGION).set_ip_cidr_range(SUBNET).add(&mut graph);
     BuildGoogleComputeFirewall {
         id: NodeId::new("eeea8793-2caf-4653-9cdd-0db74b342f78"),
         descriptor: "firewall allowing internal and SSH traffic".into(),
         provider: provider.clone(),
         name: "nat-allow-subnet".into(),
-        network: network.self_link().required(),
+        network: network.self_link(),
     }
         .build()
         .set_project(network.project())
-        .set_source_ranges(Field::list([SUBNET]))
-        .set_target_tags(Field::list(["nat-gateway"]))
-        .set_allow(Field::list([BuildGoogleComputeFirewallInputsAllow { protocol: "all".into() }.build()]))
+        .set_source_ranges(Field::set([SUBNET]))
+        .set_target_tags(Field::set(["nat-gateway"]))
+        .set_allow(Field::set([BuildGoogleComputeFirewallInputsAllow { protocol: "all".into() }.build()]))
         .add(&mut graph);
     let mut previous_route: Option<NodeId> = None;
     for (i, zone) in ZONES.iter().enumerate() {
@@ -258,7 +255,7 @@ fn graph(image: &str) -> Graph {
                 .set_project(network.project())
                 .set_zone(*zone)
                 .set_can_ip_forward(true)
-                .set_tags(Field::list(["nat-gateway"]))
+                .set_tags(Field::set(["nat-gateway"]))
                 .set_metadata_startup_script(
                     r#"#!/bin/sh
 set -e
@@ -278,12 +275,12 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
                 provider: provider.clone(),
                 dest_range: "0.0.0.0/0".into(),
                 name: format!("nat-{i}").into(),
-                network: network.self_link().required(),
+                network: network.self_link(),
             }
                 .build()
                 .set_project(network.project())
                 .set_priority(800.0)
-                .set_tags(Field::list(["nat-client"]))
+                .set_tags(Field::set(["nat-client"]))
                 .set_next_hop_instance(gateway.self_link().replace());
         if let Some(p) = &previous_route {
             route = route.previous_delete_after(EventRef::Node(p.clone()));
@@ -306,7 +303,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
             .build()
             .set_project(network.project())
             .set_zone(ZONES[0])
-            .set_tags(Field::list(["nat-client"]))
+            .set_tags(Field::set(["nat-client"]))
             .set_metadata_startup_script(r#"#!/bin/sh
 echo "egress address: $(curl --silent --retry 10 --retry-all-errors https://api.ipify.org)"
 "#);

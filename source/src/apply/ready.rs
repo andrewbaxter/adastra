@@ -10,8 +10,14 @@ use {
             DemandedEvent,
             DeposedEvent,
             Event,
+            Intent,
+            PlannedEvent,
         },
         state::InstanceId,
+        value::{
+            Path,
+            Value,
+        },
     },
     std::{
         collections::{
@@ -20,9 +26,12 @@ use {
         },
         fmt,
     },
-    super::engine::{
-        Engine,
-        Plan,
+    super::{
+        Change,
+        engine::{
+            Engine,
+            Plan,
+        },
     },
 };
 
@@ -37,6 +46,14 @@ struct Deps {
     chains: Vec<NodeId>,
     events: Vec<EventRef>,
     items: Vec<Item>,
+    needs: Vec<NodeId>,
+    recomputes: Vec<NodeId>,
+}
+
+pub(super) enum Gone {
+    Available,
+    Lost,
+    Sources(Vec<NodeId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -99,6 +116,14 @@ impl Engine<'_> {
         let mut out = d.items;
         for t in &d.chains {
             self.chain_items(t, &mut out);
+        }
+        for t in &d.needs {
+            self.need_items(t, &mut out);
+        }
+        for t in &d.recomputes {
+            if self.recomputable(t) {
+                self.need_items(t, &mut out);
+            }
         }
         for ev in &d.events {
             let m = ev.node().clone();
@@ -164,38 +189,29 @@ impl Engine<'_> {
         return out;
     }
 
-    fn chain_items(&self, t: &NodeId, out: &mut Vec<Item>) {
+    fn chain_items(&self, t: &NodeId, out: &mut Vec<Item>) -> bool {
         let w = &self.work[t];
         if self.failed.contains_key(t) {
             out.push(Item::Act(t.clone()));
-            return;
+            return false;
         }
         if !w.active() {
             out.push(Item::Plan(t.clone()));
-            return;
+            return false;
         }
         match w.plan {
             None => {
                 out.push(Item::Plan(t.clone()));
-                return;
+                return false;
             },
             Some(Plan::Clean) => { },
             Some(_) if !w.acted => {
                 out.push(Item::Act(t.clone()));
-                return;
+                return false;
             },
             Some(_) => { },
         }
-        if !self.settled_with_ephemeral(t) {
-            return;
-        }
-        let Some(cur) = self.state.current(t) else {
-            return;
-        };
-        let def = cur.def.clone();
-        for (_, r) in self.ephemeral_refs(&def) {
-            self.chain_items(&r.node, out);
-        }
+        return true;
     }
 
     pub(super) fn demand(&mut self, item: &Item) -> bool {
@@ -203,6 +219,14 @@ impl Engine<'_> {
         let d = self.deps(item);
         for t in &d.chains {
             self.demand_chain(t);
+        }
+        for t in &d.needs {
+            self.demand_need(t, item.node(), true);
+        }
+        for t in &d.recomputes {
+            if self.recomputable(t) {
+                self.demand_need(t, item.node(), false);
+            }
         }
         return self.demands != before;
     }
@@ -225,15 +249,70 @@ impl Engine<'_> {
             self.ensure_deposed(t);
             self.touch(t);
         }
-        if !self.settled_with_ephemeral(t) {
+    }
+
+    fn demand_need(&mut self, t: &NodeId, by: &NodeId, regenerate: bool) {
+        self.demand_chain(t);
+        let w = &self.work[t];
+        let settled = match w.plan {
+            None => false,
+            Some(Plan::Clean) => w.active(),
+            Some(_) => w.acted,
+        };
+        if !settled {
             return;
         }
-        let Some(cur) = self.state.current(t) else {
-            return;
-        };
-        let def = cur.def.clone();
-        for (_, r) in self.ephemeral_refs(&def) {
-            self.demand_chain(&r.node);
+        match self.gone_sources(t) {
+            Gone::Available => { },
+            Gone::Sources(sources) => {
+                for s in sources {
+                    self.demand_need(&s, by, regenerate);
+                }
+            },
+            Gone::Lost if regenerate => {
+                let w = self.work.get_mut(t).unwrap();
+                if w.acted {
+                    return;
+                }
+                w.plan = Some(Plan::Update);
+                w.changed = vec![Change {
+                    path: Path::root(),
+                    before: Some(Value::String("ephemeral outputs no longer exist".into())),
+                    after: Some(Value::String(format!("regenerated for {by}"))),
+                    sensitive: false,
+                }];
+                w.forced = false;
+                let d = w.def.descriptor.clone();
+                self.demands += 1;
+                self.log(Event::Planned(PlannedEvent {
+                    node: t.clone(),
+                    descriptor: d,
+                    plan: Intent::Update,
+                }));
+                let mut stale = BTreeSet::from([t.clone()]);
+                let mut stack = vec![t.clone()];
+                while let Some(m) = stack.pop() {
+                    let readers: Vec<NodeId> = self.work.iter().filter(|(n, rw)| {
+                        return !stale.contains(*n) && !rw.acted && rw.plan.is_some() &&
+                            !self.in_flight.contains(&Item::Act((*n).clone())) &&
+                            [&rw.def.inputs, &rw.def.provider_config, &rw.def.delete_params]
+                                .into_iter()
+                                .chain(rw.expansion.as_ref().map(|x| &x.outputs))
+                                .any(|e| e.refs().iter().any(|(_, r)| r.node == m));
+                    }).map(|(n, _)| n.clone()).collect();
+                    for r in readers {
+                        let rw = self.work.get_mut(&r).unwrap();
+                        rw.plan = None;
+                        rw.changed.clear();
+                        rw.forced = false;
+                        self.touch(&r);
+                        stale.insert(r.clone());
+                        stack.push(r);
+                    }
+                }
+                self.touch(t);
+            },
+            Gone::Lost => { },
         }
     }
 
@@ -263,7 +342,7 @@ impl Engine<'_> {
                             d.chains.push(r.node.clone());
                         }
                     } else if self.target_ephemeral(&r.node, &r.target) {
-                        d.chains.push(r.node.clone());
+                        d.recomputes.push(r.node.clone());
                     }
                 }
             },
@@ -287,6 +366,29 @@ impl Engine<'_> {
                     }
                     for root in &x.roots {
                         d.chains.push(root.clone());
+                    }
+                }
+                let updating = w.plan == Some(Plan::Update);
+                let schema = self.schema_for(&def.type_id);
+                for (p, r) in def.inputs.refs() {
+                    if self.target_ephemeral(&r.node, &r.target) && !(updating && schema.input_ephemeral(&p)) {
+                        d.needs.push(r.node.clone());
+                    }
+                }
+                let mut read = vec![&def.provider_config];
+                if let Some(x) = &w.expansion {
+                    read.push(&x.outputs);
+                }
+                for expr in read {
+                    for (_, r) in expr.refs() {
+                        if self.target_ephemeral(&r.node, &r.target) {
+                            d.needs.push(r.node.clone());
+                        }
+                    }
+                }
+                if updating && let Some(cur) = self.state.current(n) {
+                    for (_, r) in self.plain_ephemeral_refs(&cur.def) {
+                        d.needs.push(r.node);
                     }
                 }
                 for e in &def.edges {
@@ -336,18 +438,33 @@ impl Engine<'_> {
                     for (_, r) in inst.def.provider_config.refs() {
                         d.chains.push(r.node.clone());
                     }
-                    for (_, r) in self.ephemeral_refs(&inst.def) {
-                        d.chains.push(r.node);
+                    for expr in [&inst.def.delete_params, &inst.def.provider_config] {
+                        for (_, r) in expr.refs() {
+                            if self.target_ephemeral(&r.node, &r.target) {
+                                d.needs.push(r.node.clone());
+                            }
+                        }
+                    }
+                    if inst.expansion.is_none() {
+                        for (_, r) in self.plain_ephemeral_refs(&inst.def) {
+                            d.chains.push(r.node.clone());
+                            d.needs.push(r.node);
+                        }
                     }
                 }
             },
             Item::Refresh(refresh) => {
-                if let Some(inst) = self.state.nodes[&refresh.node].instance(refresh.instance) {
-                    for (_, r) in self.ephemeral_refs(&inst.def) {
-                        d.chains.push(r.node);
+                if let Some(inst) = self.state.nodes[&refresh.node].instance(refresh.instance) &&
+                    inst.expansion.is_none() {
+                    for (_, r) in self.plain_ephemeral_refs(&inst.def) {
+                        d.chains.push(r.node.clone());
+                        d.needs.push(r.node);
                     }
                     for (_, r) in inst.def.provider_config.refs() {
                         d.chains.push(r.node.clone());
+                        if self.target_ephemeral(&r.node, &r.target) {
+                            d.needs.push(r.node.clone());
+                        }
                     }
                 }
             },
@@ -399,6 +516,34 @@ impl Engine<'_> {
         return out;
     }
 
+    pub(super) fn gone_sources(&self, t: &NodeId) -> Gone {
+        let Some(cur) = self.state.current(t) else {
+            return Gone::Available;
+        };
+        if self.live.contains_key(&cur.id) {
+            return Gone::Available;
+        }
+        if let Some(x) = &cur.expansion {
+            if !self.node_has_ephemeral(t) {
+                return Gone::Available;
+            }
+            return Gone::Sources(
+                x
+                    .outputs
+                    .refs()
+                    .into_iter()
+                    .filter(|(_, r)| self.target_ephemeral(&r.node, &r.target))
+                    .map(|(_, r)| r.node.clone())
+                    .collect(),
+            );
+        }
+        let schema = self.schema_for(&cur.def.type_id);
+        if !schema.has_ephemeral_outputs() {
+            return Gone::Available;
+        }
+        return Gone::Lost;
+    }
+
     pub(super) fn is_pending(&self, item: &Item) -> bool {
         if self.failed.contains_key(item.node()) {
             return false;
@@ -431,20 +576,30 @@ impl Engine<'_> {
         };
     }
 
-    fn settled_with_ephemeral(&self, t: &NodeId) -> bool {
-        let w = &self.work[t];
-        let settled = match w.plan {
-            None => false,
-            Some(Plan::Clean) => true,
-            Some(_) => w.acted,
-        };
-        if !settled {
+    fn need_items(&self, t: &NodeId, out: &mut Vec<Item>) {
+        if !self.chain_items(t, out) {
+            return;
+        }
+        match self.gone_sources(t) {
+            Gone::Available => { },
+            Gone::Sources(sources) => {
+                for s in sources {
+                    self.need_items(&s, out);
+                }
+            },
+            Gone::Lost => out.push(Item::Act(t.clone())),
+        }
+    }
+
+    pub(super) fn recomputable(&self, t: &NodeId) -> bool {
+        if self.state.current(t).is_none() {
             return false;
         }
-        let Some(cur) = self.state.current(t) else {
-            return false;
+        return match self.gone_sources(t) {
+            Gone::Available => true,
+            Gone::Lost => false,
+            Gone::Sources(sources) => sources.iter().all(|s| self.recomputable(s)),
         };
-        return !self.live.contains_key(&cur.id) && self.node_has_ephemeral(t);
     }
 
     pub(super) fn stall_error(&self) -> Option<Stall> {

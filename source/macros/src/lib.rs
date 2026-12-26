@@ -20,13 +20,7 @@ pub fn record(attr: TokenStream, item: TokenStream) -> TokenStream {
     let members =
         match record::members(
             fields,
-            &[
-                record::Flag::Ephemeral,
-                record::Flag::Inert,
-                record::Flag::Replace,
-                record::Flag::Sensitive,
-                record::Flag::Update,
-            ],
+            &[record::Flag::Inert, record::Flag::Replace, record::Flag::Sensitive, record::Flag::Update],
             "records",
         ) {
             Ok(m) => m,
@@ -35,6 +29,7 @@ pub fn record(attr: TokenStream, item: TokenStream) -> TokenStream {
     return record::emit(&item.attrs, &item.vis, &item.ident, &members, &record::Parts {
         builder: Some((format_ident!("Build{}", item.ident), format_ident!("{}Input", item.ident))),
         clone: false,
+        created: Some(format_ident!("{}Created", item.ident)),
         refs: Some(format_ident!("{}Ref", item.ident)),
         shape: true,
     }).into();

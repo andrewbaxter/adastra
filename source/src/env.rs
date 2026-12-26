@@ -123,6 +123,7 @@ impl<T: EnvValue> Register<AsEnv> for Env<T> {
                 let raw = std::env::var(name).map_err(|_| OpError::Failed(format!("{name} is not set")))?;
                 let value = (self.parse)(name, &raw)?;
                 return Ok(Created {
+                    hold: None,
                     outputs: Value::from(serde_json::json!({
                         "value": value
                     })),
@@ -145,17 +146,6 @@ impl<T: EnvValue> Register<AsEnv> for Env<T> {
                 return Ok(());
             }
 
-            async fn fetch(&self, _ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-                if cfg!(feature = "redact-env") {
-                    return Ok(serde_json::json!({
-                        "value": {
-                            "$redacted": true
-                        }
-                    }));
-                }
-                return Ok(self.read(&instance.inputs)?.outputs.to_json().expect("serialized outputs are concrete"));
-            }
-
             async fn plan(
                 &self,
                 _ctx: &OpContext,
@@ -164,6 +154,7 @@ impl<T: EnvValue> Register<AsEnv> for Env<T> {
             ) -> Result<Created, OpError> {
                 if cfg!(feature = "redact-env") {
                     return Ok(Created {
+                        hold: None,
                         outputs: Value::Object(BTreeMap::from([("value".to_string(), Value::Redacted(None))])),
                         provider_state: Value::Null,
                     });

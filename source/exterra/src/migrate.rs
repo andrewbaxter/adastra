@@ -18,6 +18,7 @@ use {
         schema::{
             DATA_PREFIX,
             DEFAULT_REGISTRY,
+            EPHEMERAL_PREFIX,
             Maskoid,
             ProviderSource,
             ResourceDescription,
@@ -56,8 +57,8 @@ const PROVIDERS_DIR: &str = "providers";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
-    pub data: bool,
     pub index: Option<String>,
+    pub mode: Mode,
     pub module: Vec<(String, Option<String>)>,
     pub name: String,
     pub resource_type: String,
@@ -83,8 +84,12 @@ impl Address {
             i += 2 + usize::from(at.is_some());
             module.push((m, at));
         }
-        let data = name(i).as_deref() == Some("data");
-        i += usize::from(data);
+        let mode = match name(i).as_deref() {
+            Some("data") => Mode::Data,
+            Some("ephemeral") => Mode::Ephemeral,
+            _ => Mode::Managed,
+        };
+        i += usize::from(mode != Mode::Managed);
         let (Some(resource_type), Some(n)) = (name(i), name(i + 1)) else {
             return Err(bad());
         };
@@ -94,7 +99,7 @@ impl Address {
         }
         return Ok(Address {
             module: module,
-            data: data,
+            mode: mode,
             resource_type: resource_type,
             name: n,
             index: at,
@@ -102,10 +107,7 @@ impl Address {
     }
 
     pub fn type_key(&self) -> String {
-        if self.data {
-            return format!("{DATA_PREFIX}{}", self.resource_type);
-        }
-        return self.resource_type.clone();
+        return format!("{}{}", self.mode.prefix(), self.resource_type);
     }
 }
 
@@ -114,9 +116,7 @@ impl fmt::Display for Address {
         for (m, i) in &self.module {
             write!(f, "module.{m}{}.", i.as_ref().map(|i| format!("[{i}]")).unwrap_or_default())?;
         }
-        if self.data {
-            f.write_str("data.")?;
-        }
+        f.write_str(self.mode.prefix())?;
         write!(f, "{}.{}", self.resource_type, self.name)?;
         if let Some(i) = &self.index {
             write!(f, "[{i}]")?;
@@ -143,7 +143,7 @@ pub async fn adopt(
         let by_address: BTreeMap<&str, &NodeId> = addresses.iter().map(|(n, a)| (*a, n)).collect();
         let mut pending = Vec::new();
         let mut unmatched = Vec::new();
-        for inst in instances.iter().filter(|i| !i.address.data) {
+        for inst in instances.iter().filter(|i| i.address.mode == Mode::Managed) {
             let address = inst.address.to_string();
             let Some(def) =
                 by_address.get(address.as_str()).and_then(|n| graph.nodes.iter().find(|d| d.id == **n)) else {
@@ -379,7 +379,7 @@ fn found<
     if c.get("module").is_some() {
         notes.push("module blocks are not translated; migrate each module's own configuration".to_string());
     }
-    for (key, data) in [("data", true), ("resource", false)] {
+    for (key, mode) in [("data", Mode::Data), ("ephemeral", Mode::Ephemeral), ("resource", Mode::Managed)] {
         for by_type in objects(c.get(key)) {
             for (t, by_name) in by_type {
                 for (n, body) in objects(Some(by_name)).into_iter().flat_map(|m| m.iter()) {
@@ -388,7 +388,7 @@ fn found<
                     };
                     let address = Address {
                         module: Vec::new(),
-                        data: data,
+                        mode: mode,
                         resource_type: t.clone(),
                         name: n.clone(),
                         index: None,
@@ -483,8 +483,9 @@ pub fn generate(
         return (quote!(todo!(#msg)), Kind::Diverge);
     }
 
-    struct Type<'a> {
-        desc: &'a ResourceDescription,
+    struct Type {
+        applied: Maskoid,
+        desc: std::rc::Rc<ResourceDescription>,
         module: String,
         shared: Option<String>,
     }
@@ -503,7 +504,7 @@ pub fn generate(
         progress: Vec<u8>,
         providers: BTreeMap<(String, Option<String>, String), String>,
         res: Vec<Res<'a>>,
-        types: BTreeMap<String, Type<'a>>,
+        types: BTreeMap<String, Type>,
         used: Vec<bool>,
         uses: BTreeMap<String, BTreeSet<String>>,
     }
@@ -520,14 +521,14 @@ pub fn generate(
             let body = self.res[i].body;
             let what = address.to_string();
             let ty = &self.types[&address.type_key()];
-            let desc = ty.desc;
+            let desc = ty.desc.clone();
             let name = camel(&desc.resource_type);
             let scope = ty.module.clone();
             self.use_(&scope, &format!("Build{name}"));
             let provider: TokenStream = 'provider: {
                 let (local, alias) = self.res[i].provider.clone();
                 let ty = &self.types[&self.res[i].address.type_key()];
-                let desc = ty.desc;
+                let desc = ty.desc.clone();
                 let module = ty.module.clone();
                 let shared = ty.shared.clone();
                 let config = self.config.and_then(|c| {
@@ -592,11 +593,26 @@ pub fn generate(
                 } else {
                     self.render(f.maskoid, v, &hint, &scope, &field_what)?
                 };
+                let (code, kind) = if f.write_only {
+                    let t = self.rust_type(f.maskoid, &hint, &scope);
+                    let value = as_field(code, &kind, &t);
+                    (quote!({
+                        let value: :: adastra:: Field <#t > = #value;
+                        value.to_ephemeral()
+                    }), Kind::Exact(quote!(:: adastra:: Ephemeral <#t >).to_string()))
+                } else {
+                    (code, kind)
+                };
                 if f.optional {
                     let setter = format_ident!("{}", ident(&format!("set_{}", f.name), &[]));
                     optional.extend(quote!(.#setter(#code)));
                 } else {
                     let t = self.rust_type(f.maskoid, &hint, &scope);
+                    let t = if f.write_only {
+                        quote!(:: adastra:: Ephemeral <#t >)
+                    } else {
+                        t
+                    };
                     let field = format_ident!("{}", ident(f.name, &["id", "descriptor", "provider"]));
                     let value = as_field(code, &kind, &t);
                     required.extend(quote!(#field: #value,));
@@ -830,7 +846,10 @@ pub fn generate(
                             return out;
                         }
                         let (address, rest) = match root {
-                            "data" => (name_at(1).zip(name_at(2)).map(|(t, n)| format!("data.{t}.{n}")), 3),
+                            "data" | "ephemeral" => (
+                                name_at(1).zip(name_at(2)).map(|(t, n)| format!("{root}.{t}.{n}")),
+                                3,
+                            ),
                             "count" | "each" | "path" | "terraform" | "self" | "module" => (None, 0),
                             _ => (name_at(1).map(|n| format!("{root}.{n}")), 2),
                         };
@@ -842,12 +861,14 @@ pub fn generate(
                         }
                         self.emit(dep)?;
                         self.used[dep] = true;
-                        let ty = &self.types[&self.res[dep].address.type_key()];
-                        let desc = ty.desc;
+                        let applied = self.types[&self.res[dep].address.type_key()].applied.clone();
                         let var = format_ident!("{}", self.res[dep].var);
                         let mut chain = quote!(#var);
-                        let mut cur: &Maskoid = &desc.state;
+                        let mut base = quote!(:: adastra:: Refs:: base(&#var).clone());
+                        let mut through_option = false;
+                        let mut cur: &Maskoid = &applied;
                         for step in &steps[rest..] {
+                            through_option |= matches!(cur, Maskoid::Option(_));
                             cur = match (unwrap_option(cur), step) {
                                 (Maskoid::Record(r), Step::Name(k)) |
                                 (Maskoid::Record(r), Step::Index(Value::String(k))) => {
@@ -856,16 +877,23 @@ pub fn generate(
                                     };
                                     let accessor = format_ident!("{}", ident(k, &[]));
                                     chain.extend(quote!(.#accessor()));
+                                    base.extend(quote!(.key(#k)));
                                     &f.maskoid
                                 },
-                                (Maskoid::List(e) | Maskoid::Set(e), Step::Index(Value::Number(n))) => {
+                                (record @ Maskoid::Record(_), Step::Index(Value::Number(n))) if
+                                    n.as_u64() == Some(0) => {
+                                    record
+                                },
+                                (Maskoid::List(e), Step::Index(Value::Number(n))) => {
                                     let n = Literal::u64_unsuffixed(n.as_u64().unwrap_or_default());
                                     chain.extend(quote!(.get(#n)));
+                                    base.extend(quote!(.index(#n)));
                                     &e.element
                                 },
                                 (Maskoid::StringMap(e), Step::Name(k)) |
                                 (Maskoid::StringMap(e), Step::Index(Value::String(k))) => {
                                     chain.extend(quote!(.get(#k)));
+                                    base.extend(quote!(.key(#k)));
                                     &e.element
                                 },
                                 _ => return Ok(unsupported("the path does not match the schema")),
@@ -873,23 +901,38 @@ pub fn generate(
                         }
                         let t = self.rust_type(m, hint, scope);
                         let leaf = unwrap_option(cur);
-                        if matches!(
-                            leaf,
-                            Maskoid::Record(_) | Maskoid::List(_) | Maskoid::Set(_) | Maskoid::StringMap(_)
-                        ) {
-                            return Ok(
-                                (
-                                    quote!(:: adastra:: Refs:: base(&#chain).clone().to_field::<#t >()),
-                                    Kind::Exact(t.to_string()),
-                                ),
-                            );
-                        }
                         let x = self.rust_type(leaf, "", scope);
                         let optional = matches!(cur, Maskoid::Option(_));
+                        let aggregate =
+                            matches!(
+                                leaf,
+                                Maskoid::Record(_) | Maskoid::List(_) | Maskoid::Set(_) | Maskoid::StringMap(_)
+                            );
+                        let as_present = through_option || (optional && t.to_string() == x.to_string());
+                        let ephemeral = self.res[dep].address.mode == Mode::Ephemeral;
+                        if ephemeral {
+                            self
+                                .notes
+                                .push(
+                                    format!(
+                                        "{what}: {original} reads an ephemeral resource; referenced by path, so the type is not checked"
+                                    ),
+                                );
+                        }
+                        if as_present || aggregate || ephemeral {
+                            if as_present && !ephemeral {
+                                self
+                                    .notes
+                                    .push(
+                                        format!(
+                                            "{what}: {original} reads an optional attribute as present; referenced by path, so the type is not checked"
+                                        ),
+                                    );
+                            }
+                            return Ok((quote!(#base.to_field::<#t >()), Kind::Exact(t.to_string())));
+                        }
                         let option_x = quote!(Option <#x >);
-                        return Ok(if t.to_string() == x.to_string() && optional {
-                            (quote!(#chain.required()), Kind::Exact(x.to_string()))
-                        } else if t.to_string() == x.to_string() || t.to_string() == option_x.to_string() {
+                        return Ok(if t.to_string() == x.to_string() || t.to_string() == option_x.to_string() {
                             let r = if optional {
                                 option_x
                             } else {
@@ -944,7 +987,10 @@ pub fn generate(
             let mismatch = |want: &str| todo(&format!("{what}: expected {want}, Terraform has {v}"));
             return Ok(match m {
                 Maskoid::Option(e) => {
-                    if v.is_null() {
+                    let no_block =
+                        matches!(unwrap_option(&e.element), Maskoid::Record(_)) &&
+                            v.as_array().is_some_and(|a| a.is_empty());
+                    if v.is_null() || no_block {
                         let t = self.rust_type(m, hint, scope);
                         return Ok((quote!(:: adastra:: Field::<#t >:: null()), Kind::Exact(t.to_string())));
                     }
@@ -999,7 +1045,10 @@ pub fn generate(
                         _ => return Ok(mismatch("a list")),
                     };
                     let el = self.rust_type(&e.element, hint, scope);
-                    let t = quote!(Vec <#el >);
+                    let (t, build) = match m {
+                        Maskoid::Set(_) => (quote!(:: adastra:: Set <#el >), quote!(set)),
+                        _ => (quote!(Vec <#el >), quote!(list)),
+                    };
                     if items.is_empty() {
                         return Ok(
                             (
@@ -1013,7 +1062,7 @@ pub fn generate(
                         rendered.push(self.render(&e.element, item, hint, scope, &format!("{what}[{i}]"))?);
                     }
                     let codes = self.uniform(rendered, &el);
-                    (quote!(:: adastra:: Field::<#el >:: list([#(#codes), *])), Kind::Exact(t.to_string()))
+                    (quote!(:: adastra:: Field::<#el >::#build([#(#codes), *])), Kind::Exact(t.to_string()))
                 },
                 Maskoid::StringMap(e) => {
                     let Value::Object(o) = v else {
@@ -1064,9 +1113,13 @@ pub fn generate(
                     let inner = self.rust_type(&e.element, hint, scope);
                     quote!(Option <#inner >)
                 },
-                Maskoid::List(e) | Maskoid::Set(e) => {
+                Maskoid::List(e) => {
                     let inner = self.rust_type(&e.element, hint, scope);
                     quote!(Vec <#inner >)
+                },
+                Maskoid::Set(e) => {
+                    let inner = self.rust_type(&e.element, hint, scope);
+                    quote!(:: adastra:: Set <#inner >)
                 },
                 Maskoid::StringMap(e) => {
                     let inner = self.rust_type(&e.element, hint, scope);
@@ -1111,8 +1164,10 @@ pub fn generate(
         let shared =
             s.descs.first().filter(|first| s.descs.iter().all(|d| provider_json(d) == provider_json(first)));
         for d in &s.descs {
+            let d = d.for_adastra();
             types.insert(d.resource_type.clone(), Type {
-                desc: d,
+                applied: d.applied_state(),
+                desc: std::rc::Rc::new(d),
                 module: ident(&s.module, &[]),
                 shared: shared.map(|f| format!("{}Provider", camel(&f.provider_name))),
             });
@@ -1160,8 +1215,8 @@ pub fn generate(
         let mut segs: Vec<String> = f.address.module.iter().map(|(m, i)| segment(m, i)).collect();
         let leaf = if short_count[&(f.address.module.clone(), f.address.name.clone())].len() == 1 {
             f.address.name.clone()
-        } else if f.address.data {
-            format!("data.{}.{}", f.address.resource_type, f.address.name)
+        } else if f.address.mode != Mode::Managed {
+            format!("{}{}.{}", f.address.mode.prefix(), f.address.resource_type, f.address.name)
         } else {
             format!("{}.{}", f.address.resource_type, f.address.name)
         };
@@ -1300,6 +1355,23 @@ fn index_text(v: &Value) -> Option<String> {
     };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Data,
+    Ephemeral,
+    Managed,
+}
+
+impl Mode {
+    fn prefix(self) -> &'static str {
+        return match self {
+            Mode::Data => DATA_PREFIX,
+            Mode::Ephemeral => EPHEMERAL_PREFIX,
+            Mode::Managed => "",
+        };
+    }
+}
+
 fn objects(v: Option<&Value>) -> Vec<&Map<String, Value>> {
     return match v {
         Some(Value::Object(m)) => vec![m],
@@ -1383,7 +1455,10 @@ pub fn read_state(v: &Value) -> Result<Vec<TfInstance>, SchemaError> {
                 out.push(TfInstance {
                     address: Address {
                         module: module.clone(),
-                        data: text("mode")? == "data",
+                        mode: match text("mode")?.as_str() {
+                            "data" => Mode::Data,
+                            _ => Mode::Managed,
+                        },
                         resource_type: text("type")?,
                         name: text("name")?,
                         index: inst.get("index_key").and_then(index_text),

@@ -433,6 +433,7 @@ async fn dry_run_waits_for_ordered_completions_before_launching_more() {
                     );
             }
             return Ok(Created {
+                hold: None,
                 outputs: json!({
                     "id": ctx.node.to_string()
                 }).into(),

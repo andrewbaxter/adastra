@@ -6,6 +6,7 @@ use {
         },
         migrate::{
             Address,
+            Mode,
             Step,
             providers,
             read_state,
@@ -137,7 +138,7 @@ fn configuration_references_become_typed_refs_and_the_rest_todos() {
     assert!(code.contains(".set_size_gb(10i64)"), "{code}");
     assert!(has(code, ".set_type(::adastra::Field::<Option<String>>::env(&mut graph, \"TF_VAR_token\"))"), "{code}");
     assert!(has(code, "registry.register(::adastra::Env::<Option<String>>::new())?;"), "{code}");
-    assert!(has(code, "(\"id\", db.id().required())"), "{code}");
+    assert!(has(code, "(\"id\", db.id())"), "{code}");
     assert!(code.contains("::exterra_adastra::import!(pub fake);\n"), "{code}");
     assert!(!g.build.contains("download"), "{}", g.build);
     assert!(
@@ -308,7 +309,7 @@ fn state_values_become_literals_without_secrets_or_empty_defaults() {
     assert!(
         has(
             code,
-            ".set_password(::adastra::Field::<Option<String>>::env(&mut graph, \"FAKE_DB_INSTANCE_DB_PASSWORD\"))"
+            ".set_password({ let value: ::adastra::Field<Option<String>> = ::adastra::Field::<Option<String>>::env(&mut graph, \"FAKE_DB_INSTANCE_DB_PASSWORD\"); value.to_ephemeral() })"
         ),
         "{code}"
     );
@@ -350,11 +351,14 @@ fn traversals_and_addresses_parse() {
     assert_eq!(traversal("a.b + 1"), None);
     let a = Address::parse("module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]").unwrap();
     assert_eq!(a.module, vec![("net".to_string(), Some("\"eu\"".to_string())), ("inner".to_string(), None)]);
-    assert!(a.data);
+    assert_eq!(a.mode, Mode::Data);
     assert_eq!(a.type_key(), "data.fake_db_instance");
     assert_eq!(a.name, "main");
     assert_eq!(a.index.as_deref(), Some("2"));
     assert_eq!(a.to_string(), "module.net[\"eu\"].module.inner.data.fake_db_instance.main[2]");
+    let e = Address::parse("ephemeral.fake_db_instance.main").unwrap();
+    assert_eq!((e.mode, e.type_key()), (Mode::Ephemeral, "ephemeral.fake_db_instance".to_string()));
+    assert_eq!(e.to_string(), "ephemeral.fake_db_instance.main");
     assert!(Address::parse("fake_db_instance").is_err());
     assert!(Address::parse("fake_db_instance.a.b").is_err());
 }

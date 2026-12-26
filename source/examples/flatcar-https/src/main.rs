@@ -92,6 +92,7 @@ mod tests {
                 "data": "x.authorize.goog."
             }]);
             return Ok(Created {
+                hold: None,
                 outputs: Value::from(outputs),
                 provider_state: Value::Null,
             });
@@ -120,6 +121,7 @@ mod tests {
                 outputs[k] = v.clone();
             }
             return Ok(Created {
+                hold: None,
                 outputs: Value::from(outputs),
                 provider_state: Value::Null,
             });
@@ -290,7 +292,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .build()
         .set_project(DNS_PROJECT)
         .set_ttl(300.0)
-        .set_rrdatas(Field::list([address.address().required()]))
+        .set_rrdatas(Field::list([address.address()]))
         .add(&mut graph);
     let authorization = BuildGoogleCertificateManagerDnsAuthorization {
         id: NodeId::new("b0621a5d-2803-4435-99a5-c9183559f031"),
@@ -323,14 +325,10 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .build()
             .set_project(certificates.clone())
             .set_managed(
-                Field::list(
-                    [
-                        BuildGoogleCertificateManagerCertificateInputsManaged {}
-                            .build()
-                            .set_domains(Field::list([DOMAIN]))
-                            .set_dns_authorizations(Field::list([authorization.id().required()])),
-                    ],
-                ),
+                BuildGoogleCertificateManagerCertificateInputsManaged {}
+                    .build()
+                    .set_domains(Field::list([DOMAIN]))
+                    .set_dns_authorizations(Field::list([authorization.id()])),
             )
             .add(&mut graph);
     let map = BuildGoogleCertificateManagerCertificateMap {
@@ -343,7 +341,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         id: NodeId::new("208a2c7c-5be5-4176-ac2e-70f2848310d9"),
         descriptor: "certificate map entry for the domain".into(),
         provider: provider.clone(),
-        certificates: Field::list([certificate.id().required()]),
+        certificates: Field::list([certificate.id()]),
         map: map.name(),
         name: "hello".into(),
     }.build().set_project(certificates).set_hostname(DOMAIN).add(&mut graph);
@@ -351,7 +349,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     graph.add(BuildCertificateMapUri {
         id: map_uri_id.clone(),
         descriptor: "certificate map URI for the proxy".into(),
-        map_id: map.id().required(),
+        map_id: map.id(),
     }.build());
     let map_uri = CertificateMapUriRef::of(map_uri_id);
     BuildGoogleComputeFirewall {
@@ -363,10 +361,10 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     }
         .build()
         .set_project(compute.clone())
-        .set_source_ranges(Field::list(["130.211.0.0/22", "35.191.0.0/16"]))
-        .set_target_tags(Field::list(["hello"]))
+        .set_source_ranges(Field::set(["130.211.0.0/22", "35.191.0.0/16"]))
+        .set_target_tags(Field::set(["hello"]))
         .set_allow(
-            Field::list(
+            Field::set(
                 [
                     BuildGoogleComputeFirewallInputsAllow { protocol: "tcp".into() }
                         .build()
@@ -380,21 +378,12 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             id: id::instance(),
             descriptor: "Flatcar VM running the container".into(),
             provider: provider.clone(),
-            boot_disk: Field::list(
-                [
-                    BuildGoogleComputeInstanceInputsBootDisk {}
-                        .build()
-                        .set_initialize_params(
-                            Field::list(
-                                [
-                                    BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}
-                                        .build()
-                                        .set_image(image),
-                                ],
-                            ),
-                        ),
-                ],
-            ),
+            boot_disk: BuildGoogleComputeInstanceInputsBootDisk {}
+                .build()
+                .set_initialize_params(
+                    BuildGoogleComputeInstanceInputsBootDiskInitializeParams {}.build().set_image(image),
+                )
+                .into(),
             machine_type: "e2-small".into(),
             name: format!("hello-{machine}").into(),
             network_interface: Field::list(
@@ -411,7 +400,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .build()
             .set_project(compute.clone())
             .set_zone(ZONE)
-            .set_tags(Field::list(["hello"]))
+            .set_tags(Field::set(["hello"]))
             .set_metadata(Field::map([("user-data", ignition.as_str())]))
             .previous_delete_after(EventRef::Node(id::instance()))
             .add(&mut graph);
@@ -424,7 +413,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .build()
         .set_project(compute.clone())
         .set_zone(ZONE)
-        .set_instances(Field::list([instance.self_link().required()]))
+        .set_instances(Field::set([instance.self_link()]))
         .set_named_port(Field::list([BuildGoogleComputeInstanceGroupInputsNamedPort {
             name: "http".into(),
             port: 80.0.into(),
@@ -439,9 +428,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         }
             .build()
             .set_project(compute.clone())
-            .set_http_health_check(
-                Field::list([BuildGoogleComputeHealthCheckInputsHttpHealthCheck {}.build().set_port(80.0)]),
-            )
+            .set_http_health_check(BuildGoogleComputeHealthCheckInputsHttpHealthCheck {}.build().set_port(80.0))
             .add(&mut graph);
     let backend =
         BuildGoogleComputeBackendService {
@@ -456,11 +443,9 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .set_protocol("HTTP")
             .set_port_name("http")
             .set_connection_draining_timeout_sec(10.0)
-            .set_health_checks(Field::list([health_check.id().required()]))
+            .set_health_checks(Field::set([health_check.id()]))
             .set_backend(
-                Field::list(
-                    [BuildGoogleComputeBackendServiceInputsBackend { group: group.self_link().required() }.build()],
-                ),
+                Field::set([BuildGoogleComputeBackendServiceInputsBackend { group: group.self_link() }.build()]),
             )
             .add(&mut graph);
     let url_map = BuildGoogleComputeUrlMap {
@@ -474,7 +459,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         descriptor: "HTTPS target proxy".into(),
         provider: provider.clone(),
         name: "hello".into(),
-        url_map: url_map.id().required(),
+        url_map: url_map.id(),
     }.build().set_project(compute.clone()).set_certificate_map(map_uri.uri()).add(&mut graph);
     BuildGoogleComputeGlobalForwardingRule {
         id: NodeId::new("a7d4b734-6300-4bce-bcaf-67c11a401fec"),
@@ -487,7 +472,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .set_load_balancing_scheme("EXTERNAL_MANAGED")
         .set_ip_address(address.address())
         .set_port_range("443")
-        .set_target(proxy.id().required())
+        .set_target(proxy.id())
         .add(&mut graph);
     return Ok(graph);
 }

@@ -17,6 +17,7 @@ use crate::{
         StartedEvent,
     },
     resource::{
+        Kind,
         OpContext,
         Registry,
     },
@@ -68,8 +69,9 @@ pub async fn import_with(
         if state.current(node).is_some() {
             break 'run Err(ApplyError::Invalid(format!("cannot import {node}: it has a current instance")));
         }
-        let ty = match registry.get(&def.type_id) {
-            Ok(t) => t,
+        let ty = match registry.kind(&def.type_id) {
+            Ok(Kind::Resource(r)) => r.as_ref(),
+            Ok(Kind::Expander(_)) => break 'run Err(ApplyError::NotAResource(def.type_id.clone())),
             Err(e) => break 'run Err(e),
         };
 

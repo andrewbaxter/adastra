@@ -44,6 +44,8 @@ use {
 macro_rules! element_shape{
     ($($t: ty), *) => {
         $(impl < T: Shape > Shape for $t {
+            const EPHEMERAL: bool = T::EPHEMERAL;
+
             fn input_schema(prefix: &Pattern, schema: &mut Schema) {
                 T::input_schema(&prefix.join(PatSeg::Any), schema);
             }
@@ -65,6 +67,7 @@ macro_rules! leaf_shape{
 macro_rules! tuple_shape{
     ($(($($t: ident: $i: tt), +)), *) => {
         $(impl < $($t: Shape), + > Shape for($($t,) +) {
+            const EPHEMERAL: bool = false $(|| $t:: EPHEMERAL) +;
             fn input_schema(prefix: & Pattern, schema: & mut Schema) {
                 $($t:: input_schema(& prefix.join(PatSeg:: Index($i)), schema);) +
             }
@@ -108,12 +111,12 @@ impl<E: Expander> DynExpander for E {
 pub(crate) trait DynResourceType: Send + Sync {
     fn create<'a>(&'a self, ctx: &'a OpContext, inputs: &'a Json) -> OpFuture<'a, Created>;
     fn delete<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView, params: &'a Json) -> OpFuture<'a, ()>;
-    fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json>;
     fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed>;
     fn plan<
         'a,
     >(&'a self, ctx: &'a OpContext, prior: Option<&'a Prior>, inputs: &'a Value) -> OpFuture<'a, Created>;
     fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>>;
+    fn release<'a>(&'a self, ctx: &'a OpContext, hold: &'a Json) -> OpFuture<'a, ()>;
     fn schema(&self) -> Schema;
     fn update<
         'a,
@@ -129,10 +132,6 @@ impl<R: ResourceType> DynResourceType for R {
         return Box::pin(ResourceType::delete(self, ctx, instance, params));
     }
 
-    fn fetch<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Json> {
-        return Box::pin(ResourceType::fetch(self, ctx, instance));
-    }
-
     fn import<'a>(&'a self, ctx: &'a OpContext, id: &'a Json) -> OpFuture<'a, Observed> {
         return Box::pin(ResourceType::import(self, ctx, id));
     }
@@ -145,6 +144,10 @@ impl<R: ResourceType> DynResourceType for R {
 
     fn refresh<'a>(&'a self, ctx: &'a OpContext, instance: &'a InstanceView) -> OpFuture<'a, Option<Observed>> {
         return Box::pin(ResourceType::refresh(self, ctx, instance));
+    }
+
+    fn release<'a>(&'a self, ctx: &'a OpContext, hold: &'a Json) -> OpFuture<'a, ()> {
+        return Box::pin(ResourceType::release(self, ctx, hold));
     }
 
     fn schema(&self) -> Schema {
@@ -182,16 +185,6 @@ pub trait ResourceType: Send + Sync + 'static {
         params: &Json,
     ) -> impl Future<Output = Result<(), OpError>> + Send;
 
-    fn fetch(
-        &self,
-        _ctx: &OpContext,
-        instance: &InstanceView,
-    ) -> impl Future<Output = Result<Json, OpError>> + Send {
-        return async move {
-            return Ok(instance.outputs.clone());
-        };
-    }
-
     fn import(&self, _ctx: &OpContext, _id: &Json) -> impl Future<Output = Result<Observed, OpError>> + Send {
         return async move {
             return Err(OpError::Unsupported("type does not support import".into()));
@@ -208,6 +201,7 @@ pub trait ResourceType: Send + Sync + 'static {
             return match (prior, inputs.to_json()) {
                 (None, Some(json)) => self.create(ctx, &json).await,
                 (None, None) => Ok(Created {
+                    hold: None,
                     outputs: Value::Unknown,
                     provider_state: Value::Null,
                 }),
@@ -221,6 +215,7 @@ pub trait ResourceType: Send + Sync + 'static {
                             }
                         }
                         Ok(Created {
+                            hold: None,
                             outputs: outputs,
                             provider_state: p.provider_state.clone(),
                         })
@@ -243,6 +238,12 @@ pub trait ResourceType: Send + Sync + 'static {
             }));
         };
     }
+
+    fn release(&self, _ctx: &OpContext, _hold: &Json) -> impl Future<Output = Result<(), OpError>> + Send {
+        return async move {
+            return Ok(());
+        };
+    }
     fn schema(&self) -> Schema;
     fn update(
         &self,
@@ -253,12 +254,16 @@ pub trait ResourceType: Send + Sync + 'static {
 }
 
 pub trait Shape {
+    const EPHEMERAL: bool = false;
+
     fn input_schema(_prefix: &Pattern, _schema: &mut Schema) { }
 
     fn output_schema(_prefix: &Pattern, _schema: &mut Schema) { }
 }
 
 impl<T: Shape> Shape for Box<T> {
+    const EPHEMERAL: bool = T::EPHEMERAL;
+
     fn input_schema(prefix: &Pattern, schema: &mut Schema) {
         T::input_schema(prefix, schema);
     }
@@ -269,6 +274,8 @@ impl<T: Shape> Shape for Box<T> {
 }
 
 impl<T: Shape> Shape for Option<T> {
+    const EPHEMERAL: bool = T::EPHEMERAL;
+
     fn input_schema(prefix: &Pattern, schema: &mut Schema) {
         T::input_schema(prefix, schema);
     }
@@ -281,6 +288,7 @@ impl<T: Shape> Shape for Option<T> {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Created {
+    pub hold: Option<Json>,
     pub outputs: Value,
     pub provider_state: Value,
 }
@@ -311,6 +319,8 @@ pub struct InputAttrs {
     #[serde(deserialize_with = "crate::value::present")]
     pub policy: Option<ChangePolicy>,
     pub sensitive: bool,
+    #[serde(default)]
+    pub unordered: bool,
 }
 
 #[doc(hidden)]
@@ -392,16 +402,32 @@ impl Registry {
         return self.types.contains_key(type_id);
     }
 
-    pub(crate) fn get(&self, type_id: &TypeId) -> Result<&dyn DynResourceType, ApplyError> {
-        return match self.kind(type_id)? {
-            Kind::Resource(r) => Ok(r.as_ref()),
-            Kind::Expander(_) => Err(ApplyError::NotAResource(type_id.clone())),
-        };
-    }
-
     pub(crate) fn insert(&mut self, type_id: TypeId, entry: Entry) -> Result<(), ApplyError> {
         if self.types.contains_key(&type_id) {
             return Err(ApplyError::DuplicateType(type_id));
+        }
+        let schema = match &entry {
+            Entry::Resource(r) => r.schema(),
+            Entry::Expander(e) => e.schema(),
+        };
+        let inputs = schema.inputs.iter().filter(|(_, a)| a.ephemeral).map(|(p, _)| ("input", p));
+        let outputs = schema.outputs.iter().filter(|(_, a)| a.ephemeral).map(|(p, _)| ("output", p));
+        let ephemeral: Vec<(&str, &Pattern)> = inputs.chain(outputs).collect();
+        for (side, outer) in &ephemeral {
+            for (other, inner) in &ephemeral {
+                let overlaps = outer.0.iter().zip(&inner.0).all(|(a, b)| {
+                    return *a == PatSeg::Any || *b == PatSeg::Any || a == b;
+                });
+                if side == other && outer.0.len() < inner.0.len() && overlaps {
+                    return Err(
+                        ApplyError::Invalid(
+                            format!(
+                                "{type_id}: ephemeral {side} `{inner}` is inside ephemeral {side} `{outer}`, which already covers everything within it"
+                            ),
+                        ),
+                    );
+                }
+            }
         }
         self.types.insert(type_id, entry);
         return Ok(());
@@ -474,6 +500,12 @@ impl Schema {
         return self;
     }
 
+    pub(crate) fn input_ephemeral(&self, path: &Path) -> bool {
+        return self.inputs.iter().any(|(p, a)| {
+            return a.ephemeral && p.len() <= path.0.len() && p.covers(&Path(path.0[..p.len()].to_vec()));
+        });
+    }
+
     pub(crate) fn input_policy(
         &self,
         node: &NodeId,
@@ -504,6 +536,10 @@ impl Schema {
     pub fn input_sensitive(&self, path: &Path, overrides: &[FieldOverride]) -> bool {
         return overrides.iter().any(|o| o.sensitive == Some(true) && o.path.covers(path)) ||
             self.inputs.iter().any(|(p, a)| a.sensitive && p.covers(path));
+    }
+
+    pub(crate) fn input_unordered(&self, path: &Path) -> bool {
+        return self.inputs.iter().any(|(p, a)| a.unordered && p.len() == path.0.len() && p.covers(path));
     }
 
     pub fn new() -> Schema {
@@ -553,5 +589,14 @@ impl Schema {
 
     pub(crate) fn target_sensitive(&self, target: &Target) -> bool {
         return target.output().is_some_and(|p| self.output_sensitive(p));
+    }
+
+    #[doc(hidden)]
+    pub fn unordered_input(mut self, pattern: impl Into<Pattern>) -> Schema {
+        self.inputs.push((pattern.into(), InputAttrs {
+            unordered: true,
+            ..Default::default()
+        }));
+        return self;
     }
 }

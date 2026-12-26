@@ -49,6 +49,7 @@ pub(crate) fn emit(
     desc: &ResourceDescription,
     shared_provider: Option<&str>,
 ) -> Result<Vec<TokenStream>, SchemaError> {
+    let desc = &desc.for_adastra();
     let type_id = desc.type_id().to_string();
     let base = camel(&desc.resource_type);
     let name = format_ident!("{base}");
@@ -57,17 +58,18 @@ pub(crate) fn emit(
     let outputs_name = format!("{base}Outputs");
     let build_name = format_ident!("Build{base}");
     let ref_name = format_ident!("{base}Ref");
+    let state = desc.applied_state();
     let mut e = Emitter {
         out: Vec::new(),
         nested: Vec::new(),
     };
     if shared_provider.is_none() {
-        e.record(&provider_name.to_string(), "", &desc.provider, true, false)?;
+        e.record(&provider_name.to_string(), "", &desc.provider, true)?;
         e.drain_nested()?;
     }
     let params = e.members(&desc.params, &format!("{base}Inputs"), true)?;
     e.drain_nested()?;
-    e.record(&outputs_name, &format!("{base}Ref"), &desc.state, false, desc.is_data_source())?;
+    e.record(&outputs_name, &format!("{base}Ref"), &state, false)?;
     e.drain_nested()?;
     let reserved = ["id", "descriptor", "provider"];
     let required: Vec<&Member> = params.iter().filter(|m| !m.optional).collect();
@@ -156,7 +158,7 @@ impl<'a> Emitter<'a> {
     fn drain_nested(&mut self) -> Result<(), SchemaError> {
         while let Some(r) = self.nested.pop() {
             let refs = format!("{}Ref", r.name);
-            self.record(&r.name, &refs, r.maskoid, r.input, false)?;
+            self.record(&r.name, &refs, r.maskoid, r.input)?;
         }
         return Ok(());
     }
@@ -221,28 +223,48 @@ impl<'a> Emitter<'a> {
             }
             members.push(Member {
                 key: f.name.to_string(),
-                ty: self.rust_type(f.maskoid, &hint, input)?,
+                ty: {
+                    let ty = self.rust_type(f.maskoid, &hint, input)?;
+                    if (input && f.write_only) || (!input && f.ephemeral) {
+                        quote!(:: adastra:: Ephemeral <#ty >)
+                    } else {
+                        ty
+                    }
+                },
                 ref_ty: if input {
                     TokenStream::new()
+                } else if f.ephemeral {
+                    let ty = self.rust_type(f.maskoid, &hint, false)?;
+                    quote!(:: adastra:: Field <:: adastra:: Ephemeral <#ty >>)
                 } else {
-                    self.ref_type(f.maskoid, &hint, false)?
+                    match f.maskoid {
+                        Maskoid::List(e) => {
+                            let inner = self.rust_type(&e.element, &hint, false)?;
+                            quote!(:: adastra:: ListRef <#inner >)
+                        },
+                        Maskoid::StringMap(e) => {
+                            let inner = self.rust_type(&e.element, &hint, false)?;
+                            quote!(:: adastra:: MapRef <#inner >)
+                        },
+                        Maskoid::Record(_) => {
+                            let name = format_ident!("{}Ref", self.rust_type(f.maskoid, &hint, false)?.to_string());
+                            quote!(#name)
+                        },
+                        _ => {
+                            let inner = self.rust_type(f.maskoid, &hint, false)?;
+                            quote!(:: adastra:: Field <#inner >)
+                        },
+                    }
                 },
                 docs: docs,
                 optional: f.optional,
-                sensitive: f.sensitive || f.write_only,
+                sensitive: f.sensitive,
             });
         }
         return Ok(members);
     }
 
-    fn record(
-        &mut self,
-        name: &str,
-        refs: &str,
-        maskoid: &'a Maskoid,
-        input: bool,
-        ephemeral: bool,
-    ) -> Result<(), SchemaError> {
+    fn record(&mut self, name: &str, refs: &str, maskoid: &'a Maskoid, input: bool) -> Result<(), SchemaError> {
         let members = self.members(maskoid, name, input)?;
         let name_str = name;
         let name = format_ident!("{name}");
@@ -291,16 +313,18 @@ impl<'a> Emitter<'a> {
                         schema.inputs.push((path.clone(), ::adastra::InputAttrs {
                             ephemeral: false,
                             policy: None,
-                            sensitive: true
+                            sensitive: true,
+                            unordered: false
                         }));
                     )
                 }
-                if !input && (m.sensitive || ephemeral) {
-                    let sensitive = m.sensitive;
-                    return quote!(schema.outputs.push((path.clone(), :: adastra:: OutputAttrs {
-                        ephemeral: #ephemeral,
-                        sensitive: #sensitive
-                    }));)
+                if !input && m.sensitive {
+                    return quote!(
+                        schema.outputs.push((path.clone(), ::adastra::OutputAttrs {
+                            ephemeral: false,
+                            sensitive: true
+                        }));
+                    )
                 }
                 return TokenStream::new();
             }).collect();
@@ -403,13 +427,7 @@ impl<'a> Emitter<'a> {
                 }
                 impl:: adastra:: Referable for #name {
                     type Ref = #refs;
-                    type OptionRef = #refs;
                     fn reference(base: :: adastra:: RefBase) -> #refs {
-                        #refs {
-                            base
-                        }
-                    }
-                    fn option_reference(base: :: adastra:: RefBase) -> #refs {
                         #refs {
                             base
                         }
@@ -426,32 +444,6 @@ impl<'a> Emitter<'a> {
         return Ok(());
     }
 
-    fn ref_type(&mut self, maskoid: &'a Maskoid, hint: &str, optional: bool) -> Result<TokenStream, SchemaError> {
-        return Ok(match maskoid {
-            Maskoid::Option(e) => self.ref_type(&e.element, hint, true)?,
-            Maskoid::List(e) | Maskoid::Set(e) => {
-                let inner = self.rust_type(&e.element, hint, false)?;
-                quote!(:: adastra:: ListRef <#inner >)
-            },
-            Maskoid::StringMap(e) => {
-                let inner = self.rust_type(&e.element, hint, false)?;
-                quote!(:: adastra:: MapRef <#inner >)
-            },
-            Maskoid::Record(_) => {
-                let name = format_ident!("{}Ref", self.rust_type(maskoid, hint, false)?.to_string());
-                quote!(#name)
-            },
-            _ if optional => {
-                let inner = self.rust_type(maskoid, hint, false)?;
-                quote!(:: adastra:: Field < Option <#inner >>)
-            },
-            _ => {
-                let inner = self.rust_type(maskoid, hint, false)?;
-                quote!(:: adastra:: Field <#inner >)
-            },
-        });
-    }
-
     fn rust_type(&mut self, maskoid: &'a Maskoid, hint: &str, input: bool) -> Result<TokenStream, SchemaError> {
         return Ok(match maskoid {
             Maskoid::Any(_) => quote!(::adastra::Json),
@@ -464,9 +456,13 @@ impl<'a> Emitter<'a> {
                 let inner = self.rust_type(&e.element, hint, input)?;
                 quote!(Option <#inner >)
             },
-            Maskoid::List(e) | Maskoid::Set(e) => {
+            Maskoid::List(e) => {
                 let inner = self.rust_type(&e.element, hint, input)?;
                 quote!(Vec <#inner >)
+            },
+            Maskoid::Set(e) => {
+                let inner = self.rust_type(&e.element, hint, input)?;
+                quote!(:: adastra:: Set <#inner >)
             },
             Maskoid::StringMap(e) => {
                 let inner = self.rust_type(&e.element, hint, input)?;
@@ -687,7 +683,8 @@ pub fn generate_all(descs: &[Described], provider: Fields) -> Result<String, Sch
             out: Vec::new(),
             nested: Vec::new(),
         };
-        e.record(&provider, "", &first.provider, true, false)?;
+        let first = first.for_adastra();
+        e.record(&provider, "", &first.provider, true)?;
         e.drain_nested()?;
         out.extend(e.out);
         shared = Some(provider);

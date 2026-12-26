@@ -22,7 +22,6 @@ pub struct Cloud {
     pub diffs: Mutex<Vec<String>>,
     pub drift: Mutex<Vec<(String, Json)>>,
     pub fail: Mutex<Vec<String>>,
-    pub fetches: AtomicU64,
     pub force_replace: Mutex<Vec<String>>,
     pub gone: Mutex<Vec<String>>,
     pub hold: Mutex<Option<(String, Arc<AtomicBool>)>>,
@@ -175,6 +174,7 @@ impl ResourceType for Mock {
                 outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
+                hold: None,
                 outputs: outputs,
                 provider_state: Value::Null,
             });
@@ -193,6 +193,7 @@ impl ResourceType for Mock {
             outputs["token"] = json!(format!("tok-{n}-0"));
         }
         let created = Created {
+            hold: None,
             outputs: outputs.into(),
             provider_state: json!({
                 "serial": n
@@ -215,14 +216,6 @@ impl ResourceType for Mock {
         };
         self.cloud.log(format!("delete {id}{shown}"));
         return Ok(());
-    }
-
-    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        let n = self.cloud.fetches.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cloud.log(format!("fetch {}", ctx.node));
-        let mut outputs = instance.outputs.clone();
-        outputs["token"] = json!(format!("tok-refetched-{n}"));
-        return Ok(outputs);
     }
 
     async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {
@@ -285,6 +278,7 @@ impl ResourceType for Mock {
                 outputs["token"] = Value::Unknown;
             }
             return Ok(Created {
+                hold: None,
                 outputs: outputs,
                 provider_state: instance.provider_state.clone().into(),
             });
@@ -303,7 +297,12 @@ impl ResourceType for Mock {
         let mut outputs = inputs.clone();
         outputs.as_object_mut().map(|m| m.remove("token"));
         outputs["id"] = instance.outputs["id"].clone();
+        if self.schema.has_ephemeral_outputs() {
+            let n = self.cloud.counter.fetch_add(1, Ordering::SeqCst) + 1;
+            outputs["token"] = json!(format!("tok-{n}-u"));
+        }
         let created = Created {
+            hold: None,
             outputs: outputs.into(),
             provider_state: instance.provider_state.clone().into(),
         };
@@ -322,6 +321,18 @@ pub fn registry(cloud: &Arc<Cloud>) -> Registry {
             Mock::new(
                 cloud,
                 Schema::new().input(Pattern::root(), ChangePolicy::Replace).input("size", ChangePolicy::Update),
+            ),
+        )
+        .unwrap();
+    reg
+        .register_untyped(
+            TypeId::new("keyed"),
+            Mock::new(
+                cloud,
+                Schema::new()
+                    .input(Pattern::root(), ChangePolicy::Replace)
+                    .input("size", ChangePolicy::Update)
+                    .ephemeral_input("token"),
             ),
         )
         .unwrap();

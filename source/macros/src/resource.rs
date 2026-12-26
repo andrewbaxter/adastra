@@ -42,7 +42,7 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
         }
         &["create"]
     } else {
-        &["create", "delete", "fetch", "import", "refresh", "update"]
+        &["create", "delete", "import", "refresh", "update"]
     };
     if input.stateless {
         if expander {
@@ -86,7 +86,7 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
         let mut inputs =
             record::members(
                 &inputs_sec.fields,
-                &[Flag::Ephemeral, Flag::Inert, Flag::Replace, Flag::Sensitive, Flag::Update],
+                &[Flag::Inert, Flag::Replace, Flag::Sensitive, Flag::Update],
                 "inputs",
             )?;
         for m in &mut inputs {
@@ -106,7 +106,7 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
         }
         inputs
     };
-    let outputs = record::members(&outputs_sec.fields, &[Flag::Ephemeral, Flag::Sensitive], "outputs")?;
+    let outputs = record::members(&outputs_sec.fields, &[Flag::Sensitive], "outputs")?;
     let delete_params = match input.sections.get("delete_params") {
         Some((_, sec)) => Some((sec, record::members(&sec.fields, &[Flag::Sensitive], "delete parameters")?)),
         None => None,
@@ -153,19 +153,21 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
     }
     local.extend(record::emit(&inputs_sec.attrs, vis, &inputs_ty, &inputs, &Parts {
         builder: None,
+        created: None,
         clone: true,
         refs: None,
         shape: true,
     }));
     public.extend(record::emit(&outputs_sec.attrs, vis, &outputs_ty, &outputs, &Parts {
         builder: None,
+        created: None,
         clone: true,
         refs: Some(refs_ty.clone()),
         shape: true,
     }));
     {
         let defs = outputs.iter().map(|m| {
-            let (i, t) = (&m.ident, &m.ty);
+            let (i, t) = (&m.ident, record::strip_ephemeral(&m.ty));
             return quote!(#vis #i: :: adastra:: Field < #t >,);
         });
         let sets = outputs.iter().map(|m| {
@@ -190,6 +192,7 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
         local.extend(record::emit(&sec.attrs, vis, &state_name, &members, &Parts {
             builder: None,
             clone: true,
+            created: None,
             refs: None,
             shape: false,
         }));
@@ -229,6 +232,7 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
         local.extend(record::emit(&sec.attrs, vis, &delete_name, members, &Parts {
             builder: None,
             clone: false,
+            created: None,
             refs: None,
             shape: false,
         }));
@@ -361,7 +365,6 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
                     quote!(:: adastra:: TypedCreated < Self >),
                 ),
                 "delete" => (quote!(#p0: #ctx, #p1: #instance, #p2: &#delete_ty), quote!(())),
-                "fetch" => (quote!(#p0: #ctx, #p1: #instance), quote!(#outputs_ty)),
                 "refresh" => (
                     quote!(#p0: #ctx, #p1: #instance),
                     quote!(:: core:: option:: Option <:: adastra:: TypedObserved < Self >>),
@@ -392,11 +395,6 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
                     _instance: #instance,
                     _params: &:: adastra:: Empty
                 ) -> :: core:: result:: Result <(),
-                :: adastra:: OpError > #unreached async fn fetch(
-                    &self,
-                    _ctx: #ctx,
-                    _instance: #instance
-                ) -> :: core:: result:: Result < #outputs_ty,
                 :: adastra:: OpError > #unreached async fn refresh(
                     &self,
                     _ctx: #ctx,
@@ -482,7 +480,6 @@ impl Parse for Input {
                         ("create", 2),
                         ("delete", 3),
                         ("expand", 2),
-                        ("fetch", 2),
                         ("import", 2),
                         ("refresh", 2),
                         ("update", 3),

@@ -61,11 +61,6 @@ pub trait Resource: Send + Sync + Sized + 'static {
         instance: &TypedInstance<Self>,
         params: &Self::DeleteParams,
     ) -> impl Future<Output = Result<(), OpError>> + Send;
-    fn fetch(
-        &self,
-        ctx: &OpContext,
-        instance: &TypedInstance<Self>,
-    ) -> impl Future<Output = Result<Self::Outputs, OpError>> + Send;
     fn import(
         &self,
         ctx: &OpContext,
@@ -120,6 +115,7 @@ impl<R: Resource> Typed<R> {
         let provider_state = Self::planned("provider state", c.provider_state)?;
         if dry {
             return Ok(Created {
+                hold: None,
                 outputs: outputs,
                 provider_state: provider_state,
             });
@@ -132,6 +128,7 @@ impl<R: Resource> Typed<R> {
         let outputs: R::Outputs = Self::decode("outputs", &outputs)?;
         let provider_state: R::ProviderState = Self::decode("provider state", &provider_state)?;
         return Ok(Created {
+            hold: None,
             outputs: Value::from(Self::encode("outputs", &outputs)?),
             provider_state: Value::from(Self::encode("provider state", &provider_state)?),
         });
@@ -202,19 +199,6 @@ impl<R: Resource> ResourceType for Typed<R> {
         let instance = Self::instance(instance)?;
         let params = Self::decode("delete parameters", params)?;
         return self.inner.delete(ctx, &instance, &params).await;
-    }
-
-    async fn fetch(&self, ctx: &OpContext, instance: &InstanceView) -> Result<Json, OpError> {
-        if R::STATELESS {
-            let inputs = Self::decode("stored inputs", &instance.inputs)?;
-            let created = Self::planned("outputs", self.inner.create(ctx, &inputs).await?.outputs)?;
-            let Some(outputs) = created.to_json() else {
-                return Err(OpError::Failed(format!("{}: outputs are unknown", R::TYPE_ID)));
-            };
-            return Self::encode("outputs", &Self::decode::<R::Outputs>("outputs", &outputs)?);
-        }
-        let instance = Self::instance(instance)?;
-        return Self::encode("outputs", &self.inner.fetch(ctx, &instance).await?);
     }
 
     async fn import(&self, ctx: &OpContext, id: &Json) -> Result<Observed, OpError> {

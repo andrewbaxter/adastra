@@ -13,7 +13,6 @@ use {
 resource!{
     #[type_id = "example:bucket"] pub Bucket;
     #[derive(Clone, Default)] registration {
-        pub fetches: Arc < Mutex < u32 >>,
         pub live: Arc < Mutex < BTreeMap < String,
         (String, Tags) >>>,
         pub log: Arc < Mutex < Vec < String >>>,
@@ -29,7 +28,7 @@ resource!{
         arn: String,
         tags: BTreeMap < String,
         String >,
-        #[serde(default, skip_serializing_if = "Option::is_none")] #[ephemeral] token: Option < String >,
+        token: Ephemeral < String >,
     }
     #[derive(Debug, PartialEq, Default)]
     state { generation: u32, }
@@ -50,7 +49,7 @@ resource!{
             arn: arn,
             tags: Field::lit(&inputs.tags),
             token: ctx.unless_dry(async {
-                return Ok(Some("tok-0".to_string()));
+                return Ok("tok-0".to_string());
             }).await?,
         }, BucketState { generation: 1 }));
     }
@@ -61,13 +60,6 @@ resource!{
         }
         self.log(format!("delete {} {} force={}", ctx.node, instance.outputs.arn, params.force));
         return Ok(());
-    }
-    async fn fetch(_ctx, instance) {
-        *self.fetches.lock().unwrap() += 1;
-        return Ok(BucketOutputs {
-            token: Some("tok-fresh".into()),
-            ..instance.outputs.clone()
-        });
     }
     async fn import(_ctx, id) {
         let arn = id.as_str().ok_or("import id must be an arn string")?;
@@ -82,7 +74,7 @@ resource!{
             name: name,
             arn: arn.to_string(),
             tags: tags.clone(),
-            token: None,
+            token: Ephemeral::Nonfirst,
         }));
     }
     async fn refresh(ctx, instance) {
@@ -113,7 +105,7 @@ resource!{
             arn: instance.outputs.arn.clone().into(),
             tags: Field::lit(&inputs.tags),
             token: ctx.unless_dry(async {
-                return Ok(Some("tok-1".to_string()));
+                return Ok("tok-1".to_string());
             }).await?,
         }, BucketState { generation: generation }));
     }
@@ -132,9 +124,6 @@ resource!{
     }
     async fn delete(_ctx, _instance, _params) {
         return Ok(());
-    }
-    async fn fetch(_ctx, instance) {
-        return Ok(instance.outputs.clone());
     }
     async fn import(_ctx, _id) {
         return Err(OpError::Unsupported("example:config does not support import".into()));
@@ -175,9 +164,6 @@ resource!{
         self.seen.lock().unwrap().push(ctx.provider_config.to_json().unwrap_or(Json::Null));
         return Ok(());
     }
-    async fn fetch(_ctx, instance) {
-        return Ok(instance.outputs.clone());
-    }
     async fn import(_ctx, _id) {
         return Err(OpError::Unsupported("example:labels does not support import".into()));
     }
@@ -196,17 +182,17 @@ resource!{
         pub log: Arc < Mutex < Vec < String >>>,
     }
     inputs {
-        #[replace]
-        bucket: String,
-        #[replace]
-        token: String,
-        #[replace]
-        body: String,
+        #[replace] bucket: String,
+        #[replace] token: Ephemeral < String >,
+        #[replace] body: String,
     }
     outputs { key: String, }
     async fn create(ctx, inputs) {
         let key = ctx.unless_dry(async {
-            self.log.lock().unwrap().push(format!("create {} in {} with {}", ctx.node, inputs.bucket, inputs.token));
+            let Ephemeral::First(token) = &inputs.token else {
+                return Err(OpError::failed("a new object needs the token"));
+            };
+            self.log.lock().unwrap().push(format!("create {} in {} with {token}", ctx.node, inputs.bucket));
             return Ok(format!("{}/{}", inputs.bucket, ctx.node));
         }).await?;
         return Ok(TypedCreated::new(ObjectOutputFields { key: key }));
@@ -214,9 +200,6 @@ resource!{
     async fn delete(ctx, instance, _params) {
         self.log.lock().unwrap().push(format!("delete {} {}", ctx.node, instance.outputs.key));
         return Ok(());
-    }
-    async fn fetch(_ctx, instance) {
-        return Ok(instance.outputs.clone());
     }
     async fn import(_ctx, _id) {
         return Err(OpError::Unsupported("example:object does not support import".into()));
@@ -252,11 +235,13 @@ fn build_adds_a_root_and_returns_typed_references() {
     assert_eq!(g.nodes, vec![NodeDef::from(bucket("logs", &[("team", "a")], false))]);
     assert_eq!(logs.arn().expr, Expr::strong(NodeId::new("logs"), "arn"));
     assert_eq!(logs.tags().get("team").expr, Expr::strong(NodeId::new("logs"), Path::from("tags").key("team")));
-    let token: Field<Option<String>> = logs.token();
+    let token: Field<Ephemeral<String>> = logs.token();
+    assert_eq!(token.expr, Expr::strong(NodeId::new("logs"), "token"));
+    let region: Field<Option<String>> = ConfigRef::of(NodeId::new("cfg")).region();
     assert_eq!(
-        token.expr,
-        Expr::strong(NodeId::new("logs"), "token"),
-        "an Option output keeps the option in its type"
+        region.expr,
+        Expr::strong(NodeId::new("cfg"), "region"),
+        "an Option output is referenced as a whole, keeping the option in its type"
     );
     let mut weak_arn = Expr::strong(NodeId::new("logs"), "arn");
     weak_arn.weaken();
@@ -322,9 +307,12 @@ async fn create_update_replace_and_delete_through_typed_calls() {
         ..graph(&[])
     };
     apply(&g, &mut state, &reg).await.unwrap();
-    assert_eq!(*buckets.fetches.lock().unwrap(), 1);
+    assert!(
+        buckets.log.lock().unwrap().contains(&"update logs gen3".to_string()),
+        "the bucket acts again to produce its token"
+    );
     let olog = objects.log.lock().unwrap().clone();
-    assert!(olog.contains(&"create readme in arn:eu:logs:1 with tok-fresh".to_string()), "{olog:?}");
+    assert!(olog.contains(&"create readme in arn:eu:logs:1 with tok-1".to_string()), "{olog:?}");
     let empty = Graph::new();
     let report = apply(&empty, &mut state, &reg).await.unwrap();
     assert_eq!(report.deleted, 3);
@@ -385,6 +373,13 @@ async fn dry_outputs_keep_unknowns_below_the_top_level() {
     assert!(inputs["body"].is_unknown(), "{inputs:?}");
 }
 
+#[record]
+#[derive(Clone, Debug)]
+struct Grant {
+    scope: String,
+    token: Ephemeral<String>,
+}
+
 fn graph(tags: &[(&str, &str)]) -> Graph {
     return Graph::new()
         .node(
@@ -400,7 +395,7 @@ fn graph(tags: &[(&str, &str)]) -> Graph {
             id: NodeId::new("readme"),
             descriptor: "readme".into(),
             bucket: BucketRef::of(NodeId::new("logs")).arn(),
-            token: BucketRef::of(NodeId::new("logs")).token().required().inert(),
+            token: BucketRef::of(NodeId::new("logs")).token().inert(),
             body: "hello".into(),
         }.build());
 }
@@ -491,6 +486,38 @@ async fn provider_veto_escalates_to_replacement() {
         vec!["create logs arn:eu:logs:1", "create logs arn:eu:logs:2", "delete logs arn:eu:logs:1 force=false"]
     );
     assert_eq!(state.current(&NodeId::new("logs")).unwrap().outputs["arn"], json!("arn:eu:logs:2"));
+}
+
+#[test]
+fn records_carry_ephemerality_in_their_types() {
+    let mut schema = Schema::new();
+    <Grant as Shape>::input_schema(&Pattern::from("grant"), &mut schema);
+    <Grant as Shape>::output_schema(&Pattern::from("grant"), &mut schema);
+    let token = Pattern::from("grant").join(PatSeg::Key("token".into()));
+    assert!(schema.inputs.iter().any(|(p, a)| *p == token && a.ephemeral), "{:?}", schema.inputs);
+    assert!(schema.outputs.iter().any(|(p, a)| *p == token && a.ephemeral), "{:?}", schema.outputs);
+    assert_eq!(serde_json::from_value::<Grant>(json!({
+        "scope": "s"
+    })).unwrap().token, Ephemeral::Nonfirst, "a value that is not stored no longer exists");
+    let created: Field<Grant> = GrantCreated {
+        scope: "s".into(),
+        token: "t".into(),
+    }.into();
+    assert_eq!(created.expr, Expr::lit(json!({
+        "scope": "s",
+        "token": "t"
+    })), "implementations return the plain value");
+    assert!(<Grant as Shape>::EPHEMERAL && <Option<Vec<Ephemeral<i64>>> as Shape>::EPHEMERAL);
+    assert!(!<Secret as Shape>::EPHEMERAL && !<(i64, Secret) as Shape>::EPHEMERAL);
+    assert_eq!(Set(vec!["a", "b"]), Set(vec!["b", "a"]), "sets compare regardless of order");
+    assert_ne!(Set(vec!["a", "b"]), Set(vec!["a", "a", "b"]));
+    let mut schema = Schema::new();
+    <Set<String> as Shape>::input_schema(&Pattern::from("tags"), &mut schema);
+    assert!(schema.inputs.iter().any(|(p, a)| *p == Pattern::from("tags") && a.unordered), "{:?}", schema.inputs);
+    assert_eq!(Field::<String>::set(["a", "b"]).expr, Expr::list(vec![Expr::lit("a"), Expr::lit("b")]));
+    let grant = GrantRef::of(NodeId::new("g"));
+    let token: Field<Ephemeral<String>> = grant.token();
+    assert_eq!(token.to_non_ephemeral().expr, Expr::strong(NodeId::new("g"), "token"));
 }
 
 async fn refresh(state: &mut State, reg: &Registry) -> Result<RefreshReport, ApplyError> {

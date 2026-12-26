@@ -23,7 +23,17 @@ pub(crate) fn emit(
     let mut out = TokenStream::new();
     let field_defs = members.iter().map(|m| {
         let (a, v, i, t) = (&m.attrs, &m.vis, &m.ident, &m.ty);
-        return quote!(#(#a) * #v #i: #t,);
+        let ephemeral =
+            matches!(
+                t,
+                Type:: Path(p) if p.qself.is_none() && p.path.segments.last().is_some_and(|s| s.ident == "Ephemeral")
+            );
+        let default = if ephemeral {
+            quote!(#[serde(default)])
+        } else {
+            quote!()
+        };
+        return quote!(#(#a) * #default #v #i: #t,);
     });
     let clone = if parts.clone {
         quote!(#[derive(::core::clone::Clone)])
@@ -48,18 +58,18 @@ pub(crate) fn emit(
         let inputs = members.iter().map(|m| {
             let (key, ty) = (m.key(), &m.ty);
             let pushes = m.flags.iter().filter_map(|f| {
-                let (policy, sensitive, ephemeral) = match f {
-                    Flag::Inert => (quote!(Some(::adastra::ChangePolicy::Inert)), false, false),
-                    Flag::Replace => (quote!(Some(::adastra::ChangePolicy::Replace)), false, false),
-                    Flag::Update => (quote!(Some(::adastra::ChangePolicy::Update)), false, false),
-                    Flag::Sensitive => (quote!(None), true, false),
-                    Flag::Ephemeral => (quote!(None), false, true),
+                let (policy, sensitive) = match f {
+                    Flag::Inert => (quote!(Some(::adastra::ChangePolicy::Inert)), false),
+                    Flag::Replace => (quote!(Some(::adastra::ChangePolicy::Replace)), false),
+                    Flag::Update => (quote!(Some(::adastra::ChangePolicy::Update)), false),
+                    Flag::Sensitive => (quote!(None), true),
                 };
                 return Some(quote!{
                     schema.inputs.push((path.clone(), :: adastra:: InputAttrs {
-                        ephemeral: #ephemeral,
+                        ephemeral: false,
                         policy: #policy,
                         sensitive: #sensitive,
+                        unordered: false,
                     }));
                 });
             });
@@ -73,15 +83,13 @@ pub(crate) fn emit(
         let outputs = members.iter().map(|m| {
             let (key, ty) = (m.key(), &m.ty);
             let pushes = m.flags.iter().filter_map(|f| {
-                let (ephemeral, sensitive) = match f {
-                    Flag::Ephemeral => (true, false),
-                    Flag::Sensitive => (false, true),
-                    Flag::Inert | Flag::Replace | Flag::Update => return None,
-                };
+                if *f != Flag::Sensitive {
+                    return None;
+                }
                 return Some(quote!{
-                    schema.outputs.push((path.clone(), :: adastra:: OutputAttrs {
-                        ephemeral: #ephemeral,
-                        sensitive: #sensitive,
+                    schema.outputs.push((path.clone(), ::adastra::OutputAttrs {
+                        ephemeral: false,
+                        sensitive: true,
                     }));
                 });
             });
@@ -92,13 +100,33 @@ pub(crate) fn emit(
                 }
             };
         });
+        let tys = members.iter().map(|m| &m.ty);
         out.extend(quote!{
             impl:: adastra:: Shape for #name {
+                const EPHEMERAL: bool = false #(|| < #tys as:: adastra:: Shape >:: EPHEMERAL) *;
                 fn input_schema(prefix: &:: adastra:: Pattern, schema: & mut:: adastra:: Schema) {
                     #(#inputs) *
                 }
                 fn output_schema(prefix: &:: adastra:: Pattern, schema: & mut:: adastra:: Schema) {
                     #(#outputs) *
+                }
+            }
+        });
+    }
+    if let Some(created) = &parts.created {
+        let defs = members.iter().map(|m| {
+            let (a, v, i, t) = (&m.attrs, &m.vis, &m.ident, strip_ephemeral(&m.ty));
+            return quote!(#(#a) * #v #i: #t,);
+        });
+        out.extend(quote!{
+            #clone #[
+                derive(::adastra::__private::serde::Serialize)
+            ] #[serde(crate = "::adastra::__private::serde")] #vis struct #created {
+                #(#defs) *
+            }
+            impl:: core:: convert:: From < #created > for:: adastra:: Field < #name > {
+                fn from(v: #created) -> :: adastra:: Field < #name > {
+                    return ::adastra::Field::lit(v);
                 }
             }
         });
@@ -177,11 +205,7 @@ pub(crate) fn emit(
             }
             impl:: adastra:: Referable for #name {
                 type Ref = #refs;
-                type OptionRef = #refs;
                 fn reference(base: :: adastra:: RefBase) -> #refs {
-                    return < #refs as:: adastra:: Refs >:: from_base(base);
-                }
-                fn option_reference(base: :: adastra:: RefBase) -> #refs {
                     return < #refs as:: adastra:: Refs >:: from_base(base);
                 }
             }
@@ -200,7 +224,6 @@ pub(crate) fn emit(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flag {
-    Ephemeral,
     Inert,
     Replace,
     Sensitive,
@@ -242,7 +265,9 @@ pub(crate) fn members(fields: &FieldsNamed, allowed: &[Flag], what: &str) -> syn
                     break 'flag None;
                 };
                 match ident.to_string().as_str() {
-                    "ephemeral" => Some(Flag::Ephemeral),
+                    "ephemeral" => {
+                        return Err(syn::Error::new_spanned(a, "declare the field type as `Ephemeral<T>` instead"));
+                    },
                     "inert" => Some(Flag::Inert),
                     "replace" => Some(Flag::Replace),
                     "sensitive" => Some(Flag::Sensitive),
@@ -272,6 +297,31 @@ pub(crate) fn members(fields: &FieldsNamed, allowed: &[Flag], what: &str) -> syn
 pub(crate) struct Parts {
     pub(crate) builder: Option<(Ident, Ident)>,
     pub(crate) clone: bool,
+    pub(crate) created: Option<Ident>,
     pub(crate) refs: Option<Ident>,
     pub(crate) shape: bool,
+}
+
+pub(crate) fn strip_ephemeral(ty: &Type) -> Type {
+    let Type::Path(p) = ty else {
+        return ty.clone();
+    };
+    let mut p = p.clone();
+    for seg in &mut p.path.segments {
+        let syn::PathArguments::AngleBracketed(args) = &mut seg.arguments else {
+            continue;
+        };
+        for arg in &mut args.args {
+            if let syn::GenericArgument::Type(t) = arg {
+                *t = strip_ephemeral(t);
+            }
+        }
+    }
+    if p.qself.is_none() && let Some(last) = p.path.segments.last() && last.ident == "Ephemeral" &&
+        let syn::PathArguments::AngleBracketed(args) = &last.arguments &&
+        args.args.len() == 1 &&
+        let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+        return inner.clone();
+    }
+    return Type::Path(p);
 }

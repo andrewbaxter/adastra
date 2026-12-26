@@ -199,7 +199,7 @@ impl Log {
                         Op::Update => (Kind::Update, "updating"),
                         Op::Delete => (Kind::Delete, "deleting"),
                         Op::Refresh => (Kind::Context, "refreshing"),
-                        Op::Fetch => (Kind::Context, "fetching"),
+                        Op::Release => (Kind::Context, "releasing"),
                         Op::Import => (Kind::Context, "importing"),
                         Op::Expand => (Kind::Context, "expanding"),
                     };

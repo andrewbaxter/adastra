@@ -89,9 +89,9 @@ pub enum Op {
     Create,
     Delete,
     Expand,
-    Fetch,
     Import,
     Refresh,
+    Release,
     Update,
 }
 
@@ -102,7 +102,7 @@ impl fmt::Display for Op {
             Op::Update => "update",
             Op::Delete => "delete",
             Op::Refresh => "refresh",
-            Op::Fetch => "fetch",
+            Op::Release => "release",
             Op::Import => "import",
             Op::Expand => "expand",
         });

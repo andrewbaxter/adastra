@@ -12,8 +12,14 @@ use {
             generate_all,
         },
         schema::{
+            DATA_PREFIX,
+            EPHEMERAL_PREFIX,
             ProviderSource,
+            Toward,
             fields,
+            from_terraform,
+            terraform_path,
+            to_terraform,
         },
     },
     serde_json::json,
@@ -40,8 +46,22 @@ fn codegen_escapes_keywords_and_reserved_names() {
             "pub fn type_(&self) -> ::adastra::Field<Option<String>> {\n        self.base.field::<Option<String>>(\"type\")"
         )
     );
-    assert!(code.contains("pub fn users(&self) -> ::adastra::ListRef<FakeDbInstanceOutputsUsers> {"));
-    assert!(code.contains("pub fn labels(&self) -> ::adastra::MapRef<String> {"));
+    assert!(
+        code.contains("pub fn users(&self) -> ::adastra::ListRef<FakeDbInstanceOutputsUsers> {"),
+        "a list block is always in state: {code}"
+    );
+    assert!(
+        code.contains("self.base.field::<Option<::std::collections::BTreeMap<String, String>>>(\"labels\")"),
+        "{code}"
+    );
+    assert!(
+        code.contains("pub fn endpoint(&self) -> ::adastra::Field<String> {"),
+        "computed-only is always set: {code}"
+    );
+    assert!(
+        code.contains("pub fn size_gb(&self) -> ::adastra::Field<i64> {"),
+        "optional and computed is always set: {code}"
+    );
     assert!(code.contains("impl ::adastra::Referable for FakeDbInstanceOutputsUsers {"));
     assert!(code.contains("pub struct BuildFakeDbInstanceInputsUsers {\n    pub login: ::adastra::Field<String>,\n}"));
     assert!(code.contains("pub fn set_secret(self, value: impl Into<::adastra::Field<Option<String>>>) -> Self"));
@@ -97,6 +117,23 @@ fn codegen_escapes_keywords_and_reserved_names() {
     let err = generate_plain(&[d.clone(), other]).unwrap_err();
     assert!(err.0.contains("is from provider other"), "{err}");
     assert!(generate_plain(&[]).is_err());
+}
+
+#[test]
+fn ephemeral_resources_have_only_ephemeral_outputs() {
+    let d = ResourceDescription {
+        resource_type: format!("{EPHEMERAL_PREFIX}fake_db_instance"),
+        ..fixture("fake_db_instance")
+    };
+    let s = d.schema().unwrap();
+    let ephemeral: Vec<String> =
+        s.outputs.iter().filter(|(_, a)| a.ephemeral).map(|(p, _)| p.to_string()).collect();
+    for f in fields(&d.state, "state").unwrap() {
+        assert!(ephemeral.contains(&f.name.to_string()), "{} is ephemeral: {ephemeral:?}", f.name);
+    }
+    let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
+    assert!(code.contains("pub endpoint: ::adastra::Ephemeral<String>,"), "{code}");
+    assert!(code.contains("pub fn endpoint(&self) -> ::adastra::Field<::adastra::Ephemeral<String>> {"), "{code}");
 }
 
 #[test]
@@ -318,7 +355,10 @@ fn schema_marks_sensitive_and_write_only_paths_including_nested_ones() {
     assert!(!s.inputs.iter().any(|(p, _)| *p == adastra::Pattern::from("provider")), "the provider is not an input");
     assert_eq!(s.sensitive_provider_config, vec![adastra::Pattern::from("token")]);
     let no_over: Vec<adastra::FieldOverride> = Vec::new();
-    assert!(s.input_sensitive(&Path::from("password"), &no_over), "write-only is sensitive");
+    assert!(s.input_sensitive(&Path::from("password"), &no_over), "marked sensitive");
+    let ephemeral: Vec<&adastra::Pattern> =
+        s.inputs.iter().filter(|(_, a)| a.ephemeral).map(|(p, _)| p).collect();
+    assert_eq!(ephemeral, vec![&adastra::Pattern::from("password")], "write-only is ephemeral");
     assert!(s.input_sensitive(&Path::from("users").index(3).key("secret"), &no_over));
     assert!(!s.input_sensitive(&Path::from("users").index(3).key("login"), &no_over));
     assert!(s.output_sensitive(&Path::from("admin_password")));
@@ -326,6 +366,141 @@ fn schema_marks_sensitive_and_write_only_paths_including_nested_ones() {
     assert!(s.output_sensitive(&Path::from("users")), "container holding a sensitive leaf");
     assert!(!s.output_sensitive(&Path::from("endpoint")));
     assert!(!s.has_ephemeral_outputs());
+    let mut write_only = serde_json::to_value(&d).unwrap();
+    write_only["params"]["record"]["fields"]["password"]["maskoid"]["option"]["metadata"] = json!({
+        "write_only": true
+    });
+    let write_only: ResourceDescription = serde_json::from_value(write_only).unwrap();
+    assert!(
+        !write_only.schema().unwrap().input_sensitive(&Path::from("password"), &no_over),
+        "write-only alone is not sensitive"
+    );
+    let data = ResourceDescription {
+        resource_type: format!("{DATA_PREFIX}fake_db_instance"),
+        ..d
+    };
+    let s = data.schema().unwrap();
+    assert!(!s.has_ephemeral_outputs(), "data sources store their outputs like any resource");
+    assert!(
+        !s.inputs.iter().any(|(_, a)| a.policy == Some(ChangePolicy::Replace)),
+        "a changed argument is read again, not replaced: {:?}",
+        s.inputs
+    );
+}
+
+#[test]
+fn sets_are_unordered_and_not_indexed() {
+    let mut d = serde_json::to_value(fixture("fake_db_instance")).unwrap();
+    let zones = json!({
+        "maskoid": {
+            "option": {
+                "element": {
+                    "set": {
+                        "element": {
+                            "string": {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    d["params"]["record"]["fields"]["zones"] = zones.clone();
+    d["state"]["record"]["fields"]["zones"] = zones;
+    let d: ResourceDescription = serde_json::from_value(d).unwrap();
+    let s = d.schema().unwrap();
+    assert!(s.inputs.iter().any(|(p, a)| *p == adastra::Pattern::from("zones") && a.unordered), "{:?}", s.inputs);
+    let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
+    assert!(code.contains("pub zones: Option<::adastra::Set<String>>,"), "{code}");
+    assert!(code.contains("pub fn zones(&self) -> ::adastra::Field<Option<::adastra::Set<String>>> {"), "{code}");
+}
+
+#[test]
+fn single_blocks_are_records_here_and_lists_for_terraform() {
+    let mut d = serde_json::to_value(fixture("fake_db_instance")).unwrap();
+    let block = |required: bool| {
+        let list = json!({
+            "list": {
+                "element": {
+                    "record": {
+                        "fields": {
+                            "size": {
+                                "maskoid": {
+                                    "int": {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "metadata": {
+                    "max_items": 1,
+                    "min_items": 1
+                }
+            }
+        });
+        if required {
+            return json!({
+                "maskoid": list
+            });
+        }
+        let mut list = list;
+        list["list"].as_object_mut().unwrap().remove("metadata");
+        return json!({
+            "maskoid": {
+                "option": {
+                    "element": list,
+                    "metadata": {
+                        "max_items": 1
+                    }
+                }
+            }
+        });
+    };
+    d["params"]["record"]["fields"]["boot"] = block(true);
+    d["params"]["record"]["fields"]["disk"] = block(false);
+    d["state"]["record"]["fields"]["boot"] = block(false);
+    d["state"]["record"]["fields"]["disk"] = block(false);
+    let d: ResourceDescription = serde_json::from_value(d).unwrap();
+    let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
+    assert!(
+        code.contains("pub boot: ::adastra::Field<FakeDbInstanceInputsBoot>,"),
+        "required block is a record: {code}"
+    );
+    assert!(code.contains("value: impl Into<::adastra::Field<Option<FakeDbInstanceInputsDisk>>>,"), "{code}");
+    assert!(
+        code.contains("pub fn boot(&self) -> FakeDbInstanceOutputsBootRef {"),
+        "required in params, so always set: {code}"
+    );
+    assert!(code.contains("pub disk: Option<FakeDbInstanceOutputsDisk>,"), "{code}");
+    let ours = json!({
+        "boot": {
+            "size": 1
+        },
+        "disk": null
+    });
+    let mut theirs = ours.clone();
+    to_terraform(&d.params, &mut theirs);
+    assert_eq!(theirs, json!({
+        "boot":[{
+            "size": 1
+        }],
+        "disk": null
+    }));
+    let mut back = json!({
+        "boot":[{
+            "size": 1
+        }],
+        "disk":[]
+    });
+    from_terraform(&d.state, &mut back);
+    assert_eq!(back, ours, "an empty block list is no block");
+    let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(terraform_path(&d.params, &path(&["boot", "size"]), Toward::Terraform), path(&["boot", "0", "size"]));
+    assert_eq!(terraform_path(&d.state, &path(&["disk", "0", "size"]), Toward::Adastra), path(&["disk", "size"]));
+    assert_eq!(terraform_path(&d.state, &path(&["disk"]), Toward::Adastra), path(&["disk"]), "the whole block");
+    let s = d.schema().unwrap();
+    assert!(s.inputs.iter().any(|(p, _)| *p == adastra::Pattern::from("boot")), "{:?}", s.inputs);
 }
 
 fn trimmed(d: &ResourceDescription, provider: Fields, fields: Fields) -> Result<String, crate::schema::SchemaError> {
@@ -361,6 +536,6 @@ fn tuples_become_rust_tuples() {
     });
     let d: ResourceDescription = serde_json::from_value(d).unwrap();
     let code = crate::codegen::render_all(crate::codegen::emit(&d, None).unwrap()).unwrap();
-    assert!(code.contains("    pub pair: Option<(String, i64)>,"), "{code}");
-    assert!(code.contains("pub fn pair(&self) -> ::adastra::Field<Option<(String, i64)>> {"), "{code}");
+    assert!(code.contains("    pub pair: (String, i64),"), "{code}");
+    assert!(code.contains("pub fn pair(&self) -> ::adastra::Field<(String, i64)> {"), "{code}");
 }
