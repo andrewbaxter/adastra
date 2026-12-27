@@ -1706,8 +1706,7 @@ impl<'a> Engine<'a> {
                                 let outputs = schema.strip_ephemeral(live.clone());
                                 let drifted =
                                     self.blank_ephemeral(&refresh.inst.def, inputs.clone()) !=
-                                        self.blank_ephemeral(&refresh.inst.def, refresh.inst.inputs.clone()) ||
-                                        outputs != refresh.inst.outputs;
+                                        self.blank_ephemeral(&refresh.inst.def, refresh.inst.inputs.clone());
                                 if !schema.has_ephemeral_outputs() {
                                     self.live.insert(refresh.i, live);
                                 }

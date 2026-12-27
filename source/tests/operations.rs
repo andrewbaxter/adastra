@@ -1047,6 +1047,26 @@ async fn refresh_recreates_and_collects_a_temporary_needed_to_read() {
     assert!(state.current(&NodeId::new("vm")).unwrap().inputs["token"].ephemeral().is_some());
 }
 
+#[tokio::test]
+async fn refresh_stores_changed_outputs_without_calling_them_drift() {
+    let cloud = Cloud::new();
+    let reg = registry(&cloud);
+    let mut state = State::new();
+    let g = Graph::new().node(thing("net", 1)).root_node(vm_on("net", 1, "a"));
+    run(&g, &mut state, &reg).await.unwrap();
+    cloud.drift.lock().unwrap().push(("vm-2".into(), json!({
+        "users":["lb-1"]
+    })));
+    let report = refresh(&mut state, &reg).await.unwrap();
+    assert_eq!(report, RefreshReport {
+        refreshed: 2,
+        ..Default::default()
+    });
+    let vm = state.current(&NodeId::new("vm")).unwrap();
+    assert_eq!(vm.outputs["users"], json!(["lb-1"]));
+    assert!(vm.inputs.get("users").is_none());
+}
+
 async fn refresh_with(state: &mut State, reg: &Registry, opts: &Options) -> Result<RefreshReport, ApplyError> {
     return adastra::refresh_with(std::mem::take(state), reg, opts).await.store(state);
 }

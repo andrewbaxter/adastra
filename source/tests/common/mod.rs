@@ -249,7 +249,9 @@ impl ResourceType for Mock {
         for (gid, attrs) in self.cloud.drift.lock().unwrap().iter() {
             if *gid == id {
                 for (k, v) in attrs.as_object().unwrap() {
-                    inputs[k] = v.clone();
+                    if inputs.get(k).is_some() {
+                        inputs[k] = v.clone();
+                    }
                     outputs[k] = v.clone();
                 }
             }

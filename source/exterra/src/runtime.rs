@@ -619,7 +619,34 @@ impl ResourceType for ExterraType {
             if refreshed.state.is_null() {
                 return Ok(None);
             }
-            let rs = self.ours(refreshed.clone());
+            let mut rs = self.ours(refreshed.clone());
+
+            fn keep_prior_empties(prior: &Value, new: &mut Value) {
+                let empty = |v: &Value| match v {
+                    Value::Array(a) => a.is_empty(),
+                    Value::Object(m) => m.is_empty(),
+                    _ => false,
+                };
+                if (prior.is_null() && empty(new)) || (empty(prior) && new.is_null()) {
+                    *new = prior.clone();
+                    return;
+                }
+                match (prior, new) {
+                    (Value::Object(p), Value::Object(n)) => {
+                        for (k, v) in n.iter_mut() {
+                            if let Some(pv) = p.get(k) {
+                                keep_prior_empties(pv, v);
+                            }
+                        }
+                    },
+                    (Value::Array(p), Value::Array(n)) if p.len() == n.len() => {
+                        p.iter().zip(n.iter_mut()).for_each(|(pv, v)| keep_prior_empties(pv, v));
+                    },
+                    _ => { },
+                }
+            }
+
+            keep_prior_empties(&instance.outputs, &mut rs.state);
             let mut inputs = self.inputs_from_state(&rs.state, Some(&params));
             if inputs != instance.inputs {
                 let plan =
