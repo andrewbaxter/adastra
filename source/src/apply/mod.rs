@@ -15,7 +15,10 @@ use {
             Graph,
             ValidGraph,
         },
-        node::NodeId,
+        node::{
+            NodeId,
+            TypeId,
+        },
         observe::Log,
         resource::Registry,
         state::{
@@ -180,6 +183,7 @@ pub struct CreateAction {
     pub inputs: Value,
     pub node: NodeId,
     pub replaces: Option<InstanceId>,
+    pub type_id: TypeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -187,6 +191,7 @@ pub struct DeleteAction {
     pub descriptor: String,
     pub instance: InstanceId,
     pub node: NodeId,
+    pub type_id: TypeId,
 }
 
 pub async fn diff(graph: &Graph, state: &State, registry: &Registry) -> Result<DiffReport, ApplyError> {
@@ -249,6 +254,7 @@ impl DiffReport {
 pub struct ForgetAction {
     pub descriptor: String,
     pub node: NodeId,
+    pub type_id: TypeId,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -549,4 +555,5 @@ pub struct UpdateAction {
     pub inputs: Value,
     pub instance: InstanceId,
     pub node: NodeId,
+    pub type_id: TypeId,
 }

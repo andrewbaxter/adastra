@@ -193,20 +193,20 @@ fn graph(image: &str) -> Graph {
     let mut graph = Graph::new();
     let network = BuildGoogleComputeNetwork {
         id: NodeId::new("cb84c232-d30d-48b2-a2e5-b401f6c07264"),
-        descriptor: "VPC network".into(),
+        descriptor: "main".into(),
         provider: provider.clone(),
         name: "nat".into(),
     }.build().set_project(PROJECT).set_auto_create_subnetworks(false).add(&mut graph);
     let subnet = BuildGoogleComputeSubnetwork {
         id: NodeId::new("b9c44439-31dd-4d39-a767-72c54a53bfb8"),
-        descriptor: "private subnet".into(),
+        descriptor: "private".into(),
         provider: provider.clone(),
         name: "nat".into(),
         network: network.self_link(),
     }.build().set_project(network.project()).set_region(REGION).set_ip_cidr_range(SUBNET).add(&mut graph);
     BuildGoogleComputeFirewall {
         id: NodeId::new("eeea8793-2caf-4653-9cdd-0db74b342f78"),
-        descriptor: "firewall allowing internal and SSH traffic".into(),
+        descriptor: "allow internal and SSH traffic".into(),
         provider: provider.clone(),
         name: "nat-allow-subnet".into(),
         network: network.self_link(),
@@ -221,7 +221,7 @@ fn graph(image: &str) -> Graph {
     for (i, zone) in ZONES.iter().enumerate() {
         let address = BuildGoogleComputeAddress {
             id: id::address().child(i.to_string()),
-            descriptor: format!("external address for gateway {i}"),
+            descriptor: format!("NAT gateway {i}"),
             provider: provider.clone(),
             name: format!("nat-{i}").into(),
         }.build().set_project(network.project()).set_region(REGION).add(&mut graph);
@@ -229,7 +229,7 @@ fn graph(image: &str) -> Graph {
         let gateway =
             BuildGoogleComputeInstance {
                 id: gateway_id.clone(),
-                descriptor: format!("NAT gateway VM {i}"),
+                descriptor: format!("NAT gateway {i}"),
                 provider: provider.clone(),
                 boot_disk: boot_disk(image),
                 machine_type: "e2-small".into(),
@@ -271,7 +271,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
         let mut route =
             BuildGoogleComputeRoute {
                 id: route_id.clone(),
-                descriptor: format!("default route through gateway {i}"),
+                descriptor: format!("default via NAT gateway {i}"),
                 provider: provider.clone(),
                 dest_range: "0.0.0.0/0".into(),
                 name: format!("nat-{i}").into(),
@@ -291,7 +291,7 @@ iptables -t nat -C POSTROUTING -o "$dev" -j MASQUERADE 2>/dev/null || iptables -
     let mut client =
         BuildGoogleComputeInstance {
             id: id::client(),
-            descriptor: "client VM routed through the gateways".into(),
+            descriptor: "client routed through the NAT gateways".into(),
             provider: provider,
             boot_disk: boot_disk("debian-cloud/debian-12"),
             machine_type: "e2-micro".into(),

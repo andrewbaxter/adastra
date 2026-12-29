@@ -50,7 +50,6 @@ use {
             Kind,
             Lines,
             use_color,
-            who,
         },
         resource::Registry,
         state::State,
@@ -316,15 +315,7 @@ pub async fn run(
             };
             let mut lines = Lines::default();
             for failed in &failures {
-                lines.push(
-                    Kind::Failure,
-                    format!(
-                        "{}: {} failed: {}",
-                        who(&failed.node, &failed.descriptor, failed.instance),
-                        failed.action,
-                        failed.error.replace('\n', "\n    ")
-                    ),
-                );
+                lines.push(Kind::Failure, failed.line(""));
             }
             eprint!("\nFailed:\n{}", lines.text(color));
         }

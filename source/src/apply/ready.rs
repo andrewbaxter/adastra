@@ -242,9 +242,11 @@ impl Engine<'_> {
             }
             self.demands += 1;
             let d = w.def.descriptor.clone();
+            let type_id = w.def.type_id.clone();
             self.log(Event::Demanded(DemandedEvent {
                 node: t.clone(),
                 descriptor: d,
+                type_id: type_id,
             }));
             self.ensure_deposed(t);
             self.touch(t);
@@ -283,10 +285,12 @@ impl Engine<'_> {
                 }];
                 w.forced = false;
                 let d = w.def.descriptor.clone();
+                let type_id = w.def.type_id.clone();
                 self.demands += 1;
                 self.log(Event::Planned(PlannedEvent {
                     node: t.clone(),
                     descriptor: d,
+                    type_id: type_id,
                     plan: Intent::Update,
                 }));
                 let mut stale = BTreeSet::from([t.clone()]);
@@ -482,10 +486,12 @@ impl Engine<'_> {
         };
         if let Some(id) = ns.depose() {
             let d = w.def.descriptor.clone();
+            let type_id = w.def.type_id.clone();
             self.work.get_mut(n).unwrap().deposed_now = Some(id);
             self.log(Event::Deposed(DeposedEvent {
                 node: n.clone(),
                 descriptor: d,
+                type_id: type_id,
                 instance: id,
             }));
             self.touch(n);

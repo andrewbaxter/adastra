@@ -268,7 +268,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let mut api = |service: &str| {
         return BuildGoogleProjectService {
             id: NodeId::new("883dd501-0011-4be1-bde7-994f279832a5").child(service),
-            descriptor: format!("{service} API"),
+            descriptor: service.into(),
             provider: provider.clone(),
             service: service.into(),
         }.build().set_project(PROJECT).set_disable_on_destroy(false).add(&mut graph).project();
@@ -277,13 +277,13 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let certificates = api("certificatemanager.googleapis.com");
     let address = BuildGoogleComputeGlobalAddress {
         id: id::address(),
-        descriptor: "load balancer IP address".into(),
+        descriptor: "load balancer".into(),
         provider: provider.clone(),
         name: "hello".into(),
     }.build().set_project(compute.clone()).add(&mut graph);
     BuildGoogleDnsRecordSet {
         id: NodeId::new("17c2db38-0dc8-4c35-8cd0-e621abee849d"),
-        descriptor: "DNS A record for the domain".into(),
+        descriptor: "domain to load balancer".into(),
         provider: provider.clone(),
         managed_zone: DNS_ZONE.into(),
         name: format!("{DOMAIN}.").into(),
@@ -296,7 +296,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
         .add(&mut graph);
     let authorization = BuildGoogleCertificateManagerDnsAuthorization {
         id: NodeId::new("b0621a5d-2803-4435-99a5-c9183559f031"),
-        descriptor: "certificate DNS authorization".into(),
+        descriptor: "domain".into(),
         provider: provider.clone(),
         domain: DOMAIN.into(),
         name: "hello".into(),
@@ -304,7 +304,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let challenge = authorization.dns_resource_record().get(0);
     BuildGoogleDnsRecordSet {
         id: NodeId::new("e92626f2-1990-4bbe-bbda-dd923e617c06"),
-        descriptor: "DNS record for the ACME challenge".into(),
+        descriptor: "ACME challenge".into(),
         provider: provider.clone(),
         managed_zone: DNS_ZONE.into(),
         name: challenge.name(),
@@ -318,7 +318,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let certificate =
         BuildGoogleCertificateManagerCertificate {
             id: NodeId::new("fd9a46b0-fa0e-4918-b429-77865085561e"),
-            descriptor: "managed TLS certificate".into(),
+            descriptor: "domain".into(),
             provider: provider.clone(),
             name: "hello".into(),
         }
@@ -333,13 +333,13 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .add(&mut graph);
     let map = BuildGoogleCertificateManagerCertificateMap {
         id: NodeId::new("511cf456-5ea1-4970-88a8-7baa24797cdf"),
-        descriptor: "certificate map".into(),
+        descriptor: "HTTPS proxy".into(),
         provider: provider.clone(),
         name: "hello".into(),
     }.build().set_project(certificates.clone()).add(&mut graph);
     BuildGoogleCertificateManagerCertificateMapEntry {
         id: NodeId::new("208a2c7c-5be5-4176-ac2e-70f2848310d9"),
-        descriptor: "certificate map entry for the domain".into(),
+        descriptor: "domain".into(),
         provider: provider.clone(),
         certificates: Field::list([certificate.id()]),
         map: map.name(),
@@ -348,13 +348,13 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let map_uri_id = NodeId::new("9e8033d5-e7f5-4688-95a5-2716d45faf96");
     graph.add(BuildCertificateMapUri {
         id: map_uri_id.clone(),
-        descriptor: "certificate map URI for the proxy".into(),
+        descriptor: "HTTPS proxy".into(),
         map_id: map.id(),
     }.build());
     let map_uri = CertificateMapUriRef::of(map_uri_id);
     BuildGoogleComputeFirewall {
         id: NodeId::new("aac97fa2-af65-4fbe-a7e2-584c9e776d77"),
-        descriptor: "firewall allowing load balancer traffic".into(),
+        descriptor: "allow load balancer traffic".into(),
         provider: provider.clone(),
         name: "hello-allow-load-balancer".into(),
         network: "default".into(),
@@ -376,7 +376,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let instance =
         BuildGoogleComputeInstance {
             id: id::instance(),
-            descriptor: "Flatcar VM running the container".into(),
+            descriptor: "Flatcar running the container".into(),
             provider: provider.clone(),
             boot_disk: BuildGoogleComputeInstanceInputsBootDisk {}
                 .build()
@@ -406,7 +406,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .add(&mut graph);
     let group = BuildGoogleComputeInstanceGroup {
         id: id::instance_group(),
-        descriptor: "instance group for the VM".into(),
+        descriptor: "Flatcar".into(),
         provider: provider.clone(),
         name: "hello".into(),
     }
@@ -422,7 +422,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let health_check =
         BuildGoogleComputeHealthCheck {
             id: NodeId::new("cf6fd975-1162-41e6-8ace-5a81887aac8f"),
-            descriptor: "HTTP health check".into(),
+            descriptor: "container HTTP".into(),
             provider: provider.clone(),
             name: "hello".into(),
         }
@@ -433,7 +433,7 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
     let backend =
         BuildGoogleComputeBackendService {
             id: NodeId::new("9e9e74ae-8aa7-4df5-b09d-5d4efb185e0a"),
-            descriptor: "load balancer backend service".into(),
+            descriptor: "load balancer".into(),
             provider: provider.clone(),
             name: "hello".into(),
         }
@@ -450,20 +450,20 @@ fn graph(image: &str) -> Result<Graph, anyhow::Error> {
             .add(&mut graph);
     let url_map = BuildGoogleComputeUrlMap {
         id: NodeId::new("6d09faab-9dd0-4154-9ac3-081b6b5a09fe"),
-        descriptor: "load balancer URL map".into(),
+        descriptor: "load balancer".into(),
         provider: provider.clone(),
         name: "hello".into(),
     }.build().set_project(compute.clone()).set_default_service(backend.id()).add(&mut graph);
     let proxy = BuildGoogleComputeTargetHttpsProxy {
         id: NodeId::new("f80a7e3b-866b-477c-b7de-6af11bc54d9e"),
-        descriptor: "HTTPS target proxy".into(),
+        descriptor: "HTTPS".into(),
         provider: provider.clone(),
         name: "hello".into(),
         url_map: url_map.id(),
     }.build().set_project(compute.clone()).set_certificate_map(map_uri.uri()).add(&mut graph);
     BuildGoogleComputeGlobalForwardingRule {
         id: NodeId::new("a7d4b734-6300-4bce-bcaf-67c11a401fec"),
-        descriptor: "HTTPS forwarding rule".into(),
+        descriptor: "HTTPS".into(),
         provider: provider,
         name: "hello".into(),
     }

@@ -176,6 +176,7 @@ impl<'a> Engine<'a> {
         self.actions.push(Action::Create(CreateAction {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             inputs: shown.clone(),
             changes: changes,
             replaces: replaces,
@@ -184,6 +185,7 @@ impl<'a> Engine<'a> {
         self.log(Event::Created(CreatedEvent {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             instance: id,
             inputs: shown,
         }));
@@ -284,6 +286,7 @@ impl<'a> Engine<'a> {
         self.actions.push(Action::Update(UpdateAction {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             instance: cur.id,
             inputs: shown.clone(),
             changes: changes,
@@ -291,6 +294,7 @@ impl<'a> Engine<'a> {
         self.log(Event::Updated(UpdatedEvent {
             node: n.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             instance: cur.id,
             inputs: shown,
         }));
@@ -321,9 +325,11 @@ impl<'a> Engine<'a> {
         let w = self.work.get_mut(n).unwrap();
         w.plan = Some(Plan::Replace);
         let descriptor = w.def.descriptor.clone();
+        let type_id = w.def.type_id.clone();
         self.log(Event::Planned(PlannedEvent {
             node: n.clone(),
             descriptor: descriptor,
+            type_id: type_id,
             plan: Intent::Replace(ReplaceIntent {
                 forced: false,
                 reason: Some(why.to_string()),
@@ -398,10 +404,12 @@ impl<'a> Engine<'a> {
             self.actions.push(Action::Forget(ForgetAction {
                 node: id.clone(),
                 descriptor: ns.def.descriptor.clone(),
+                type_id: ns.def.type_id.clone(),
             }));
             self.log(Event::Forgot(ForgotEvent {
                 node: id,
                 descriptor: ns.def.descriptor,
+                type_id: ns.def.type_id,
             }));
         }
         return Ok(());
@@ -545,12 +553,7 @@ impl<'a> Engine<'a> {
                 })
             },
         };
-        let def: &NodeDef = match &p {
-            Prepared::Create(create) => &create.def,
-            Prepared::Update(update) => &update.def,
-            Prepared::Delete(del) => &del.inst.def,
-            Prepared::Refresh(refresh) => &refresh.inst.def,
-        };
+        let def = p.def();
         let ty = match self.registry.kind(&def.type_id)? {
             Kind::Resource(r) => Some(r.clone()),
             Kind::Expander(_) => None,
@@ -560,10 +563,10 @@ impl<'a> Engine<'a> {
         self.in_progress += 1;
         let (action, instance) = p.action();
         let n = p.node().clone();
-        let d = self.descriptor(&n);
         self.log(Event::Started(StartedEvent {
             node: n,
-            descriptor: d,
+            descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             action: action,
             instance: instance,
         }));
@@ -842,10 +845,12 @@ impl<'a> Engine<'a> {
             if let Some(inst) = ns.take_instance(i) {
                 ns.current = Some(inst);
                 self.work.get_mut(&n).unwrap().deposed_now = None;
-                let d = self.descriptor(&n);
+                let def = &self.work[&n].def;
+                let (descriptor, type_id) = (def.descriptor.clone(), def.type_id.clone());
                 self.log(Event::Restored(RestoredEvent {
                     node: n,
-                    descriptor: d,
+                    descriptor: descriptor,
+                    type_id: type_id,
                     instance: i,
                 }));
             }
@@ -1249,6 +1254,7 @@ impl<'a> Engine<'a> {
                                 self.log(Event::Planned(PlannedEvent {
                                     node: n.clone(),
                                     descriptor: def.descriptor.clone(),
+                                    type_id: def.type_id.clone(),
                                     plan: intent,
                                 }));
                             }
@@ -1406,6 +1412,7 @@ impl<'a> Engine<'a> {
                             self.log(Event::Planned(PlannedEvent {
                                 node: n.clone(),
                                 descriptor: def.descriptor.clone(),
+                                type_id: def.type_id.clone(),
                                 plan: intent,
                             }));
                         }
@@ -1621,7 +1628,8 @@ impl<'a> Engine<'a> {
                     let n = p.node().clone();
                     engine.log(Event::Failed(FailedEvent {
                         node: n.clone(),
-                        descriptor: engine.descriptor(&n),
+                        descriptor: p.def().descriptor.clone(),
+                        type_id: p.def().type_id.clone(),
                         action: action,
                         instance: instance,
                         error: e.to_string(),
@@ -1661,26 +1669,26 @@ impl<'a> Engine<'a> {
                                     w.acted = false;
                                     w.demanded = false;
                                 }
-                                let d = self.descriptor(&del.n);
                                 if del.inst.expansion.is_none() {
                                     self.report.deleted += 1;
                                     self.actions.push(Action::Delete(DeleteAction {
                                         node: del.n.clone(),
-                                        descriptor: d.clone(),
+                                        descriptor: del.inst.def.descriptor.clone(),
+                                        type_id: del.inst.def.type_id.clone(),
                                         instance: del.i,
                                     }));
                                 }
                                 self.removed.insert(del.n.clone());
                                 self.log(Event::Deleted(DeletedEvent {
                                     node: del.n.clone(),
-                                    descriptor: d,
+                                    descriptor: del.inst.def.descriptor.clone(),
+                                    type_id: del.inst.def.type_id.clone(),
                                     instance: del.i,
                                 }));
                                 self.touch(&del.n);
                             },
                             (Prepared::Refresh(refresh), Outcome::Refreshed(observed)) => {
                                 self.refreshed.insert(refresh.i);
-                                let d = self.descriptor(&refresh.n);
                                 let Some(obs) = observed else {
                                     self.index(&refresh.n, &refresh.inst, false);
                                     self.state.nodes.get_mut(&refresh.n).unwrap().take_instance(refresh.i);
@@ -1688,7 +1696,8 @@ impl<'a> Engine<'a> {
                                     self.removed.insert(refresh.n.clone());
                                     self.log(Event::Vanished(VanishedEvent {
                                         node: refresh.n.clone(),
-                                        descriptor: d,
+                                        descriptor: refresh.inst.def.descriptor.clone(),
+                                        type_id: refresh.inst.def.type_id.clone(),
                                         instance: refresh.i,
                                     }));
                                     self.touch(&refresh.n);
@@ -1725,7 +1734,8 @@ impl<'a> Engine<'a> {
                                 }
                                 self.log(Event::Refreshed(RefreshedEvent {
                                     node: refresh.n.clone(),
-                                    descriptor: d,
+                                    descriptor: refresh.inst.def.descriptor.clone(),
+                                    type_id: refresh.inst.def.type_id.clone(),
                                     instance: refresh.i,
                                     drifted: drifted,
                                 }));
@@ -1917,6 +1927,15 @@ impl Prepared {
             Prepared::Update(update) => (Op::Update, Some(update.cur.id)),
             Prepared::Delete(del) => (Op::Delete, Some(del.i)),
             Prepared::Refresh(refresh) => (Op::Refresh, Some(refresh.i)),
+        };
+    }
+
+    fn def(&self) -> &NodeDef {
+        return match self {
+            Prepared::Create(create) => &create.def,
+            Prepared::Update(update) => &update.def,
+            Prepared::Delete(del) => &del.inst.def,
+            Prepared::Refresh(refresh) => &refresh.inst.def,
         };
     }
 

@@ -990,6 +990,7 @@ async fn refresh_records_drift_and_the_next_apply_reconciles_by_policy() {
     assert!(events.contains(&Event::Refreshed(RefreshedEvent {
         node: NodeId::new("vm"),
         descriptor: "vm".into(),
+        type_id: TypeId::new("thing"),
         instance: InstanceId(2),
         drifted: true
     })));

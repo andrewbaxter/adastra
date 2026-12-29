@@ -6,14 +6,20 @@ use {
             CreateAction,
             DiffReport,
         },
-        node::NodeId,
+        node::{
+            NodeId,
+            TypeId,
+        },
         state::InstanceId,
         value::{
             Seg,
             Value,
         },
     },
-    std::fmt::Write,
+    std::fmt::{
+        Write,
+        self,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,9 +103,16 @@ impl Lines {
                 out.push(Kind::Context, String::new());
             }
             match action {
-                Action::Create(CreateAction { node, descriptor, inputs, changes, replaces: None, forced: false }) if
+                Action::Create(
+                    CreateAction { node, descriptor, type_id, inputs, changes, replaces: None, forced: false },
+                ) if
                     changes.is_empty() => {
-                    out.push(Kind::Create, format!("{}: create", who(node, descriptor, None)));
+                    out.push(Kind::Create, format!("Create {}", Subject {
+                        type_id: type_id,
+                        descriptor: descriptor,
+                        node: node,
+                        instance: None,
+                    }));
                     out.value(Kind::Create, 2, None, inputs);
                 },
                 Action::Create(create) => {
@@ -108,27 +121,38 @@ impl Lines {
                     } else {
                         ""
                     };
-                    out.push(
-                        Kind::Replace,
-                        format!("{}: replace{forced}", who(&create.node, &create.descriptor, create.replaces)),
-                    );
+                    out.push(Kind::Replace, format!("Replace{forced} {}", Subject {
+                        type_id: &create.type_id,
+                        descriptor: &create.descriptor,
+                        node: &create.node,
+                        instance: create.replaces,
+                    }));
                     out.changes(&create.changes);
                 },
                 Action::Update(update) => {
-                    out.push(
-                        Kind::Update,
-                        format!("{}: update", who(&update.node, &update.descriptor, Some(update.instance))),
-                    );
+                    out.push(Kind::Update, format!("Update {}", Subject {
+                        type_id: &update.type_id,
+                        descriptor: &update.descriptor,
+                        node: &update.node,
+                        instance: None,
+                    }));
                     out.changes(&update.changes);
                 },
                 Action::Delete(del) => {
-                    out.push(
-                        Kind::Delete,
-                        format!("{}: delete", who(&del.node, &del.descriptor, Some(del.instance))),
-                    );
+                    out.push(Kind::Delete, format!("Delete {}", Subject {
+                        type_id: &del.type_id,
+                        descriptor: &del.descriptor,
+                        node: &del.node,
+                        instance: Some(del.instance),
+                    }));
                 },
                 Action::Forget(forget) => {
-                    out.push(Kind::Context, format!("{}: forget", who(&forget.node, &forget.descriptor, None)));
+                    out.push(Kind::Context, format!("Forget {}", Subject {
+                        type_id: &forget.type_id,
+                        descriptor: &forget.descriptor,
+                        node: &forget.node,
+                        instance: None,
+                    }));
                 },
             }
         }
@@ -225,6 +249,23 @@ impl Lines {
     }
 }
 
+pub struct Subject<'a> {
+    pub descriptor: &'a str,
+    pub instance: Option<InstanceId>,
+    pub node: &'a NodeId,
+    pub type_id: &'a TypeId,
+}
+
+impl fmt::Display for Subject<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {} ({}", self.type_id, self.descriptor, self.node)?;
+        if let Some(i) = self.instance {
+            write!(f, " {i}")?;
+        }
+        return f.write_str(")");
+    }
+}
+
 pub fn use_color(terminal: bool) -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0");
     if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
@@ -234,16 +275,4 @@ pub fn use_color(terminal: bool) -> bool {
         return true;
     }
     return terminal;
-}
-
-pub fn who(node: &NodeId, descriptor: &str, instance: Option<InstanceId>) -> String {
-    let id = match instance {
-        Some(i) => format!("{node} {i}"),
-        None => node.to_string(),
-    };
-    return if descriptor.is_empty() {
-        id
-    } else {
-        format!("{descriptor} ({id})")
-    };
 }

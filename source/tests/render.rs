@@ -10,7 +10,8 @@ use {
 fn diffs_render_as_signed_trees() {
     let report = DiffReport { actions: vec![Action::Create(CreateAction {
         node: NodeId::new("net"),
-        descriptor: "vpc network".into(),
+        descriptor: "main network".into(),
+        type_id: TypeId::new("example:network"),
         inputs: Value::Object(
             [
                 ("cidr".to_string(), Value::from(json!("10.0.0.0/16"))),
@@ -26,7 +27,8 @@ fn diffs_render_as_signed_trees() {
         forced: false,
     }), Action::Update(UpdateAction {
         node: NodeId::new("vm"),
-        descriptor: "compute instance".into(),
+        descriptor: "web server".into(),
+        type_id: TypeId::new("example:instance"),
         instance: InstanceId(2),
         inputs: Value::Null,
         changes: vec![Change {
@@ -52,7 +54,8 @@ fn diffs_render_as_signed_trees() {
         }],
     }), Action::Create(CreateAction {
         node: NodeId::new("w"),
-        descriptor: "worker".into(),
+        descriptor: "batch worker".into(),
+        type_id: TypeId::new("example:worker"),
         inputs: Value::Null,
         changes: vec![Change {
             path: Path::root(),
@@ -66,13 +69,15 @@ fn diffs_render_as_signed_trees() {
         forced: true,
     }), Action::Delete(DeleteAction {
         node: NodeId::new("disk"),
-        descriptor: String::new(),
+        descriptor: "scratch disk".into(),
+        type_id: TypeId::new("example:disk"),
         instance: InstanceId(4),
     }), Action::Forget(ForgetAction {
         node: NodeId::new("old"),
         descriptor: "old thing".into(),
+        type_id: TypeId::new("example:thing"),
     })] };
-    let expected = r#"+ vpc network (net): create
+    let expected = r#"+ Create example:network: main network (net)
 +     cidr: "10.0.0.0/16"
 +     disks:
 +       0:
@@ -81,7 +86,7 @@ fn diffs_render_as_signed_trees() {
 +     owner: (known after apply)
 +     tags: {}
 
-~ compute instance (vm #2): update
+~ Update example:instance: web server (vm)
 -     size: 1
 +     size: 2
       template:
@@ -92,29 +97,37 @@ fn diffs_render_as_signed_trees() {
 +       image: "new"
 -       removed: true
 
-± worker (w #3): replace (forced)
+± Replace (forced) example:worker: batch worker (w #3)
 +     size: 2
 
-- disk #4: delete
+- Delete example:disk: scratch disk (disk #4)
 
-  old thing (old): forget
+  Forget example:thing: old thing (old)
 "#;
     let lines = Lines::diff(&report);
     assert_eq!(lines.text(false), expected);
     let markdown =
         expected
-            .replace("~ compute instance (vm #2): update", "! compute instance (vm #2): update")
-            .replace("± worker (w #3): replace (forced)", "! worker (w #3): replace (forced)");
+            .replace("~ Update example:instance: web server (vm)", "! Update example:instance: web server (vm)")
+            .replace(
+                "± Replace (forced) example:worker: batch worker (w #3)",
+                "! Replace (forced) example:worker: batch worker (w #3)",
+            );
     assert_eq!(lines.markdown(), format!("```diff\n{markdown}```\n"));
     let json = serde_json::to_string(&report).unwrap();
     assert_eq!(serde_json::from_str::<DiffReport>(&json).unwrap(), report, "plans round-trip through json");
     assert_eq!(serde_json::to_value(&report).unwrap()["actions"][3], json!({
         "action": "delete",
-        "descriptor": "",
+        "descriptor": "scratch disk",
         "instance": 4,
         "node": "disk",
+        "type_id": "example:disk",
     }));
-    assert!(lines.text(true).contains("\x1b[33m~ compute instance (vm #2): update\x1b[0m"), "{}", lines.text(true));
+    assert!(
+        lines.text(true).contains("\x1b[33m~ Update example:instance: web server (vm)\x1b[0m"),
+        "{}",
+        lines.text(true)
+    );
     assert!(lines.text(true).contains("\n      template:\n"), "context lines are not coloured");
     assert_eq!(Lines::diff(&DiffReport::default()).text(false), "  no changes\n");
 }
@@ -123,7 +136,8 @@ fn diffs_render_as_signed_trees() {
 fn markdown_fences_outlast_backticks_in_values() {
     let report = DiffReport { actions: vec![Action::Create(CreateAction {
         node: NodeId::new("doc"),
-        descriptor: String::new(),
+        descriptor: "readme".into(),
+        type_id: TypeId::new("example:document"),
         inputs: Value::Object([("body".to_string(), Value::from("```oops````"))].into()),
         changes: vec![],
         replaces: None,

@@ -258,12 +258,12 @@ fn graph(derivation: &str) -> Graph {
     let mut graph = Graph::new();
     let nixos = BuildNixImage {
         id: id::nixos(),
-        descriptor: "NixOS disk image build".into(),
+        descriptor: "NixOS".into(),
         derivation: derivation.into(),
     }.build().add(&mut graph);
     graph.add(NodeDef::from(BuildGoogleStorageBucket {
         id: id::bucket(),
-        descriptor: "image upload bucket".into(),
+        descriptor: "image uploads".into(),
         provider: provider.clone(),
         location: REGION.into(),
         name: "my-project-nixos-image-upload".into(),
@@ -271,7 +271,7 @@ fn graph(derivation: &str) -> Graph {
     let bucket = GoogleStorageBucketRef::of(id::bucket());
     graph.add(NodeDef::from(BuildGoogleStorageBucketObject {
         id: id::upload(),
-        descriptor: "uploaded image archive".into(),
+        descriptor: "NixOS".into(),
         provider: provider.clone(),
         bucket: bucket.name(),
         name: nixos.archive(),
@@ -280,14 +280,14 @@ fn graph(derivation: &str) -> Graph {
     let url_id = NodeId::new("429a7427-b2df-4709-86c6-f07334aae0ec");
     graph.add(BuildPublicUrl {
         id: url_id.clone(),
-        descriptor: "public URL of the uploaded image".into(),
+        descriptor: "NixOS upload".into(),
         bucket: upload.bucket().weak(),
         object: upload.name().weak(),
     }.build());
     let url = PublicUrlRef::of(url_id);
     BuildGoogleComputeImage {
         id: id::image(),
-        descriptor: "NixOS compute image".into(),
+        descriptor: "NixOS".into(),
         provider: provider,
         name: nixos.name().replace(),
     }

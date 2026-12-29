@@ -114,7 +114,9 @@ pub fn compact(a: &Action) -> String {
         }).collect::<Vec<_>>().join(", ");
     };
     return match a {
-        Action::Create(CreateAction { node, descriptor, inputs, changes: cs, replaces: None, forced: false }) if
+        Action::Create(
+            CreateAction { node, descriptor, type_id: _, inputs, changes: cs, replaces: None, forced: false },
+        ) if
             cs.is_empty() => {
             format!("create {} {}", who(node, descriptor), json(inputs))
         },

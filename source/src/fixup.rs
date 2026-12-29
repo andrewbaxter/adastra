@@ -124,6 +124,7 @@ pub async fn import_with(
         options.log.event(&Event::Started(StartedEvent {
             node: node.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             action: Op::Import,
             instance: None,
         }), 1);
@@ -133,6 +134,7 @@ pub async fn import_with(
                 options.log.event(&Event::Failed(FailedEvent {
                     node: node.clone(),
                     descriptor: def.descriptor.clone(),
+                    type_id: def.type_id.clone(),
                     action: Op::Import,
                     instance: None,
                     error: e.to_string(),
@@ -233,6 +235,7 @@ pub async fn import_with(
         options.log.event(&Event::Imported(ImportedEvent {
             node: node.clone(),
             descriptor: def.descriptor.clone(),
+            type_id: def.type_id.clone(),
             instance: iid,
         }), 0);
         Ok(iid)

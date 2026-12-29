@@ -194,7 +194,7 @@ fn graph() -> Graph {
     let mut api = |service: &str| {
         return BuildGoogleProjectService {
             id: NodeId::new("02f4a483-f16a-4218-870d-5a7af9f2078d").child(service),
-            descriptor: format!("{service} API"),
+            descriptor: service.into(),
             provider: provider.clone(),
             service: service.into(),
         }.build().set_project(PROJECT).set_disable_on_destroy(false).add(&mut graph);
@@ -204,7 +204,7 @@ fn graph() -> Graph {
     let token_id = NodeId::new("ec44bc76-2dd2-478f-a52e-6a7c67741304");
     let token = BuildDataGoogleSiteVerificationToken {
         id: token_id.clone(),
-        descriptor: "domain verification token".into(),
+        descriptor: "custom domain".into(),
         provider: provider.clone(),
         identifier: VERIFIED_DOMAIN.into(),
         type_: "INET_DOMAIN".into(),
@@ -212,7 +212,7 @@ fn graph() -> Graph {
     }.build().after(EventRef::Node(verification_api.base().node.clone())).add(&mut graph);
     let token_dns = BuildGoogleDnsRecordSet {
         id: id::verification_dns(),
-        descriptor: "DNS record proving domain ownership".into(),
+        descriptor: "custom domain ownership proof".into(),
         provider: provider.clone(),
         managed_zone: DNS_ZONE.into(),
         name: format!("{VERIFIED_DOMAIN}.").into(),
@@ -221,7 +221,7 @@ fn graph() -> Graph {
     let verification =
         BuildGoogleSiteVerificationWebResource {
             id: id::verification(),
-            descriptor: "verified domain".into(),
+            descriptor: "custom domain".into(),
             provider: provider.clone(),
             site: BuildGoogleSiteVerificationWebResourceInputsSite {
                 identifier: token.identifier(),
@@ -237,7 +237,7 @@ fn graph() -> Graph {
     let service =
         BuildGoogleCloudRunV2Service {
             id: id::service(),
-            descriptor: "Cloud Run hello service".into(),
+            descriptor: "hello".into(),
             provider: provider.clone(),
             location: REGION.into(),
             name: "hello".into(),
@@ -261,7 +261,7 @@ fn graph() -> Graph {
             .add(&mut graph);
     BuildGoogleCloudRunV2ServiceIamMember {
         id: NodeId::new("2b5f39e8-436e-4e0b-a838-478d0a610ea3"),
-        descriptor: "public invoker permission".into(),
+        descriptor: "public invoker".into(),
         provider: provider.clone(),
         member: "allUsers".into(),
         name: service.name(),
@@ -270,7 +270,7 @@ fn graph() -> Graph {
     let domain =
         BuildGoogleCloudRunDomainMapping {
             id: id::domain(),
-            descriptor: "Cloud Run domain mapping".into(),
+            descriptor: "custom domain to hello".into(),
             provider: provider.clone(),
             location: service.location(),
             name: DOMAIN.into(),
@@ -283,7 +283,7 @@ fn graph() -> Graph {
             .add(&mut graph);
     BuildGoogleDnsRecordSet {
         id: NodeId::new("4d589d08-95e3-4402-ae03-2a0ab3f9c8e2"),
-        descriptor: "DNS record for the domain mapping".into(),
+        descriptor: "custom domain to hello".into(),
         provider: provider,
         managed_zone: DNS_ZONE.into(),
         name: format!("{DOMAIN}.").into(),

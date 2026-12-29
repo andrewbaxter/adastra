@@ -95,6 +95,12 @@ pub enum Op {
     Update,
 }
 
+impl Op {
+    pub fn targets_any_instance(self) -> bool {
+        return matches!(self, Op::Delete | Op::Refresh | Op::Release);
+    }
+}
+
 impl fmt::Display for Op {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         return f.write_str(match self {
